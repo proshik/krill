@@ -252,3 +252,15 @@ using a Go overlay. The targeted GREEN suites use `go test ./internal/link ./int
   No MTU code or fixtures were changed to mask this failure.
 - The locally observed global Stop drain and both mode transitions are on Docker
   29.5.2. See the evidence table for the exact boundaries not reproduced live.
+- The full `make test-integration` repeat passed (52 packages), including the overlay
+  MTU and prefixed-attachment checks. The earlier Swarm failures remain recorded above.
+- `go test -race ./internal/link ./internal/deploy ./internal/docker ./internal/server`
+  failed twice on the final source in the unchanged Docker log tests. The race is between
+  the test's timeout write (`servicelogs_test.go:151`) and a previous test's reader
+  (`servicelogs.go:203`). The exact same stack reproduced on base `596a9fb` with
+  `go test -race ./internal/docker -run 'TestTaskLogsStream(StopsWithItsContextAndReader|EachFailureIsIncomplete)$' -count=30`.
+  The targeted race checks for the changed Link, Deploy, Docker and Server paths and
+  the tagged relay protocol tests passed. The unrelated log test race is not fixed here.
+- `make generate` left no committed-file drift; `go vet ./...`, `make build`, and
+  `taskmoor validate` passed. Validation reported one warning: this task is not on
+  `master` yet. No migration or dependency changed.
