@@ -66,3 +66,29 @@ func TestPrefixNetworks(t *testing.T) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 }
+
+func TestNetworkEndpointsKeepAnUnlistedTask(t *testing.T) {
+	const sidecar = "krill-link-egress"
+	n := network.Inspect{Name: "krill-egress-1", Containers: map[string]network.EndpointResource{
+		"sidecar":           {Name: sidecar + ".1.task"},
+		"lb-krill-egress-1": {Name: "krill-egress-1-endpoint"},
+	}}
+	if hasOtherEndpoints(n, sidecar, nil) {
+		t.Fatal("only the sidecar and the overlay load balancer are attached")
+	}
+	n.Containers["draining"] = network.EndpointResource{Name: "krill-1.node.task"}
+	if !hasOtherEndpoints(n, sidecar, nil) {
+		t.Fatal("the local draining container is absent from the service list but still attached")
+	}
+	delete(n.Containers, "draining")
+	n.Containers["current"] = network.EndpointResource{Name: "krill-1.node.current", IPv4Address: "10.0.7.5/24"}
+	n.Services = map[string]network.ServiceInfo{"krill-1": {Tasks: []network.Task{
+		{Name: "krill-1.remote.task", EndpointIP: "10.0.7.6"},
+	}}}
+	if hasOtherEndpoints(n, sidecar, []string{"10.0.7.5", "10.0.7.6"}) {
+		t.Fatal("both app endpoints are already represented by current tasks")
+	}
+	if !hasOtherEndpoints(n, sidecar, []string{"10.0.7.5"}) {
+		t.Fatal("the overlay endpoint list still sees a task on another node")
+	}
+}

@@ -123,8 +123,12 @@ Three people decide, in this order:
    relay's destinations the app sends through the link, saves, and deploys (or **Apply
    settings**). Until then the app shows its settings as not applied.
 
-From the next deploy on, the app resolves the chosen hosts to Krill's egress sidecar, and its
-connections to them go through the link:
+The first deploy with a selection attaches the app's egress network. If the app is already
+attached, saving a newly selected host can start intercepting its connections after the
+sidecar reconciles, even before **Deploy** or **Apply settings**. The "settings not applied"
+indicator does not tell you when interception begins. Save during the intended cutover window.
+
+While intercepted, the app resolves those hosts to Krill's egress sidecar:
 
 ```
 app ─ api.telegram.org:443 ─▶ krill-link-egress (on the app's own network)
@@ -164,11 +168,13 @@ the bytes carried since Krill started. The relay lists a client's services under
   hand: with no sidecar task, Docker's DNS answers the hosts with their real addresses, and the
   apps' connections leave directly until the sidecar is back.
 - **A destination removed from the app's selection** stays intercepted (and refused) until a
-  deploy without it has finished and all the app's old tasks are gone; only then does the app
-  resolve the real address again. This holds across a restart of Krill and a deploy Krill never
-  recorded: Krill keeps the names its sidecar answers for until a later deploy retires them.
-- **Turning the link off or revoking an organization** marks its apps' settings as not applied;
-  their next deploy takes them off the link, and from then on they reach those hosts directly.
+  successful deploy without it has finished and old tasks have drained. When you remove the
+  last destination, the new tasks remain on the egress network during that deploy. Krill then
+  detaches the network in a separate Swarm update and keeps its aliases until the old
+  attachments are gone. A restart or failed deploy is not proof that a name can be removed.
+- **Turning the link off or revoking an organization** marks its apps' settings as not applied
+  and refuses new link connections. Their next successful deploy applies an empty selection;
+  the same detach and drain sequence applies before connections go directly.
 
 ### Limits
 

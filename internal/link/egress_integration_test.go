@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/yamux"
+
 	"github.com/proshik/krill/internal/netguard"
 )
 
@@ -152,8 +154,9 @@ func TestEgressStreamThroughTheLink(t *testing.T) {
 	// Counted on the relay, by the service the stream named.
 	peers, _ := relay.svc.Peers(ctx)
 	tr := relay.svc.relay.PeerTraffic(peers[0].Peer.ID)
-	if len(tr) != 1 || tr[0].Service != 7 || tr[0].Conns != 1 || tr[0].Up == 0 || tr[0].Down == 0 || tr[0].Refused < 2 {
-		t.Fatalf("relay traffic %+v", tr)
+	if len(tr) != 2 || tr[0].Dest != "refused" || tr[0].Refused != 2 ||
+		tr[1].Service != 7 || tr[1].Conns != 1 || tr[1].Up == 0 || tr[1].Down == 0 || tr[1].Refused != 0 {
+		t.Fatalf("relay traffic = %+v, want aggregate refusals and one admitted pair", tr)
 	}
 
 	// Removed from the list: new streams are refused at once.
@@ -228,7 +231,95 @@ func TestRelayHelloWithoutEgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = ctl.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if m, err := readMessage(br); err == nil {
-		t.Fatalf("a client without egress got %+v", m)
+	if m, err := readMessage(br); !errors.Is(err, yamux.ErrTimeout) {
+		t.Fatalf("a client without egress should time out reading, got %+v: %v", m, err)
 	}
+	if !pingWithin(mux, time.Second) {
+		t.Fatal("a destination update ended the old client's session")
+	}
+}
+
+// The row lock holds a real connection after it joins the registry and
+// before the server records the connection and writes its hello.
+func TestRelayHelloPrecedesListsDuringRegistration(t *testing.T) {
+	relay, client, _ := pairedPair(t)
+	ctx := t.Context()
+	pool := relay.svc.store.pool
+	client.svc.Close()
+	eventually(t, "the first session to end", 5*time.Second, func() bool { return connectedPeers(t, relay) == 0 })
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, "SELECT id FROM link_peers FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	mux := clientMux(t, client)
+	ctl, err := mux.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteHeader(ctl, StreamControl, helloHeader{Proto: ProtoVersion, Egress: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the new session to register", 5*time.Second, func() bool { return connectedPeers(t, relay) == 1 })
+	d := Destination{testDest, 443}
+	if err := relay.svc.AddDestination(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	br := newMessageReader(ctl)
+	_ = ctl.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if got, err := readMessage(br); !errors.Is(err, yamux.ErrTimeout) {
+		t.Fatalf("control message before hello: %+v, %v", got, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = ctl.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got, err := readMessage(br)
+	if err != nil || got.Type != "hello" || !slices.Equal(got.Destinations, []Destination{d}) {
+		t.Fatalf("first message = %+v, %v; want hello with latest destinations", got, err)
+	}
+}
+
+func TestRelayListDeliveryRecoversAfterDatabaseReadTimeout(t *testing.T) {
+	relay, client, _ := pairedPair(t)
+	ctx := t.Context()
+	pool := relay.svc.store.pool
+	d := Destination{testDest, 443}
+	if _, err := relay.svc.store.addDestination(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, "LOCK TABLE link_destinations IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	relay.svc.relay.listsChanged()
+	waitForAdmissionQuery(t, pool, "ListLinkDestinations")
+	// Wait for the blocked read itself to disappear. Releasing the lock
+	// earlier would merely let the first attempt succeed.
+	eventually(t, "the blocked destination-list read to time out", 8*time.Second, func() bool {
+		var blocked bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '-- name: ListLinkDestinations %')`).Scan(&blocked)
+		return err == nil && !blocked
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	client.svc.client.mu.Lock()
+	original := client.svc.client.cur
+	client.svc.client.mu.Unlock()
+	eventually(t, "the same session to receive the latest list without another change", 10*time.Second, func() bool {
+		ds, ok := client.svc.client.RelayDestinations()
+		client.svc.client.mu.Lock()
+		same := client.svc.client.cur == original
+		client.svc.client.mu.Unlock()
+		return same && ok && slices.Equal(ds, []Destination{d})
+	})
 }

@@ -39,6 +39,10 @@ type Relay struct {
 	gate sync.RWMutex
 	ctx  context.Context
 
+	listWake chan struct{}
+	listWG   sync.WaitGroup
+	listOnce sync.Once
+
 	mu       sync.Mutex
 	refusals map[int64]Refusal // the latest refused session per known peer
 
@@ -62,7 +66,7 @@ type Refusal struct {
 // newRelay creates a relay; ctx bounds every database call of its sessions.
 func newRelay(ctx context.Context, store *Store, version string) *Relay {
 	return &Relay{
-		store: store, version: version, reg: newRegistry(), ctx: ctx,
+		store: store, version: version, reg: newRegistry(), ctx: ctx, listWake: make(chan struct{}, 1),
 		limit: newRateLimiter(10, time.Minute), refusals: map[int64]Refusal{},
 		dial: netguard.DialContext(false), traffic: newTraffic(),
 	}
@@ -117,6 +121,7 @@ func (r *Relay) RemovePeer(ctx context.Context, id int64) error {
 // relaySession is one admitted client session.
 type relaySession struct {
 	mux     *yamux.Session
+	ctx     context.Context
 	peerID  int64
 	peer    string
 	fp      string
@@ -318,7 +323,16 @@ func (r *Relay) session(mux *yamux.Session, ctl *yamux.Stream, body []byte, fp s
 		refuse(CatIncompatible, "link protocol "+strconv.Itoa(hello.Proto)+" is not supported by the relay (it speaks "+strconv.Itoa(ProtoVersion)+"); update Krill on one side")
 		return
 	}
-	s := &relaySession{mux: mux, peerID: peer.ID, peer: peer.Name, fp: fp, src: src, since: time.Now(),
+	sctx, cancel := context.WithCancel(r.ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-mux.CloseChan():
+			cancel()
+		case <-sctx.Done():
+		}
+	}()
+	s := &relaySession{mux: mux, ctx: sctx, peerID: peer.ID, peer: peer.Name, fp: fp, src: src, since: time.Now(),
 		version: hello.KrillVersion, egress: hello.Egress, ctl: ctl}
 	err = r.reg.admit(peer.ID, s, func() error {
 		// The relay that accepted this connection is still the running one:
@@ -360,13 +374,13 @@ func (r *Relay) session(mux *yamux.Session, ctl *yamux.Stream, body []byte, fp s
 	// Record the connect before confirming it: a connect with a renewed
 	// certificate retires the previous one, and the client must not be told
 	// it is in while the previous one still admits.
-	if err := r.store.markConnected(r.ctx, peer.ID, fp); err != nil {
+	if err := r.store.markConnected(sctx, peer.ID, fp); err != nil {
 		slog.Error("link: record connect failed", "peer", peer.Name, "err", err)
 		refuse(CatTCP, "the relay could not record the session")
 		return
 	}
 	admitted()
-	if err := s.sendHello(r.ctx, r.store, r.version); err != nil {
+	if err := s.sendHello(sctx, r.store, r.version); err != nil {
 		if errors.Is(err, errListRead) {
 			slog.Error("link: session ended, the destination list cannot be read", "peer", peer.Name, "err", err)
 		}
@@ -383,6 +397,12 @@ func (r *Relay) session(mux *yamux.Session, ctl *yamux.Stream, body []byte, fp s
 		slog.Info("link: session closed", "peer", peer.Name, "duration", time.Since(start).Round(time.Second))
 	}()
 
+	var handlers sync.WaitGroup
+	defer func() {
+		_ = mux.Close()
+		cancel()
+		handlers.Wait()
+	}()
 	go measureLatency(mux, &s.latency)
 	go r.control(s, ctl, peer, ca)
 	for {
@@ -398,13 +418,13 @@ func (r *Relay) session(mux *yamux.Session, ctl *yamux.Stream, body []byte, fp s
 		// yamux keeps a closed stream until the other side closes it too,
 		// so refusing one stream would not bound the peer: a peer over the
 		// limit loses its session.
-		if mux.NumStreams() > MaxStreamsPerPeer {
+		if mux.NumStreams() > MaxStreamsPerPeer || int(s.streams.Load()) >= MaxStreamsPerPeer-1 {
 			slog.Warn("link: session closed, per-peer stream limit", "peer", peer.Name, "limit", MaxStreamsPerPeer)
 			_ = mux.Close()
 			return
 		}
 		s.streams.Add(1)
-		go func() {
+		handlers.Go(func() {
 			defer s.streams.Add(-1)
 			defer st.Close()
 			typ, body, err := readHeaderWithin(st, HeaderTimeout)
@@ -413,12 +433,12 @@ func (r *Relay) session(mux *yamux.Session, ctl *yamux.Stream, body []byte, fp s
 				return
 			}
 			if typ == StreamEgress {
-				r.serveEgress(st, body, s)
+				r.serveEgress(sctx, st, body, s)
 				return
 			}
 			// Ingress streams arrive with a later release.
 			slog.Warn("link: stream refused, unsupported type", "peer", peer.Name, "stream", typ.String())
-		}()
+		})
 	}
 }
 

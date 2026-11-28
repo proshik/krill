@@ -54,9 +54,26 @@ func labelSelection(labels map[string]string) []Destination {
 // nothing uses any more, which it leaves (and which are then removed). Retire
 // are the served names (by app) a converged deploy without them retired.
 type sidecarPlan struct {
-	Keep   map[string][]Destination
+	Keep   map[string][]Destination // active and safety-held destinations
+	Held   map[string][]string      // current aliases without a retirement proof
+	Record map[int64][]Destination  // only active names of existing applications
 	Unused []string
-	Retire map[int64][]Destination
+	Retire map[int64][]servedRec
+	Detach []int64 // converged apps with a proven empty selection
+}
+
+// retain restores planned retirements whose safety proof became stale.
+func (p *sidecarPlan) retain(network string, appID int64, keep func(servedRec) bool) {
+	p.Retire[appID] = slices.DeleteFunc(p.Retire[appID], func(r servedRec) bool {
+		if !keep(r) {
+			return false
+		}
+		p.Keep[network] = unionDests(p.Keep[network], []Destination{r.dest})
+		return true
+	})
+	if len(p.Retire[appID]) == 0 {
+		delete(p.Retire, appID)
+	}
 }
 
 // prepareReq is a deploy about to put an app on its egress network.
@@ -86,6 +103,7 @@ type planInput struct {
 	applied   map[int64]appliedRec
 	preparing map[int64][]Destination
 	served    map[int64][]servedRec
+	existing  map[int64]bool
 	prep      *prepareReq
 }
 
@@ -100,7 +118,8 @@ type planInput struct {
 // the one current when the name began has recorded its selection. Until then
 // the app's connections to it are refused, never sent to the real address.
 func planSidecar(names egressNames, in planInput) sidecarPlan {
-	p := sidecarPlan{Keep: map[string][]Destination{}, Retire: map[int64][]Destination{}}
+	p := sidecarPlan{Keep: map[string][]Destination{}, Held: map[string][]string{},
+		Record: map[int64][]Destination{}, Retire: map[int64][]servedRec{}}
 	for _, n := range in.nets {
 		appID, ok := names.appOf(n.Name)
 		if !ok {
@@ -116,19 +135,44 @@ func planSidecar(names egressNames, in planInput) sidecarPlan {
 		if isPrep {
 			needed = unionDests(needed, in.prep.dests)
 		}
+		if in.existing[appID] {
+			p.Record[appID] = needed
+		}
 		keep := needed
-		done := converged(n, names.appService(appID))
+		svc := names.appService(appID)
+		done := !isPreparing && !isPrep && converged(n, svc, names.sidecar)
+		last := len(needed) == 0
 		for _, s := range in.served[appID] {
 			if slices.Contains(needed, s.dest) {
 				continue
 			}
-			if done && in.applied[appID].id > s.floor {
-				p.Retire[appID] = append(p.Retire[appID], s.dest)
+			// The last names cannot retire while the app service is still
+			// attached. They protect the controlled detach rollout and any old
+			// task that remains on the network afterwards.
+			if !last && done && in.applied[appID].id > s.floor {
+				p.Retire[appID] = append(p.Retire[appID], s)
 				continue
 			}
 			keep = unionDests(keep, []Destination{s.dest})
 		}
 		p.Keep[n.Name] = keep
+		// Unknown or orphan attachments have no reliable DB history. On other
+		// networks, omit a currently served host only with proof of retirement.
+		for _, h := range n.Aliases[names.sidecar] {
+			if !slices.ContainsFunc(p.Retire[appID], func(s servedRec) bool { return s.dest.Host == h }) {
+				p.Held[n.Name] = append(p.Held[n.Name], h)
+			}
+		}
+		if last && in.existing[appID] && slices.Contains(n.Services, svc) && done {
+			a := in.applied[appID]
+			safe := a.id > 0 && len(a.dests) == 0
+			for _, served := range in.served[appID] {
+				safe = safe && a.id > served.floor
+			}
+			if safe {
+				p.Detach = append(p.Detach, appID)
+			}
+		}
 	}
 	if in.prep != nil {
 		name := names.network(in.prep.app)
@@ -137,23 +181,31 @@ func planSidecar(names egressNames, in planInput) sidecarPlan {
 			for _, s := range in.served[in.prep.app] {
 				served = append(served, s.dest)
 			}
-			p.Keep[name] = unionDests(in.saved[in.prep.app], in.applied[in.prep.app].dests, in.prep.dests, served)
+			active := unionDests(in.saved[in.prep.app], in.applied[in.prep.app].dests, in.prep.dests)
+			p.Keep[name] = unionDests(active, served)
+			if in.existing[in.prep.app] {
+				p.Record[in.prep.app] = active
+			}
 		}
 	}
 	slices.Sort(p.Unused)
+	slices.Sort(p.Detach)
 	return p
 }
 
 // converged reports whether every live task of svc on n runs the service's
 // current spec: an old task still draining after a rolling update, or one
 // left by a deploy Krill never recorded, may still need a name.
-func converged(n docker.PrefixNetwork, svc string) bool {
+func converged(n docker.PrefixNetwork, svc, sidecar string) bool {
 	cur, attached := n.ForceUpdate[svc]
+	if n.OtherEndpoints || !attached || n.ServiceID[svc] == "" || slices.Contains(n.Pending, svc) {
+		return false
+	}
 	for _, t := range n.Tasks {
-		if t.Service != svc {
+		if t.Service == sidecar {
 			continue
 		}
-		if !attached || t.ForceUpdate != cur {
+		if t.Service != svc || t.ServiceID != n.ServiceID[svc] || t.ForceUpdate != cur {
 			return false
 		}
 	}
@@ -162,7 +214,10 @@ func converged(n docker.PrefixNetwork, svc string) bool {
 
 // usedByApps reports whether anything but the sidecar uses n.
 func usedByApps(n docker.PrefixNetwork, sidecar string) bool {
-	for _, s := range n.Services {
+	if n.OtherEndpoints {
+		return true
+	}
+	for _, s := range slices.Concat(n.Services, n.Pending) {
 		if s != sidecar {
 			return true
 		}
@@ -193,7 +248,7 @@ func (p sidecarPlan) input(providerURL, token string) sidecarInput {
 	in := sidecarInput{Aliases: map[string][]string{}, ProviderURL: providerURL, Token: token}
 	seen := map[int]bool{}
 	for n, ds := range p.Keep {
-		hosts := []string{}
+		hosts := slices.Clone(p.Held[n])
 		for _, d := range ds {
 			hosts = append(hosts, d.Host)
 			if !seen[d.Port] {
@@ -201,9 +256,15 @@ func (p sidecarPlan) input(providerURL, token string) sidecarInput {
 				in.Ports = append(in.Ports, d.Port)
 			}
 		}
-		in.Aliases[n] = hosts
+		in.Aliases[n] = sortedHosts(hosts)
 	}
 	return in
+}
+
+func sortedHosts(hosts []string) []string {
+	out := slices.Clone(hosts)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // egressIndex maps the addresses on the egress networks to apps: the

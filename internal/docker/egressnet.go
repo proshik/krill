@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"slices"
 	"sort"
@@ -10,6 +11,7 @@ import (
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/api/types/swarm"
+	"github.com/docker/docker/errdefs"
 )
 
 // PrefixNetwork is one swarm network whose name starts with a prefix, with
@@ -18,6 +20,8 @@ type PrefixNetwork struct {
 	Name string
 	// Services are the services whose current spec attaches the network.
 	Services []string
+	// Pending are services whose unsettled rollout can roll back onto this network.
+	Pending []string
 	// ServiceID is each attached service's current Swarm object ID, by name.
 	// A replicated/global mode change replaces that ID.
 	ServiceID map[string]string
@@ -35,6 +39,9 @@ type PrefixNetwork struct {
 	// connections), and also tasks Swarm is stopping but that still run —
 	// an old task draining after a rolling update still uses the network.
 	Tasks []NetworkTask
+	// OtherEndpoints retains a network when an endpoint check finds a user
+	// absent from the manager's service and task snapshots.
+	OtherEndpoints bool
 }
 
 // NetworkTask is one task's address on a network.
@@ -90,21 +97,31 @@ func prefixNetworks(prefix string, nets []network.Summary, svcs []swarm.Service,
 		byID[n.ID], byName[n.Name] = p, p
 		order = append(order, p)
 	}
+	lookup := func(target string) *PrefixNetwork {
+		if n := byID[target]; n != nil {
+			return n
+		}
+		return byName[target]
+	}
 	svcName := make(map[string]string, len(svcs))
 	for _, s := range svcs {
 		svcName[s.ID] = s.Spec.Name
 		for _, a := range s.Spec.TaskTemplate.Networks {
 			// Swarm stores the network ID even when the spec named it.
-			p := byID[a.Target]
-			if p == nil {
-				p = byName[a.Target]
-			}
+			p := lookup(a.Target)
 			if p != nil {
 				p.Services = append(p.Services, s.Spec.Name)
 				p.ServiceID[s.Spec.Name] = s.ID
 				p.Aliases[s.Spec.Name] = slices.Clone(a.Aliases)
 				p.Labels[s.Spec.Name] = s.Spec.Labels
 				p.ForceUpdate[s.Spec.Name] = s.Spec.TaskTemplate.ForceUpdate
+			}
+		}
+		if s.PreviousSpec != nil && (s.UpdateStatus == nil || !UpdateSettled(string(s.UpdateStatus.State))) {
+			for _, a := range s.PreviousSpec.TaskTemplate.Networks {
+				if p := lookup(a.Target); p != nil {
+					p.Pending = append(p.Pending, s.Spec.Name)
+				}
 			}
 		}
 	}
@@ -127,20 +144,107 @@ func prefixNetworks(prefix string, nets []network.Summary, svcs []swarm.Service,
 			if p == nil {
 				continue
 			}
+			task := NetworkTask{Service: name, ServiceID: t.ServiceID, NodeID: t.NodeID, State: string(t.Status.State), ForceUpdate: t.Spec.ForceUpdate}
+			seen := false
 			for _, cidr := range att.Addresses {
 				ip, _, err := net.ParseCIDR(cidr)
-				if err != nil {
-					continue
+				if err == nil {
+					task.IP = ip.String()
+					p.Tasks = append(p.Tasks, task)
+					seen = true
 				}
-				p.Tasks = append(p.Tasks, NetworkTask{Service: name, ServiceID: t.ServiceID, NodeID: t.NodeID, State: string(t.Status.State), IP: ip.String(), ForceUpdate: t.Spec.ForceUpdate})
+			}
+			if !seen {
+				p.Tasks = append(p.Tasks, task)
 			}
 		}
 	}
 	out := make([]PrefixNetwork, 0, len(order))
 	for _, p := range order {
 		sort.Strings(p.Services)
+		sort.Strings(p.Pending)
 		out = append(out, *p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// ServiceNetworkDetacher edits one exact attachment of a known service
+// generation, leaving all other fields as inspected from Swarm.
+type ServiceNetworkDetacher interface {
+	ServiceDetachNetwork(ctx context.Context, serviceID string, forceUpdate uint64, network string) (bool, error)
+}
+
+var _ ServiceNetworkDetacher = (*dockerEngine)(nil)
+
+func (e *dockerEngine) ServiceDetachNetwork(ctx context.Context, serviceID string, forceUpdate uint64, name string) (bool, error) {
+	cur, _, err := e.cli.ServiceInspectWithRaw(ctx, serviceID, swarm.ServiceInspectOptions{})
+	if err != nil {
+		return false, err
+	}
+	if cur.Spec.TaskTemplate.ForceUpdate != forceUpdate || (cur.UpdateStatus != nil && !UpdateSettled(string(cur.UpdateStatus.State))) {
+		return false, nil // a newer or not-yet-settled rollout; replan later
+	}
+	n, err := e.cli.NetworkInspect(ctx, name, network.InspectOptions{})
+	if err != nil {
+		return false, err
+	}
+	atts := cur.Spec.TaskTemplate.Networks
+	cur.Spec.TaskTemplate.Networks = slices.DeleteFunc(atts, func(a swarm.NetworkAttachmentConfig) bool {
+		return a.Target == n.ID || a.Target == n.Name
+	})
+	if len(cur.Spec.TaskTemplate.Networks) == len(atts) {
+		return false, nil
+	}
+	if len(cur.Spec.TaskTemplate.Networks) == 0 {
+		return false, fmt.Errorf("refusing to detach the service's only network")
+	}
+	cur.Spec.TaskTemplate.ForceUpdate++
+	_, err = e.cli.ServiceUpdate(ctx, cur.ID, cur.Version, cur.Spec, swarm.ServiceUpdateOptions{RegistryAuthFrom: swarm.RegistryAuthFromSpec})
+	return err == nil, err
+}
+
+// NetworkEndpointInspector corroborates a manager snapshot before cleanup.
+// Overlay endpoints can outlive the manager task records that created them.
+type NetworkEndpointInspector interface {
+	NetworkHasOtherEndpoints(ctx context.Context, name, sidecar string, observedIPs []string) (bool, error)
+}
+
+var _ NetworkEndpointInspector = (*dockerEngine)(nil)
+
+func (e *dockerEngine) NetworkHasOtherEndpoints(ctx context.Context, name, sidecar string, observedIPs []string) (bool, error) {
+	n, err := e.cli.NetworkInspect(ctx, name, network.InspectOptions{Scope: "swarm", Verbose: true})
+	if errdefs.IsNotFound(err) {
+		return false, nil
+	}
+	return hasOtherEndpoints(n, sidecar, observedIPs), err
+}
+
+func hasOtherEndpoints(n network.Inspect, sidecar string, observedIPs []string) bool {
+	observed := make(map[string]bool, len(observedIPs))
+	for _, ip := range observedIPs {
+		observed[ip] = true
+	}
+	known := func(addr string) bool {
+		host, _, _ := strings.Cut(addr, "/")
+		ip := net.ParseIP(host)
+		return ip != nil && observed[ip.String()]
+	}
+	for service, details := range n.Services {
+		if service == sidecar {
+			continue
+		}
+		for _, task := range details.Tasks {
+			if !known(task.EndpointIP) {
+				return true
+			}
+		}
+	}
+	for sandbox, endpoint := range n.Containers {
+		if sandbox != "lb-"+n.Name && !strings.HasPrefix(endpoint.Name, sidecar+".") &&
+			!known(endpoint.IPv4Address) && !known(endpoint.IPv6Address) {
+			return true
+		}
+	}
+	return false
 }

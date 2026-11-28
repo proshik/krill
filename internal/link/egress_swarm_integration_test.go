@@ -36,18 +36,18 @@ func swarmHostAddr() string {
 	return "192.168.5.2"
 }
 
-// krl002Names keep this run's Swarm objects apart from anything else on a
+// krl048Names keep this run's Swarm objects apart from anything else on a
 // shared Swarm, another test or another run of this one included.
-var krl002Names = func() egressNames {
-	run := "krl002-l" + strconv.FormatInt(time.Now().UnixNano()%1e8, 36) + "-"
+var krl048Names = func() egressNames {
+	run := "krl048-l" + strconv.FormatInt(time.Now().UnixNano()%1e8, 36) + "-"
 	return egressNames{sidecar: run + "sidecar", netPrefix: run + "egress-",
 		appService: func(id int64) string { return run + "app-" + strconv.FormatInt(id, 10) }, objects: run + "egress-config"}
 }()
 
-// krl002Run is the prefix every object of this run carries.
-var krl002Run = strings.TrimSuffix(krl002Names.sidecar, "sidecar")
+// krl048Run is the prefix every object of this run carries.
+var krl048Run = strings.TrimSuffix(krl048Names.sidecar, "sidecar")
 
-const swarmDest = "api.example.test"
+const swarmDest = "api.telegram.org"
 
 // egressFixture is a client paired with an in-process relay whose single
 // destination is an HTTPS server on this host, with the client's egress on
@@ -142,7 +142,7 @@ func newEgressFixture(t *testing.T) *egressFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.e.names = krl002Names
+	f.e.names = krl048Names
 	if err := f.e.Requirement(); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func newEgressFixture(t *testing.T) *egressFixture {
 	go func() { _ = ui.Serve(uiLn) }()
 	t.Cleanup(func() { _ = ui.Close() })
 
-	f.orgNet = krl002Run + "org"
+	f.orgNet = krl048Run + "org"
 	if _, err := eng.NetworkEnsure(ctx, f.orgNet); err != nil {
 		t.Fatal(err)
 	}
@@ -173,18 +173,18 @@ func newEgressFixture(t *testing.T) *egressFixture {
 func (f *egressFixture) cleanup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	nets, _ := f.eng.(docker.PrefixNetworks).PrefixNetworks(ctx, krl002Run)
+	nets, _ := f.eng.(docker.PrefixNetworks).PrefixNetworks(ctx, krl048Run)
 	for _, n := range nets {
 		for _, s := range n.Services {
-			if strings.HasPrefix(s, krl002Run) {
+			if strings.HasPrefix(s, krl048Run) {
 				_ = f.eng.ServiceRemove(ctx, s)
 			}
 		}
 	}
-	_ = f.eng.ServiceRemove(ctx, krl002Names.sidecar)
-	_ = f.eng.(docker.SwarmObjects).PruneObjects(ctx, sidecarObjectLabel, krl002Names.objects, nil)
+	_ = f.eng.ServiceRemove(ctx, krl048Names.sidecar)
+	_ = f.eng.(docker.SwarmObjects).PruneObjects(ctx, sidecarObjectLabel, krl048Names.objects, nil)
 	for ctx.Err() == nil {
-		nets, err := f.eng.(docker.PrefixNetworks).PrefixNetworks(ctx, krl002Run)
+		nets, err := f.eng.(docker.PrefixNetworks).PrefixNetworks(ctx, krl048Run)
 		if err != nil || len(nets) == 0 {
 			return
 		}
@@ -248,10 +248,10 @@ func (f *egressFixture) applied(t *testing.T, appID int64, dests ...string) {
 func (f *egressFixture) runApp(t *testing.T, appID int64, egress bool) string {
 	t.Helper()
 	ctx := context.Background()
-	name := krl002Names.appService(appID)
+	name := krl048Names.appService(appID)
 	nets := []string{f.orgNet}
 	if egress {
-		nets = append(nets, krl002Names.network(appID))
+		nets = append(nets, krl048Names.network(appID))
 	}
 	spec := docker.ServiceSpec{Name: name, Image: "alpine:3", Replicas: 1, Network: f.orgNet, Networks: nets,
 		Command: []string{"sh", "-c", `trap 'exit 0' TERM; sleep 3600 & wait`}}
@@ -283,17 +283,17 @@ const resolve = `getent ahostsv4 ` + swarmDest + ` | cut -d' ' -f1 | sort -u; tr
 // sidecarIPs are the sidecar's running task addresses on the app's network.
 func (f *egressFixture) sidecarIPs(t *testing.T, appID int64) []string {
 	t.Helper()
-	nets, err := f.eng.(docker.PrefixNetworks).PrefixNetworks(context.Background(), krl002Names.netPrefix)
+	nets, err := f.eng.(docker.PrefixNetworks).PrefixNetworks(context.Background(), krl048Names.netPrefix)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out []string
 	for _, n := range nets {
-		if n.Name != krl002Names.network(appID) {
+		if n.Name != krl048Names.network(appID) {
 			continue
 		}
 		for _, tk := range n.Tasks {
-			if tk.Service == krl002Names.sidecar && tk.State == "running" {
+			if tk.Service == krl048Names.sidecar && tk.State == "running" {
 				out = append(out, tk.IP)
 			}
 		}
@@ -364,6 +364,9 @@ func TestEgressOnSwarm(t *testing.T) {
 
 	t.Run("an app outside the egress network does not resolve the alias", func(t *testing.T) {
 		got := f.resolved(t, otherSvc)
+		if len(got) == 0 {
+			t.Fatalf("%s did not resolve outside the egress network", swarmDest)
+		}
 		for _, ip := range f.sidecarIPs(t, appID) {
 			if slices.Contains(got, ip) {
 				t.Fatalf("the other app resolves %s to the sidecar (%v)", swarmDest, got)
@@ -387,13 +390,38 @@ func TestEgressOnSwarm(t *testing.T) {
 		if out, _ := f.in(t, svc, fetch); strings.Contains(out, "egress ok") {
 			t.Fatal("a destination no longer selected went through")
 		}
-		// The deploy without it converged: the alias goes.
-		f.applied(t, appID)
-		if err := f.e.reconcile(ctx, nil); err != nil {
+		// Roll out the no-name spec while preserving the current egress attachment.
+		before, err := f.eng.ServiceProgress(ctx, svc, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, "the alias to go", 30*time.Second, func() bool {
+		if err := f.eng.ServiceDeploy(ctx, docker.ServiceSpec{Name: svc, Image: "alpine:3", Replicas: 1,
+			Network: f.orgNet, KeepNetworkPrefix: krl048Names.netPrefix,
+			Command: []string{"sh", "-c", `trap 'exit 0' TERM; sleep 3600 & wait`}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := waitService(ctx, f.eng, svc, before.TaskIDs); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.resolved(t, svc); !sameSet(got, ips) {
+			t.Fatalf("the new no-name tasks have DNS %v, want sidecar %v", got, ips)
+		}
+		// Only the durable success makes detach eligible; retry cleanup as
+		// the second rollout and the old attachments finish on Swarm.
+		f.applied(t, appID)
+		eventually(t, "the app network to detach and the alias to go", 60*time.Second, func() bool {
+			if err := f.e.reconcile(ctx, nil); err != nil {
+				t.Logf("reconcile while detaching: %v", err)
+				return false
+			}
+			nets, err := f.eng.(docker.PrefixNetworks).PrefixNetworks(ctx, krl048Names.netPrefix)
+			if err != nil || slices.ContainsFunc(nets, func(n docker.PrefixNetwork) bool { return n.Name == krl048Names.network(appID) }) {
+				return false
+			}
 			got := f.resolved(t, svc)
+			if len(got) == 0 {
+				return false
+			}
 			for _, ip := range append(ips, f.sidecarIPs(t, appID)...) {
 				if slices.Contains(got, ip) {
 					return false
@@ -411,20 +439,25 @@ func TestEgressOnSwarm(t *testing.T) {
 		if err := f.client.svc.SetAppDestinations(ctx, orgID, appID, []Destination{d}); err != nil {
 			t.Fatal(err)
 		}
+		if err := f.e.Prepare(ctx, appID, 2, []string{d.String()}); err != nil {
+			t.Fatal(err)
+		}
+		f.runApp(t, appID, true)
+		f.e.Changed(appID, 2)
 		if err := f.e.reconcile(ctx, nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.eng.ServiceScale(ctx, krl002Names.sidecar, 0); err != nil {
+		if err := f.eng.ServiceScale(ctx, krl048Names.sidecar, 0); err != nil {
 			t.Fatal(err)
 		}
 		eventually(t, "the sidecar to stop", 60*time.Second, func() bool {
-			st, err := f.eng.ServiceState(ctx, krl002Names.sidecar)
+			st, err := f.eng.ServiceState(ctx, krl048Names.sidecar)
 			return err == nil && st.Running == 0
 		})
 		if err := f.e.reconcile(ctx, nil); err != nil {
 			t.Fatal(err)
 		}
-		st, err := f.eng.ServiceState(ctx, krl002Names.sidecar)
+		st, err := f.eng.ServiceState(ctx, krl048Names.sidecar)
 		if err != nil || st.Running != sidecarReplicas {
 			t.Fatalf("after reconcile: %+v %v, want %d running", st, err, sidecarReplicas)
 		}
@@ -432,6 +465,25 @@ func TestEgressOnSwarm(t *testing.T) {
 			out, _ := f.in(t, svc, fetch)
 			return strings.Contains(out, "egress ok")
 		})
+	})
+
+	t.Run("a deleted application does not block other networks", func(t *testing.T) {
+		if _, err := f.pool.Exec(ctx, "DELETE FROM applications WHERE id = $1", appID); err != nil {
+			t.Fatal(err)
+		}
+		next := f.app(t, "next", true, d)
+		if err := f.e.Prepare(ctx, next, 3, []string{d.String()}); err != nil {
+			t.Fatal(err)
+		}
+		nextSvc := f.runApp(t, next, true)
+		f.e.Changed(next, 3)
+		eventually(t, "the orphan still intercepted and the other app routed", 60*time.Second, func() bool {
+			out, _ := f.in(t, nextSvc, fetch)
+			return strings.Contains(out, "egress ok") && sameSet(f.resolved(t, svc), f.sidecarIPs(t, appID))
+		})
+		if err := f.eng.ServiceRemove(ctx, nextSvc); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	t.Run("the sidecar and the network go once no app uses them", func(t *testing.T) {
@@ -445,8 +497,8 @@ func TestEgressOnSwarm(t *testing.T) {
 			if err := f.e.reconcile(ctx, nil); err != nil {
 				return false
 			}
-			st, err := f.eng.ServiceState(ctx, krl002Names.sidecar)
-			nets, nerr := f.eng.(docker.PrefixNetworks).PrefixNetworks(ctx, krl002Names.netPrefix)
+			st, err := f.eng.ServiceState(ctx, krl048Names.sidecar)
+			nets, nerr := f.eng.(docker.PrefixNetworks).PrefixNetworks(ctx, krl048Names.netPrefix)
 			return err == nil && !st.Found && nerr == nil && len(nets) == 0
 		})
 	})

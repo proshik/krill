@@ -8,21 +8,22 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/proshik/krill/internal/docker"
+	"github.com/proshik/krill/internal/oplock"
 	"github.com/proshik/krill/internal/panel"
 )
 
 // Sidecar reconciliation timing; variables for tests.
 var (
-	sidecarConverge  = 3 * time.Minute
-	sidecarPoll      = time.Second
-	egressReconcile  = time.Minute            // periodic pass: networks of deleted apps
-	indexRefreshMin  = 250 * time.Millisecond // a missed address refreshes at most this often
-	prepareRemembers = 30 * time.Minute       // a Prepare whose deploy never reports back
+	sidecarConverge = 3 * time.Minute
+	sidecarPoll     = time.Second
+	egressReconcile = time.Minute            // periodic pass: networks of deleted apps
+	indexRefreshMin = 250 * time.Millisecond // a missed address refreshes at most this often
 )
 
 // ErrUnknownSource refuses a connection whose addresses are not an app's task
@@ -180,8 +181,14 @@ func (e *Egress) Prepare(ctx context.Context, appID, deploymentID int64, dests [
 		req.dests = append(req.dests, d)
 	}
 	e.mu.Lock()
-	e.preparing[appID] = prepared{deployment: deploymentID, at: time.Now(), dests: req.dests}
+	e.preparing[appID] = prepared{deployment: deploymentID, dests: req.dests}
 	e.mu.Unlock()
+	if len(req.dests) == 0 {
+		// An existing service can be recreated even when the new selection is
+		// empty. Guard its existing attachment without creating a network or
+		// requiring a functioning sidecar for an unrelated deploy.
+		return nil
+	}
 	return e.reconcile(ctx, req)
 }
 
@@ -189,7 +196,6 @@ func (e *Egress) Prepare(ctx context.Context, appID, deploymentID int64, dests [
 // on the sidecar until the app's service carries them (or the deploy ends).
 type prepared struct {
 	deployment int64
-	at         time.Time
 	dests      []Destination
 
 	baselineSet  bool
@@ -246,10 +252,6 @@ func (e *Egress) preparingSet() map[int64][]Destination {
 	defer e.mu.Unlock()
 	out := map[int64][]Destination{}
 	for id, p := range e.preparing {
-		if time.Since(p.at) > prepareRemembers {
-			delete(e.preparing, id)
-			continue
-		}
 		out[id] = p.dests
 	}
 	return out
@@ -278,14 +280,22 @@ func (e *Egress) reconcile(ctx context.Context, prep *prepareReq) error {
 		return err
 	}
 	saved := map[int64][]Destination{}
-	for id, a := range apps {
-		saved[id] = a.Saved
+	if e.svc.Role() == RoleClient {
+		for id, a := range apps {
+			if a.Granted {
+				saved[id] = a.Saved
+			}
+		}
 	}
 	var ids []int64
 	for _, n := range nets {
 		if id, ok := e.names.appOf(n.Name); ok {
 			ids = append(ids, id)
 		}
+	}
+	existing, err := e.store.existingApps(ctx, ids)
+	if err != nil {
+		return err
 	}
 	applied, err := e.store.appliedSelections(ctx, ids)
 	if err != nil {
@@ -295,8 +305,11 @@ func (e *Egress) reconcile(ctx context.Context, prep *prepareReq) error {
 	if err != nil {
 		return err
 	}
-	preparing := e.preparingSet()
-	plan := planSidecar(e.names, planInput{nets: nets, saved: saved, applied: applied, preparing: preparing, served: served, prep: prep})
+	snapshot := planInput{nets: nets, saved: saved, applied: applied, preparing: e.preparingSet(), served: served, existing: existing, prep: prep}
+	plan := planSidecar(e.names, snapshot)
+	if e.checkEndpointHolds(ctx, nets, plan) {
+		plan = planSidecar(e.names, snapshot)
+	}
 	if len(plan.Keep) == 0 {
 		if err := e.removeSidecar(ctx); err != nil {
 			return err
@@ -304,13 +317,22 @@ func (e *Egress) reconcile(ctx context.Context, prep *prepareReq) error {
 		e.removeNetworks(ctx, plan.Unused)
 		return nil
 	}
+	unlock, err := e.lockRetirements(ctx, &plan)
+	if err != nil {
+		return fmt.Errorf("recheck the served-name floors: %w", err)
+	}
+	defer unlock()
 	// Recorded before the sidecar answers for them: a name the sidecar ever
 	// answered for is never dropped by a later reconcile that lost track of
 	// why (a restart, a label rewritten by a domain change).
-	for n, ds := range plan.Keep {
-		id, _ := e.names.appOf(n)
-		if err := e.store.recordServed(ctx, id, ds); err != nil {
+	for id, ds := range plan.Record {
+		if err := e.store.recordServed(ctx, id, ds, false); err != nil {
 			return fmt.Errorf("record the sidecar's names: %w", err)
+		}
+	}
+	if prep != nil {
+		if err := e.store.recordServed(ctx, prep.app, prep.dests, true); err != nil {
+			return fmt.Errorf("record prepared sidecar names: %w", err)
 		}
 	}
 	if e.upErr != nil {
@@ -342,8 +364,142 @@ func (e *Egress) reconcile(ctx context.Context, prep *prepareReq) error {
 			slog.Warn("link: forget retired sidecar names failed", "app", id, "err", err)
 		}
 	}
+	for _, id := range plan.Detach {
+		if err := e.detachNetwork(ctx, id, nets); err != nil {
+			slog.Warn("link: detach an app's egress network failed", "app", id, "err", err)
+		}
+	}
 	e.removeNetworks(ctx, plan.Unused)
 	return nil
+}
+
+// checkEndpointHolds checks only plans that would remove interception or
+// detach. An old container can remain on the overlay after its manager task
+// record disappears, even when the replacement service already runs.
+func (e *Egress) checkEndpointHolds(ctx context.Context, nets []docker.PrefixNetwork, plan sidecarPlan) (changed bool) {
+	inspector, ok := e.eng.(docker.NetworkEndpointInspector)
+	if !ok {
+		return false
+	}
+	for i := range nets {
+		n := &nets[i]
+		id, owned := e.names.appOf(n.Name)
+		if !owned || (len(plan.Retire[id]) == 0 && !slices.Contains(plan.Detach, id) && !slices.Contains(plan.Unused, n.Name)) {
+			continue
+		}
+		var observed []string
+		for _, task := range n.Tasks {
+			if task.Service != e.names.sidecar && task.IP != "" {
+				observed = append(observed, task.IP)
+			}
+		}
+		other, err := inspector.NetworkHasOtherEndpoints(ctx, n.Name, e.names.sidecar, observed)
+		if other || err != nil {
+			n.OtherEndpoints = true
+			changed = true
+		}
+		if err != nil {
+			slog.Warn("link: keep the egress network and aliases; endpoint check failed", "network", n.Name, "err", err)
+		}
+	}
+	return changed
+}
+
+// lockRetirements linearizes alias removal with saves and Prepare. A plan
+// computed before a re-selection must not remove the alias even when its
+// eventual row delete would be rejected by the updated deployment floor.
+func (e *Egress) lockRetirements(ctx context.Context, plan *sidecarPlan) (func(), error) {
+	var keys []string
+	unlock := func() {
+		for _, key := range keys {
+			oplock.Release(key)
+		}
+	}
+	for id := range plan.Retire {
+		key := oplock.AppRouting(id)
+		// Reconciliation already holds recMu; Prepare acquires it after
+		// AppRouting. Preserve the aliases instead of waiting for the lock.
+		if oplock.TryAcquire(key) {
+			keys = append(keys, key)
+		} else {
+			plan.retain(e.names.network(id), id, func(servedRec) bool { return true })
+		}
+	}
+	if len(keys) == 0 {
+		return unlock, nil
+	}
+	current, err := e.store.served(ctx)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	for id := range plan.Retire {
+		plan.retain(e.names.network(id), id, func(r servedRec) bool {
+			return !slices.Contains(current[id], r)
+		})
+	}
+	return unlock, nil
+}
+
+func (e *Egress) detachNetwork(ctx context.Context, id int64, nets []docker.PrefixNetwork) error {
+	detacher, ok := e.eng.(docker.ServiceNetworkDetacher)
+	if !ok {
+		return ErrEgressUnsupported
+	}
+	key := oplock.AppRouting(id)
+	// Prepare takes recMu under AppRouting. Never wait for that lock here.
+	if !oplock.TryAcquire(key) {
+		return nil
+	}
+	defer oplock.Release(key)
+	// A selection save may have run while the sidecar converged. Do not
+	// detach against that stale plan. A concurrent Swarm rollout is guarded
+	// separately by the service ID, ForceUpdate and versioned update.
+	if e.svc.Role() == RoleClient {
+		_, org, exists, err := e.store.appPath(ctx, id)
+		if err != nil || !exists {
+			return err
+		}
+		granted, err := e.store.Granted(ctx, org)
+		if err != nil {
+			return err
+		}
+		if granted {
+			if saved, err := e.store.AppDestinations(ctx, id); err != nil || len(saved) != 0 {
+				return err
+			}
+		}
+	}
+	if _, pending := e.preparingSet()[id]; pending {
+		return nil
+	}
+	// A save and a second removal could leave saved empty yet advance the
+	// floor. Require the proof of retirement to still hold under the lock.
+	applied, err := e.store.appliedSelections(ctx, []int64{id})
+	if err != nil {
+		return err
+	}
+	served, err := e.store.served(ctx)
+	if err != nil {
+		return err
+	}
+	a := applied[id]
+	if a.id == 0 || len(a.dests) != 0 || slices.ContainsFunc(served[id], func(s servedRec) bool { return a.id <= s.floor }) {
+		return nil
+	}
+	name := e.names.network(id)
+	at := slices.IndexFunc(nets, func(n docker.PrefixNetwork) bool { return n.Name == name })
+	if at < 0 {
+		return nil
+	}
+	n, svc := nets[at], e.names.appService(id)
+	changed, err := detacher.ServiceDetachNetwork(ctx, n.ServiceID[svc], n.ForceUpdate[svc], name)
+	if changed {
+		// A later snapshot owns cleanup. In particular, a failed detach can
+		// roll back; the previous spec and old tasks both keep the aliases.
+		e.Kick()
+	}
+	return err
 }
 
 // deploySidecar deploys spec unless the running sidecar already has it and
@@ -601,13 +757,18 @@ func (e *Egress) DynamicConfig(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(routes) == 0 || e.upErr != nil {
+	if len(routes) == 0 {
 		return map[string]any{}, nil
 	}
 	local, err := e.store.Local(ctx)
-	if err != nil {
-		// No certificates yet (the role was never on): nothing to route.
+	if errors.Is(err, errMissing) {
 		return map[string]any{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the sidecar's certificates: %w", err)
+	}
+	if e.upErr != nil {
+		return nil, e.upErr
 	}
 	return EgressDynamicConfig(routes, e.upstream, local), nil
 }

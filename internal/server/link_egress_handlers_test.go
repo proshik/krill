@@ -352,6 +352,28 @@ func TestEgressConfigEndpoint(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil || cfg.TCP.Routers["egress-p443"].Rule != "HostSNI(`api.telegram.org`)" {
 		t.Fatalf("routes %s (%v)", rec.Body.String(), err)
 	}
+	// Keep the routes intact, but fail just the certificate read. An HTTP
+	// provider preserves its last configuration on 500, not on 200 {}.
+	if _, err := e.pool.Exec(ctx, "UPDATE link_settings SET gateway_key = 'enc:v1:invalid'"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := get(token, nil); rec.Code != http.StatusInternalServerError || strings.TrimSpace(rec.Body.String()) != "internal error" {
+		t.Fatalf("cannot decrypt material: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := e.pool.Exec(ctx, "UPDATE link_settings SET gateway_key = NULL"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := get(token, nil); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "{}" {
+		t.Fatalf("confirmed missing material: %d %s", rec.Code, rec.Body.String())
+	}
+	// This isolated database has intact routes, but the certificate table
+	// is temporarily unavailable to the Store.Local query.
+	if _, err := e.pool.Exec(ctx, "ALTER TABLE link_settings RENAME TO link_settings_unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := get(token, nil); rec.Code != http.StatusInternalServerError || strings.TrimSpace(rec.Body.String()) != "internal error" {
+		t.Fatalf("certificate storage read failed: %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 // The relay's list takes exact host names and ports 1..65535: anything else

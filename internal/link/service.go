@@ -88,6 +88,7 @@ func (s *Service) Start(ctx context.Context) error {
 	if err := s.renewServerIfDue(ctx); err != nil {
 		slog.Error("link: renew the relay's server certificate failed", "err", err)
 	}
+	s.relay.startLists()
 	go s.maintain()
 	return s.apply(ctx)
 }
@@ -190,6 +191,7 @@ func (s *Service) Close() {
 		s.listener = nil
 	}
 	s.relay.unload()
+	s.relay.listWG.Wait()
 	s.stopClientLocked()
 }
 

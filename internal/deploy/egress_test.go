@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/secret"
@@ -42,8 +43,8 @@ func TestBuildSpecEgressNetwork(t *testing.T) {
 	// after the link was turned off or revoked leaves the egress network.
 	a.LinkEgress = nil
 	sp = d.buildSpec(a, "img")
-	if len(sp.Networks) != 0 || sp.Network != "krill-org-3" || sp.KeepNetworkPrefix != "" {
-		t.Fatalf("without egress: networks %v network %q keep %q", sp.Networks, sp.Network, sp.KeepNetworkPrefix)
+	if len(sp.Networks) != 0 || sp.Network != "krill-org-3" || sp.KeepNetworkPrefix != EgressNetworkPrefix {
+		t.Fatalf("without egress: networks %v network %q keep %q, want the old egress attachment kept for the no-destination rollout", sp.Networks, sp.Network, sp.KeepNetworkPrefix)
 	}
 }
 
@@ -101,6 +102,43 @@ func TestDeployPreparesEgress(t *testing.T) {
 		!reflect.DeepEqual(eg.prepared[0].dests, []string{"api.telegram.org:443"}) ||
 		len(eg.changed) != 1 || eg.changed[0].app != 1 || eg.changed[0].deployment != id {
 		t.Fatalf("deploy %d prepared %v changed %v", id, eg.prepared, eg.changed)
+	}
+}
+
+// Request cancellation must not either free Prepare early or leave it
+// indefinitely held. The deploy worker, not the Stop request, owns its exit.
+func TestCancelledPrepareSettlesAfterStopRequestReturns(t *testing.T) {
+	d := newDeployer(&mockEngine{}, &mockBuilder{}, newFakeStore(imageApp()))
+	eg := &fakeEgress{}
+	d.SetEgress(eg)
+	id := d.Enqueue(1, "manual")
+	if id <= 0 {
+		t.Fatal("failed to queue the deploy")
+	}
+	// Let the fake worker reach Prepare without starting a real worker.
+	if j, ok := d.queue.pop(); !ok || j.deployID != id {
+		t.Fatalf("worker did not receive deployment %d", id)
+	}
+	_, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	if !d.begin(id, cancel) {
+		t.Fatal("the deploy did not enter preparation")
+	}
+	if err := eg.Prepare(t.Context(), 1, id, []string{"api.telegram.org:443"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	cancelled, err := d.StopApp(ctx, 1, "test", func(context.Context) error {
+		t.Error("Stop changed the service before its deploy worker exited")
+		return nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || !reflect.DeepEqual(cancelled, []int64{id}) || len(eg.changed) != 0 {
+		t.Fatalf("Stop result: cancelled=%v, err=%v, notifications=%v", cancelled, err, eg.changed)
+	}
+	d.abandon(id)
+	if len(eg.changed) != 1 || eg.changed[0].app != 1 || eg.changed[0].deployment != id {
+		t.Fatalf("cancelled worker exited without settling Prepare %d: %v", id, eg.changed)
 	}
 }
 

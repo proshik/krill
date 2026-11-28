@@ -172,7 +172,7 @@ func TestPreparedTracksAttemptAndServiceGeneration(t *testing.T) {
 	old.ForceUpdate = map[string]uint64{"krill-1": 5}
 	fresh := func() *Egress {
 		return &Egress{names: defaultNames, preparing: map[int64]prepared{1: {
-			deployment: 21, at: time.Now(), dests: []Destination{tg},
+			deployment: 21, dests: []Destination{tg},
 		}}}
 	}
 	kept := func(e *Egress) bool {
@@ -203,6 +203,12 @@ func TestPreparedTracksAttemptAndServiceGeneration(t *testing.T) {
 	t.Run("replacement service ID settles", func(t *testing.T) {
 		e := fresh()
 		e.settlePrepared([]docker.PrefixNetwork{old})
+		gap := appNet(1, []string{SidecarService})
+		e.settlePrepared([]docker.PrefixNetwork{gap})
+		p := planSidecar(defaultNames, planInput{nets: []docker.PrefixNetwork{gap}, preparing: e.preparingSet()})
+		if !slices.Contains(p.Keep[gap.Name], tg) {
+			t.Fatalf("the replacement gap dropped DNS interception: %+v", p)
+		}
 		next := old
 		next.ServiceID = map[string]string{"krill-1": "new-service"}
 		next.ForceUpdate = map[string]uint64{"krill-1": 0}
@@ -259,12 +265,15 @@ func TestPlanSidecarServedNames(t *testing.T) {
 	net := func(tasks ...uint64) docker.PrefixNetwork {
 		n := appNet(1, []string{"krill-1", SidecarService})
 		n.ForceUpdate = map[string]uint64{"krill-1": 3, SidecarService: 1}
+		n.ServiceID = map[string]string{"krill-1": "app-service"}
 		for i, fu := range tasks {
-			n.Tasks = append(n.Tasks, docker.NetworkTask{Service: "krill-1", IP: "10.0.9." + strconv.Itoa(5+i), ForceUpdate: fu})
+			n.Tasks = append(n.Tasks, docker.NetworkTask{Service: "krill-1", ServiceID: "app-service", IP: "10.0.9." + strconv.Itoa(5+i), ForceUpdate: fu})
 		}
 		return n
 	}
 	served := map[int64][]servedRec{1: {{dest: tg, floor: 10}}}
+	unlisted := net(3)
+	unlisted.OtherEndpoints = true
 	cases := []struct {
 		name    string
 		n       docker.PrefixNetwork
@@ -275,16 +284,17 @@ func TestPlanSidecarServedNames(t *testing.T) {
 		{"saved, then removed before any deploy", net(3), nil, appliedRec{id: 10}, true},
 		{"no deployment recorded at all", net(3), nil, appliedRec{}, true},
 		{"a newer deploy without it, still converging", net(3, 2), nil, appliedRec{id: 11}, true},
-		{"a newer deploy without it, converged", net(3), nil, appliedRec{id: 11}, false},
+		{"a newer deploy without it, converged", net(3), nil, appliedRec{id: 11, dests: []Destination{oai}}, false},
 		{"still saved", net(3), []Destination{tg}, appliedRec{id: 11}, true},
 		{"still applied", net(3), nil, appliedRec{id: 11, dests: []Destination{tg}}, true},
+		{"old endpoint remains after manager replaced the service", unlisted, nil, appliedRec{id: 11, dests: []Destination{oai}}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			p := planSidecar(defaultNames, planInput{nets: []docker.PrefixNetwork{c.n}, saved: map[int64][]Destination{1: c.saved},
 				applied: map[int64]appliedRec{1: c.applied}, served: served})
 			kept := slices.Contains(p.Keep["krill-egress-1"], tg)
-			retired := slices.Contains(p.Retire[1], tg)
+			retired := slices.ContainsFunc(p.Retire[1], func(s servedRec) bool { return s.dest == tg })
 			if kept != c.keep || retired == c.keep {
 				t.Fatalf("kept %v retired %v, want kept %v", kept, retired, c.keep)
 			}
@@ -297,5 +307,107 @@ func TestPlanSidecarServedNames(t *testing.T) {
 	p := planSidecar(defaultNames, planInput{nets: []docker.PrefixNetwork{n}, applied: map[int64]appliedRec{1: {id: 10}}, served: served})
 	if !slices.Contains(p.Keep["krill-egress-1"], tg) {
 		t.Fatal("a served name dropped when the label went")
+	}
+}
+
+// Removing the final destination is two-phase: the successful no-name deploy
+// first converges while still attached, then the plan requests detach while
+// continuing to serve the old alias. Served state is retired only after a
+// refreshed snapshot sees no app service or task on the network.
+func TestPlanSidecarLastDestinationDetach(t *testing.T) {
+	current := func(taskForce ...uint64) docker.PrefixNetwork {
+		n := appNet(1, []string{"krill-1", SidecarService})
+		n.ServiceID = map[string]string{"krill-1": "app-service", SidecarService: "sidecar"}
+		n.Aliases = map[string][]string{SidecarService: {tg.Host}}
+		n.ForceUpdate = map[string]uint64{"krill-1": 4}
+		for i, force := range taskForce {
+			n.Tasks = append(n.Tasks, docker.NetworkTask{Service: "krill-1", ServiceID: "app-service",
+				State: "running", IP: "10.0.9." + strconv.Itoa(5+i), ForceUpdate: force})
+		}
+		return n
+	}
+	served := map[int64][]servedRec{1: {{dest: tg, floor: 10}}}
+	plan := func(n docker.PrefixNetwork, applied appliedRec) sidecarPlan {
+		return planSidecar(defaultNames, planInput{nets: []docker.PrefixNetwork{n},
+			applied: map[int64]appliedRec{1: applied}, served: served, existing: map[int64]bool{1: true}})
+	}
+
+	for _, c := range []struct {
+		name    string
+		net     docker.PrefixNetwork
+		applied appliedRec
+		detach  bool
+	}{
+		{"stale deploy", current(4), appliedRec{id: 10}, false},
+		{"rollback without egress record", current(4), appliedRec{}, false},
+		{"old task still draining", current(4, 3), appliedRec{id: 11}, false},
+		{"newer no-name deploy converged", current(4), appliedRec{id: 11}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := plan(c.net, c.applied)
+			if slices.Contains(p.Detach, int64(1)) != c.detach {
+				t.Fatalf("detach %v, want %v; plan %+v", p.Detach, c.detach, p)
+			}
+			if !slices.Contains(p.Keep[EgressNetwork(1)], tg) || len(p.Retire[1]) != 0 {
+				t.Fatalf("last alias was not held through detach: %+v", p)
+			}
+		})
+	}
+
+	// After the service spec detaches, its old task can still be on the
+	// network. It keeps interception and blocks network/row cleanup.
+	draining := current(4)
+	draining.Services = []string{SidecarService}
+	delete(draining.ServiceID, "krill-1")
+	delete(draining.ForceUpdate, "krill-1")
+	p := plan(draining, appliedRec{id: 11})
+	if len(p.Detach) != 0 || len(p.Unused) != 0 || !slices.Contains(p.Keep[EgressNetwork(1)], tg) {
+		t.Fatalf("draining detached task plan %+v", p)
+	}
+
+	// A refreshed snapshot with no app service or task can finally remove the
+	// network; removeNetworks then deletes its served rows.
+	gone := draining
+	gone.Tasks = nil
+	p = plan(gone, appliedRec{id: 11})
+	if !reflect.DeepEqual(p.Unused, []string{EgressNetwork(1)}) || len(p.Keep) != 0 || len(p.Retire) != 0 {
+		t.Fatalf("gone app plan %+v", p)
+	}
+}
+
+// Application deletion cascades served rows, but the orphan service/task can
+// still resolve the sidecar's current aliases. Those aliases remain attached
+// without trying to recreate FK-backed safety rows for the deleted app.
+func TestPlanSidecarKeepsCurrentAliasesForDeletedApp(t *testing.T) {
+	n := appNet(7, []string{"krill-7", SidecarService},
+		docker.NetworkTask{Service: "krill-7", ServiceID: "orphan", State: "running", IP: "10.0.7.5"})
+	n.Aliases = map[string][]string{SidecarService: {tg.Host, oai.Host}}
+	check := func(t *testing.T, net docker.PrefixNetwork) {
+		t.Helper()
+		p := planSidecar(defaultNames, planInput{nets: []docker.PrefixNetwork{net}})
+		in := p.input("http://127.0.0.1/config", "token")
+		if !reflect.DeepEqual(in.Aliases[EgressNetwork(7)], []string{oai.Host, tg.Host}) {
+			t.Fatalf("orphan aliases = %v, want current sidecar aliases held", in.Aliases[EgressNetwork(7)])
+		}
+		if len(p.Record) != 0 || len(p.Unused) != 0 {
+			t.Fatalf("orphan plan writes or removes state: %+v", p)
+		}
+	}
+	t.Run("orphan task", func(t *testing.T) { check(t, n) })
+	t.Run("endpoint after global stop", func(t *testing.T) {
+		n.Services = []string{SidecarService}
+		n.Tasks = nil
+		n.OtherEndpoints = true
+		check(t, n)
+	})
+}
+
+func TestPlanSidecarHoldsNetworkDuringDetachRollbackWindow(t *testing.T) {
+	n := appNet(1, []string{SidecarService})
+	n.Pending = []string{"krill-1"}
+	n.Aliases = map[string][]string{SidecarService: {tg.Host}}
+	p := planSidecar(defaultNames, planInput{nets: []docker.PrefixNetwork{n}, served: map[int64][]servedRec{1: {{dest: tg, floor: 10}}}})
+	if len(p.Unused) != 0 || !slices.Contains(p.Keep[n.Name], tg) {
+		t.Fatalf("an unsettled detach can roll back to this network: %+v", p)
 	}
 }

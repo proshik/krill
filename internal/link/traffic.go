@@ -35,32 +35,49 @@ type Traffic struct {
 
 // traffic holds the counters of one side.
 type traffic struct {
-	mu sync.Mutex
-	m  map[trafficKey]*trafficCell
+	mu      sync.Mutex
+	m       map[trafficKey]*trafficCell
+	perPeer map[int64]int
+	other   trafficCell
 }
 
-func newTraffic() *traffic { return &traffic{m: map[trafficKey]*trafficCell{}} }
+func newTraffic() *traffic {
+	return &traffic{m: map[trafficKey]*trafficCell{}, perPeer: map[int64]int{}}
+}
 
-// maxTrafficKeys bounds the counters a side keeps: keys come from the other
-// side's labels.
-const maxTrafficKeys = 4096
+// The global cap includes overflow cells. On the relay, each peer also has a
+// smaller detail budget so one peer cannot consume the global table.
+const (
+	maxTrafficKeys     = 4096
+	maxPeerTrafficKeys = 256
+)
 
-// cell returns the counters of k, creating them; past maxTrafficKeys every new
-// key shares one overflow cell.
+func (t *traffic) refuse(peer int64) {
+	t.cell(trafficKey{Peer: peer, Service: -1, Dest: "refused"}).refused.Add(1)
+}
+
 func (t *traffic) cell(k trafficKey) *trafficCell {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	c := t.m[k]
-	if c == nil {
-		if len(t.m) >= maxTrafficKeys {
-			k = trafficKey{Peer: k.Peer, Service: -1, Dest: "other"}
-			if c = t.m[k]; c != nil {
-				return c
-			}
-		}
-		c = &trafficCell{}
-		t.m[k] = c
+	if c := t.m[k]; c != nil {
+		return c
 	}
+	detailed := k.Service != -1 || k.Dest != "refused"
+	if detailed && k.Peer != 0 && t.perPeer[k.Peer] >= maxPeerTrafficKeys {
+		k = trafficKey{Peer: k.Peer, Service: -1, Dest: "other"}
+		detailed = false
+		if c := t.m[k]; c != nil {
+			return c
+		}
+	}
+	if len(t.m) >= maxTrafficKeys {
+		return &t.other
+	}
+	if detailed && k.Peer != 0 {
+		t.perPeer[k.Peer]++
+	}
+	c := &trafficCell{}
+	t.m[k] = c
 	return c
 }
 

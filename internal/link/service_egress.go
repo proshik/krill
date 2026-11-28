@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+
+	"github.com/proshik/krill/internal/oplock"
 )
 
 // ErrNotGranted refuses an app's selection in an organization the link is
@@ -34,7 +36,7 @@ func (s *Service) AddDestination(ctx context.Context, d Destination) error {
 	}
 	if added {
 		slog.Info("link: destination added", "dest", d.String())
-		go s.relay.pushLists(context.WithoutCancel(ctx))
+		s.relay.listsChanged()
 	}
 	return nil
 }
@@ -51,7 +53,7 @@ func (s *Service) RemoveDestination(ctx context.Context, d Destination) error {
 	}
 	if removed {
 		slog.Info("link: destination removed", "dest", d.String())
-		go s.relay.pushLists(context.WithoutCancel(ctx))
+		s.relay.listsChanged()
 	}
 	return nil
 }
@@ -103,14 +105,20 @@ func (s *Service) SetAppDestinations(ctx context.Context, orgID, appID int64, ds
 	ds = SortDestinations(ds)
 	// Checked against the selection as it is under the app's lock: a form
 	// read before another save removed a destination must not bring it back.
-	if err := s.store.setAppDestinations(ctx, appID, ds, func(saved []Destination) error {
+	key := oplock.AppRouting(appID)
+	if err := oplock.Acquire(ctx, key); err != nil {
+		return err
+	}
+	err = s.store.setAppDestinations(ctx, appID, ds, func(saved []Destination) error {
 		for _, d := range ds {
 			if !slices.Contains(offered, d) && !slices.Contains(saved, d) {
 				return ErrNotOffered
 			}
 		}
 		return nil
-	}); err != nil {
+	})
+	oplock.Release(key)
+	if err != nil {
 		return err
 	}
 	slog.Info("link: app destinations saved", "app", appID, "destinations", len(ds))

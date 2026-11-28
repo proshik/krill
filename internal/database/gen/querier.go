@@ -13,8 +13,9 @@ type Querier interface {
 	ActivatePanelDomain(ctx context.Context, host string) (int64, error)
 	AddAppLinkDestination(ctx context.Context, arg AddAppLinkDestinationParams) error
 	AddLinkDestination(ctx context.Context, arg AddLinkDestinationParams) (int64, error)
-	// The floor is the app's newest deployment now: only a later one can retire
-	// the name.
+	// New names get a floor; only an explicit Prepare refreshes an existing one.
+	// Locking the parent makes concurrent deletion either precede this insert
+	// (no rows) or follow it (cascade), never an FK error for an orphan.
 	AddLinkEgressServed(ctx context.Context, arg AddLinkEgressServedParams) error
 	AdvanceEnvironmentCloneCleanup(ctx context.Context, arg AdvanceEnvironmentCloneCleanupParams) (string, error)
 	AppNotifyTarget(ctx context.Context, id int64) (AppNotifyTargetRow, error)
@@ -334,6 +335,9 @@ type Querier interface {
 	// Batched form for the topology view, which needs every environment of an
 	// organization at once (one query instead of one per project).
 	ListEnvironmentsByProjectIDs(ctx context.Context, dollar_1 []int64) ([]Environment, error)
+	// Reconciliation may still see a Swarm service after its application row was
+	// deleted. Only existing applications may receive served-name safety rows.
+	ListExistingLinkEgressApps(ctx context.Context, ids []int64) ([]int64, error)
 	ListFirewallChecks(ctx context.Context) ([]FirewallCheck, error)
 	ListGitCredentialsByOrg(ctx context.Context, organizationID int64) ([]GitCredential, error)
 	// For each domain of an app, the other apps of the same environment on its host.
@@ -463,6 +467,9 @@ type Querier interface {
 	// Two redemptions of one code cannot both win: only an unused, unexpired row
 	// is updated.
 	RedeemLinkPairingCode(ctx context.Context, arg RedeemLinkPairingCodeParams) (int64, error)
+	// A re-selection raises an existing floor in the same transaction as the save,
+	// even if the name is removed again before the first reconciliation.
+	RefreshLinkEgressServed(ctx context.Context, arg RefreshLinkEgressServedParams) error
 	// Undoes a claim whose send failed, so the next pass retries it. Only while
 	// the claim is still ours.
 	ReleaseDigest(ctx context.Context, arg ReleaseDigestParams) error

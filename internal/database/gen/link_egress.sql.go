@@ -45,20 +45,31 @@ func (q *Queries) AddLinkDestination(ctx context.Context, arg AddLinkDestination
 
 const addLinkEgressServed = `-- name: AddLinkEgressServed :exec
 INSERT INTO link_egress_served (application_id, host, port, deploy_floor)
-VALUES ($1, $2, $3, (SELECT COALESCE(max(id), 0) FROM deployments WHERE application_id = $1))
-ON CONFLICT (application_id, host, port) DO NOTHING
+SELECT a.id, $1, $2,
+  (SELECT COALESCE(max(d.id), 0) FROM deployments d WHERE d.application_id = a.id)
+FROM applications a WHERE a.id = $3 FOR KEY SHARE OF a
+ON CONFLICT (application_id, host, port) DO UPDATE
+SET deploy_floor = GREATEST(link_egress_served.deploy_floor, EXCLUDED.deploy_floor)
+WHERE $4::boolean
 `
 
 type AddLinkEgressServedParams struct {
-	ApplicationID int64  `json:"application_id"`
 	Host          string `json:"host"`
 	Port          int32  `json:"port"`
+	ApplicationID int64  `json:"application_id"`
+	RefreshFloor  bool   `json:"refresh_floor"`
 }
 
-// The floor is the app's newest deployment now: only a later one can retire
-// the name.
+// New names get a floor; only an explicit Prepare refreshes an existing one.
+// Locking the parent makes concurrent deletion either precede this insert
+// (no rows) or follow it (cascade), never an FK error for an orphan.
 func (q *Queries) AddLinkEgressServed(ctx context.Context, arg AddLinkEgressServedParams) error {
-	_, err := q.db.Exec(ctx, addLinkEgressServed, arg.ApplicationID, arg.Host, arg.Port)
+	_, err := q.db.Exec(ctx, addLinkEgressServed,
+		arg.Host,
+		arg.Port,
+		arg.ApplicationID,
+		arg.RefreshFloor,
+	)
 	return err
 }
 
@@ -100,17 +111,23 @@ func (q *Queries) DeleteLinkDestination(ctx context.Context, arg DeleteLinkDesti
 }
 
 const deleteLinkEgressServed = `-- name: DeleteLinkEgressServed :exec
-DELETE FROM link_egress_served WHERE application_id = $1 AND host = $2 AND port = $3
+DELETE FROM link_egress_served WHERE application_id = $1 AND host = $2 AND port = $3 AND deploy_floor = $4
 `
 
 type DeleteLinkEgressServedParams struct {
 	ApplicationID int64  `json:"application_id"`
 	Host          string `json:"host"`
 	Port          int32  `json:"port"`
+	DeployFloor   int64  `json:"deploy_floor"`
 }
 
 func (q *Queries) DeleteLinkEgressServed(ctx context.Context, arg DeleteLinkEgressServedParams) error {
-	_, err := q.db.Exec(ctx, deleteLinkEgressServed, arg.ApplicationID, arg.Host, arg.Port)
+	_, err := q.db.Exec(ctx, deleteLinkEgressServed,
+		arg.ApplicationID,
+		arg.Host,
+		arg.Port,
+		arg.DeployFloor,
+	)
 	return err
 }
 
@@ -287,6 +304,32 @@ func (q *Queries) ListAppLinkEgress(ctx context.Context, applicationID int64) ([
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExistingLinkEgressApps = `-- name: ListExistingLinkEgressApps :many
+SELECT id FROM applications WHERE id = ANY($1::bigint[])
+`
+
+// Reconciliation may still see a Swarm service after its application row was
+// deleted. Only existing applications may receive served-name safety rows.
+func (q *Queries) ListExistingLinkEgressApps(ctx context.Context, ids []int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listExistingLinkEgressApps, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -489,6 +532,26 @@ func (q *Queries) LockLinkEgressApp(ctx context.Context, id int64) (int64, error
 	row := q.db.QueryRow(ctx, lockLinkEgressApp, id)
 	err := row.Scan(&id)
 	return id, err
+}
+
+const refreshLinkEgressServed = `-- name: RefreshLinkEgressServed :exec
+UPDATE link_egress_served AS s
+SET deploy_floor = GREATEST(s.deploy_floor,
+  (SELECT COALESCE(max(d.id), 0) FROM deployments d WHERE d.application_id = s.application_id))
+WHERE s.application_id = $1 AND s.host = $2 AND s.port = $3
+`
+
+type RefreshLinkEgressServedParams struct {
+	ApplicationID int64  `json:"application_id"`
+	Host          string `json:"host"`
+	Port          int32  `json:"port"`
+}
+
+// A re-selection raises an existing floor in the same transaction as the save,
+// even if the name is removed again before the first reconciliation.
+func (q *Queries) RefreshLinkEgressServed(ctx context.Context, arg RefreshLinkEgressServedParams) error {
+	_, err := q.db.Exec(ctx, refreshLinkEgressServed, arg.ApplicationID, arg.Host, arg.Port)
+	return err
 }
 
 const revokeLinkOrg = `-- name: RevokeLinkOrg :execrows

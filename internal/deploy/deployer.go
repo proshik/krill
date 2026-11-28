@@ -81,14 +81,11 @@ type App struct {
 	LinkEgress []string
 }
 
-// EgressHook is the Krill link's part in a deploy. Prepare runs before an app
-// with a selection deploys onto its egress network. The deployment ID binds
-// its guard to this attempt: it creates the network
-// and has the egress sidecar answer for the app's hosts there, and returns
-// once the sidecar does — a deploy it fails is failed, since the app would
-// otherwise resolve those hosts to their real addresses. Changed is told,
-// without waiting, that a deploy of the app finished: the sidecar may then
-// drop a host the app no longer applies.
+// EgressHook is the Krill link's part in a deploy. Prepare protects the
+// attempt's egress attachment before it applies. For a nonempty selection it
+// also makes the sidecar serve the new names before the app gets the network;
+// a failure fails the deploy. Changed reports the same attempt's completion
+// or cancellation, without waiting for reconciliation.
 type EgressHook interface {
 	Prepare(ctx context.Context, appID, deploymentID int64, dests []string) error
 	Changed(appID, deploymentID int64)
@@ -841,10 +838,10 @@ func (d *Deployer) run(ctx context.Context, j job) {
 			// The egress network and the sidecar's names on it come first:
 			// an app on that network whose hosts the sidecar does not
 			// answer for yet would reach them directly.
-			if len(app.LinkEgress) > 0 {
-				if d.egress == nil {
-					return ErrEgressUnavailable
-				}
+			if len(app.LinkEgress) > 0 && d.egress == nil {
+				return ErrEgressUnavailable
+			}
+			if d.egress != nil && (len(app.LinkEgress) > 0 || prev.Found) {
 				if err := d.egress.Prepare(ctx, app.ID, deployID, app.LinkEgress); err != nil {
 					return fmt.Errorf("prepare the app's link egress: %w", err)
 				}
@@ -1267,11 +1264,10 @@ func (d *Deployer) buildSpec(app App, imageTag string) docker.ServiceSpec {
 		Mounts:             app.Mounts,
 		Ports:              app.Ports,
 	}
-	// The app's own egress network is managed here: attached while a link
-	// selection is applied, left otherwise (the link was turned off, the
-	// organization revoked, the selection emptied). The release before
-	// egress keeps every krill-egress-* attachment instead
-	// (KeepNetworkPrefix), which is what makes a rollback onto it fail
+	// A no-destination rollout remains on its existing egress network. Only
+	// after that rollout converges does the egress reconciler detach it, while
+	// keeping DNS aliases until every old task has left. The release before
+	// egress also keeps every krill-egress-* attachment, so rollback stays fail
 	// closed. Traefik still routes over net: AppLabels names it with
 	// traefik.docker.network, and the gateway is not on the egress network.
 	if len(app.LinkEgress) > 0 {
@@ -1280,6 +1276,8 @@ func (d *Deployer) buildSpec(app App, imageTag string) docker.ServiceSpec {
 		// link keeps these names on the sidecar while the service carries
 		// them, also when Krill restarts before the deploy is recorded.
 		spec.Labels[LinkEgressLabel] = strings.Join(app.LinkEgress, ",")
+	} else {
+		spec.KeepNetworkPrefix = EgressNetworkPrefix
 	}
 	// Placement: restrict to the chosen node set via the per-app krill.place label
 	// (set on those nodes by the server). pin spreads replicas across them; global
