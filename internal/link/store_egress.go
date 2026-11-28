@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -118,15 +119,15 @@ func (s *Store) setAppDestinations(ctx context.Context, appID int64, ds []Destin
 		if _, err := q.LockLinkEgressApp(ctx, appID); err != nil {
 			return err
 		}
+		rows, err := q.ListAppLinkDestinations(ctx, appID)
+		if err != nil {
+			return err
+		}
+		saved := make([]Destination, 0, len(rows))
+		for _, r := range rows {
+			saved = append(saved, Destination{Host: r.Host, Port: int(r.Port)})
+		}
 		if check != nil {
-			rows, err := q.ListAppLinkDestinations(ctx, appID)
-			if err != nil {
-				return err
-			}
-			saved := make([]Destination, 0, len(rows))
-			for _, r := range rows {
-				saved = append(saved, Destination{Host: r.Host, Port: int(r.Port)})
-			}
 			if err := check(saved); err != nil {
 				return err
 			}
@@ -137,6 +138,11 @@ func (s *Store) setAppDestinations(ctx context.Context, appID int64, ds []Destin
 		for _, d := range ds {
 			if err := q.AddAppLinkDestination(ctx, db.AddAppLinkDestinationParams{ApplicationID: appID, Host: d.Host, Port: int32(d.Port)}); err != nil {
 				return err
+			}
+			if !slices.Contains(saved, d) {
+				if err := q.RefreshLinkEgressServed(ctx, db.RefreshLinkEgressServedParams{ApplicationID: appID, Host: d.Host, Port: int32(d.Port)}); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -174,6 +180,23 @@ func (s *Store) egressApps(ctx context.Context) (map[int64]*EgressApp, error) {
 			out[r.ApplicationID] = a
 		}
 		a.Saved = append(a.Saved, Destination{Host: r.Host, Port: int(r.Port)})
+	}
+	return out, nil
+}
+
+// existingApps reports which IDs still have an application row. A Swarm
+// snapshot may retain a service or task after that row was deleted.
+func (s *Store) existingApps(ctx context.Context, appIDs []int64) (map[int64]bool, error) {
+	out := map[int64]bool{}
+	if len(appIDs) == 0 {
+		return out, nil
+	}
+	ids, err := s.q.ListExistingLinkEgressApps(ctx, appIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		out[id] = true
 	}
 	return out, nil
 }
@@ -227,11 +250,12 @@ func (s *Store) served(ctx context.Context) (map[int64][]servedRec, error) {
 	return out, nil
 }
 
-// recordServed records the names the sidecar is about to answer for (a name
-// already recorded keeps its floor).
-func (s *Store) recordServed(ctx context.Context, appID int64, ds []Destination) error {
+// recordServed seeds the floor of each name. Only Prepare refreshes existing
+// floors here; periodically observing an old applied selection must not move
+// the floor past the very deployment that is retiring it.
+func (s *Store) recordServed(ctx context.Context, appID int64, ds []Destination, prepare bool) error {
 	for _, d := range ds {
-		if err := s.q.AddLinkEgressServed(ctx, db.AddLinkEgressServedParams{ApplicationID: appID, Host: d.Host, Port: int32(d.Port)}); err != nil {
+		if err := s.q.AddLinkEgressServed(ctx, db.AddLinkEgressServedParams{ApplicationID: appID, Host: d.Host, Port: int32(d.Port), RefreshFloor: prepare}); err != nil {
 			return err
 		}
 	}
@@ -239,9 +263,9 @@ func (s *Store) recordServed(ctx context.Context, appID int64, ds []Destination)
 }
 
 // retireServed forgets names the sidecar no longer answers for.
-func (s *Store) retireServed(ctx context.Context, appID int64, ds []Destination) error {
-	for _, d := range ds {
-		if err := s.q.DeleteLinkEgressServed(ctx, db.DeleteLinkEgressServedParams{ApplicationID: appID, Host: d.Host, Port: int32(d.Port)}); err != nil {
+func (s *Store) retireServed(ctx context.Context, appID int64, ds []servedRec) error {
+	for _, r := range ds {
+		if err := s.q.DeleteLinkEgressServed(ctx, db.DeleteLinkEgressServedParams{ApplicationID: appID, Host: r.dest.Host, Port: int32(r.dest.Port), DeployFloor: r.floor}); err != nil {
 			return err
 		}
 	}

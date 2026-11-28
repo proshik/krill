@@ -31,3 +31,18 @@ func TestSpliceEndsWithTheSession(t *testing.T) {
 		t.Fatal("splice outlived its session")
 	}
 }
+
+func TestTrafficOnePeerCannotConsumeDetailBudget(t *testing.T) {
+	metrics := newTraffic()
+	for i := range maxTrafficKeys {
+		metrics.cell(trafficKey{Peer: 1, Service: int64(i), Dest: "api.example.com:443"}).up.Add(1)
+	}
+	metrics.cell(trafficKey{Peer: 2, Service: 3, Dest: "api.example.com:443"}).up.Add(2)
+	rows := metrics.of(2)
+	if len(rows) != 1 || rows[0].Service != 3 || rows[0].Up != 2 {
+		t.Fatalf("another peer lost its detailed counter: %v", rows)
+	}
+	if len(metrics.m) > maxTrafficKeys {
+		t.Fatalf("detail budget exceeded: %d", len(metrics.m))
+	}
+}

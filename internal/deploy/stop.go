@@ -182,13 +182,22 @@ func (d *Deployer) stoppedBy(deployID int64) string {
 // stop records it.
 func (d *Deployer) abandon(deployID int64) {
 	d.trackMu.Lock()
-	defer d.trackMu.Unlock()
-	if t := d.tracked[deployID]; t != nil && t.recorded {
-		t.workerDone = true
-		if t.exited != nil {
-			t.exitedOnce.Do(func() { close(t.exited) })
-		}
-		d.forgetLocked(deployID, t)
+	t := d.tracked[deployID]
+	if t == nil || !t.recorded || t.workerDone {
+		d.trackMu.Unlock()
+		return
+	}
+	t.workerDone = true
+	d.forgetLocked(deployID, t)
+	d.trackMu.Unlock()
+
+	// Stop can time out waiting for this exit. The worker, not the Stop
+	// request, knows no step of this attempt can still apply its spec.
+	if d.egress != nil {
+		d.egress.Changed(t.appID, deployID)
+	}
+	if t.exited != nil {
+		t.exitedOnce.Do(func() { close(t.exited) })
 	}
 }
 

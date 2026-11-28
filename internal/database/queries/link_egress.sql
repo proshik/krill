@@ -92,6 +92,11 @@ JOIN environments e ON e.id = a.environment_id
 JOIN projects p ON p.id = e.project_id
 WHERE a.id = $1;
 
+-- name: ListExistingLinkEgressApps :many
+-- Reconciliation may still see a Swarm service after its application row was
+-- deleted. Only existing applications may receive served-name safety rows.
+SELECT id FROM applications WHERE id = ANY(sqlc.arg(ids)::bigint[]);
+
 -- name: ListLatestLinkApplied :many
 -- client: for each listed app, the newest successful deployment that recorded
 -- its link selection (a link section in applied_config). A deployment by a
@@ -114,14 +119,27 @@ SELECT count(*) FROM link_destinations;
 SELECT application_id, host, port, deploy_floor FROM link_egress_served ORDER BY application_id, host, port;
 
 -- name: AddLinkEgressServed :exec
--- The floor is the app's newest deployment now: only a later one can retire
--- the name.
+-- New names get a floor; only an explicit Prepare refreshes an existing one.
+-- Locking the parent makes concurrent deletion either precede this insert
+-- (no rows) or follow it (cascade), never an FK error for an orphan.
 INSERT INTO link_egress_served (application_id, host, port, deploy_floor)
-VALUES ($1, $2, $3, (SELECT COALESCE(max(id), 0) FROM deployments WHERE application_id = $1))
-ON CONFLICT (application_id, host, port) DO NOTHING;
+SELECT a.id, sqlc.arg(host), sqlc.arg(port),
+  (SELECT COALESCE(max(d.id), 0) FROM deployments d WHERE d.application_id = a.id)
+FROM applications a WHERE a.id = sqlc.arg(application_id) FOR KEY SHARE OF a
+ON CONFLICT (application_id, host, port) DO UPDATE
+SET deploy_floor = GREATEST(link_egress_served.deploy_floor, EXCLUDED.deploy_floor)
+WHERE sqlc.arg(refresh_floor)::boolean;
+
+-- name: RefreshLinkEgressServed :exec
+-- A re-selection raises an existing floor in the same transaction as the save,
+-- even if the name is removed again before the first reconciliation.
+UPDATE link_egress_served AS s
+SET deploy_floor = GREATEST(s.deploy_floor,
+  (SELECT COALESCE(max(d.id), 0) FROM deployments d WHERE d.application_id = s.application_id))
+WHERE s.application_id = $1 AND s.host = $2 AND s.port = $3;
 
 -- name: DeleteLinkEgressServed :exec
-DELETE FROM link_egress_served WHERE application_id = $1 AND host = $2 AND port = $3;
+DELETE FROM link_egress_served WHERE application_id = $1 AND host = $2 AND port = $3 AND deploy_floor = $4;
 
 -- name: DeleteLinkEgressServedApp :exec
 DELETE FROM link_egress_served WHERE application_id = $1;

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/secret"
@@ -42,33 +43,39 @@ func TestBuildSpecEgressNetwork(t *testing.T) {
 	// after the link was turned off or revoked leaves the egress network.
 	a.LinkEgress = nil
 	sp = d.buildSpec(a, "img")
-	if len(sp.Networks) != 0 || sp.Network != "krill-org-3" || sp.KeepNetworkPrefix != "" {
-		t.Fatalf("without egress: networks %v network %q keep %q", sp.Networks, sp.Network, sp.KeepNetworkPrefix)
+	if len(sp.Networks) != 0 || sp.Network != "krill-org-3" || sp.KeepNetworkPrefix != EgressNetworkPrefix {
+		t.Fatalf("without egress: networks %v network %q keep %q, want the old egress attachment kept for the no-destination rollout", sp.Networks, sp.Network, sp.KeepNetworkPrefix)
 	}
 }
 
 type fakeEgress struct {
 	mu       sync.Mutex
-	prepared [][]string
-	changed  []int64
+	prepared []struct {
+		deployment int64
+		dests      []string
+	}
+	changed  []struct{ app, deployment int64 }
 	err      error
 	deployed func() int // ServiceDeploy calls seen when Prepare ran
 }
 
-func (f *fakeEgress) Prepare(_ context.Context, appID int64, dests []string) error {
+func (f *fakeEgress) Prepare(_ context.Context, appID, deploymentID int64, dests []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.deployed != nil && f.deployed() != 0 {
 		return errors.New("prepared after the service was deployed")
 	}
-	f.prepared = append(f.prepared, dests)
+	f.prepared = append(f.prepared, struct {
+		deployment int64
+		dests      []string
+	}{deployment: deploymentID, dests: dests})
 	return f.err
 }
 
-func (f *fakeEgress) Changed(appID int64) {
+func (f *fakeEgress) Changed(appID, deploymentID int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.changed = append(f.changed, appID)
+	f.changed = append(f.changed, struct{ app, deployment int64 }{app: appID, deployment: deploymentID})
 }
 
 // Before an app deploys onto its egress network the link prepares it (the
@@ -91,8 +98,47 @@ func TestDeployPreparesEgress(t *testing.T) {
 	waitFor(t, func() bool { eg.mu.Lock(); defer eg.mu.Unlock(); return len(eg.changed) == 1 })
 	eg.mu.Lock()
 	defer eg.mu.Unlock()
-	if !reflect.DeepEqual(eg.prepared, [][]string{{"api.telegram.org:443"}}) || eg.changed[0] != 1 {
-		t.Fatalf("prepared %v changed %v", eg.prepared, eg.changed)
+	if len(eg.prepared) != 1 || eg.prepared[0].deployment != id ||
+		!reflect.DeepEqual(eg.prepared[0].dests, []string{"api.telegram.org:443"}) ||
+		len(eg.changed) != 1 || eg.changed[0].app != 1 || eg.changed[0].deployment != id {
+		t.Fatalf("deploy %d prepared %v changed %v", id, eg.prepared, eg.changed)
+	}
+}
+
+// Request cancellation must not either free Prepare early or leave it
+// indefinitely held. The deploy worker, not the Stop request, owns its exit.
+func TestCancelledPrepareSettlesAfterStopRequestReturns(t *testing.T) {
+	d := newDeployer(&mockEngine{}, &mockBuilder{}, newFakeStore(imageApp()))
+	eg := &fakeEgress{}
+	d.SetEgress(eg)
+	id := d.Enqueue(1, "manual")
+	if id <= 0 {
+		t.Fatal("failed to queue the deploy")
+	}
+	// Let the fake worker reach Prepare without starting a real worker.
+	if j, ok := d.queue.pop(); !ok || j.deployID != id {
+		t.Fatalf("worker did not receive deployment %d", id)
+	}
+	_, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	if !d.begin(id, cancel) {
+		t.Fatal("the deploy did not enter preparation")
+	}
+	if err := eg.Prepare(t.Context(), 1, id, []string{"api.telegram.org:443"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	cancelled, err := d.StopApp(ctx, 1, "test", func(context.Context) error {
+		t.Error("Stop changed the service before its deploy worker exited")
+		return nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || !reflect.DeepEqual(cancelled, []int64{id}) || len(eg.changed) != 0 {
+		t.Fatalf("Stop result: cancelled=%v, err=%v, notifications=%v", cancelled, err, eg.changed)
+	}
+	d.abandon(id)
+	if len(eg.changed) != 1 || eg.changed[0].app != 1 || eg.changed[0].deployment != id {
+		t.Fatalf("cancelled worker exited without settling Prepare %d: %v", id, eg.changed)
 	}
 }
 

@@ -244,7 +244,9 @@ is refused). Hosts go through `panel.NormalizeHost` (`link.ParseDestination`), p
 (services: app id, `project/env/app`, destinations — for display only) and the relay send
 `lists` (its destinations, also in its `hello`, only to a client that said egress). The relay
 writes its `hello` and every `lists` under the session's write lock, reading the list there:
-nothing precedes the `hello`, and a later push never sends an older list. The list is bounded
+nothing precedes the `hello`, and a later push never sends an older list. One service-owned
+worker coalesces list changes. A later list read that fails is retried with bounded backoff
+(250 ms to 5 s); each read is bounded (2 s) and cancelled with the session. The list is bounded
 (`MaxDestinations` = 50, checked under the settings row lock) so it always fits one control line
 (16 KiB). On a client one app holds at most 256 egress streams and all apps together the
 session's limit minus 64, so one app cannot make the relay close the shared session. A spliced
@@ -256,7 +258,11 @@ pages, it is never a permission.
 
 **Relay checks** (`Relay.serveEgress`), in order, each refusal a WARN with peer, service and
 `host:port`, before anything is dialed: `{host, port}` is exactly normalized and on
-`link_destinations` (read per stream, so a removal applies to the next stream); the stream's
+`link_destinations` (read per stream, so a removal applies to the next stream). Its 5 s
+admission context is cancelled by service shutdown, session shutdown or stream FIN/reset.
+The admission reader buffers a bounded prefix, joins before the handler reads again, and
+replays those bytes. The relay counts the handler until it returns, even if yamux has
+already removed the stream. Then the stream's
 ClientHello (`ReadClientHello`, fuzzed: TLS records, multi-record hello, ≤ 64 KiB, nothing read
 past it) names exactly `host` — no SNI is refused, and so is Encrypted Client Hello (`ErrECH`),
 whose visible name is only the front end's — so a compromised client cannot reach another
@@ -266,7 +272,8 @@ link-local address is refused (DNS rebinding towards the relay's own services). 
 ClientHello is written on and both directions are spliced (`splice`, half-close per direction).
 The guarantee stops at the TLS name: an HTTPS front end routing by the HTTP `Host` can still be
 asked for another of its sites (the guide says so). A failed read of the list ends a session's
-`hello` (the client reconnects) but never a working session on a later `lists`.
+`hello` (the client reconnects) but never a working session on a later `lists`. Rejected
+pre-admission streams share a refusal counter; admitted detail is bounded per peer and globally.
 
 **Client path.** The listener hands the whole PROXY header to the role (`dispatch`): on a client
 the connection is the sidecar's, carrying an app's TLS stream. `Egress.serveConn`: identify the
@@ -286,11 +293,14 @@ network through `traefik.docker.network` — never add a `traefik.swarm.*` label
 v3.6.1 skips a service carrying both kinds (`TestEgressAppAnswersThroughTraefik` proves the label
 wins over a provider default Traefik cannot reach). The applied selection is the saved one while
 the role is `client` and the organization is granted (`ListAppLinkEgress`), otherwise empty: a
-revoke or role off marks the apps "settings not applied" and their next deploy leaves the
-network. The egress release's deployer therefore manages that attachment itself and no longer
-sets `KeepNetworkPrefix` (the core release's deployer still does, which keeps a rollback onto it
-fail closed). Before such a deploy `EgressHook.Prepare` creates the network and has the sidecar
-answer for the app's hosts there, waiting for its new task; a failure fails the deploy.
+revoke or role off marks the apps "settings not applied". `buildSpec` explicitly attaches an
+app's egress network with a nonempty selection and preserves an existing attachment on an
+empty-selection deploy (`KeepNetworkPrefix`). Before applying a nonempty selection,
+`EgressHook.Prepare` creates the network and waits for the sidecar to serve the required aliases;
+a failure fails the deploy. Even an empty-selection update of an existing service registers a
+Prepare guard, without creating a network. Each guard belongs to a deployment ID. It stays
+through a replicated/global replacement until the app's service ID changes, its `ForceUpdate`
+advances, or that exact attempt finishes or is cancelled.
 `krill-link-egress` is the pinned Traefik on `node.role==manager`, **DNSRR** (an alias resolves to
 the task's own address, so Krill sees the app's task address; a VIP would replace it with the
 network's balancer), no docker socket, no swarm provider, **two replicas**. With no task at all
@@ -300,29 +310,37 @@ and VIP (after ~10 s) alike, with a name that really resolves (`api.telegram.org
 note's check used `example.com`, which resolved to nothing there, and read as fail closed). So
 Krill never scales the sidecar down itself, runs two tasks so one failing leaves the names
 answered, and every reconcile redeploys it when fewer tasks run than it should (ERROR in the
-log). A manual scale to zero or both tasks down is a fail-open window until the next reconcile
-(at most a minute); the user guide says not to. Its aliases on each network (`docker.ServiceSpec.NetworkAliases`, omitempty) are
-the app's **saved ∪ applied ∪ current-spec ∪ preparing** selection: applied is the newest
-successful deployment that recorded a link section (`ListLatestLinkApplied`; `applied_config.egress`
-is plain `host:port` beside the digests, `deploy.SectionLink` the fingerprint section — a deploy by
-the core release after a rollback records none and does not count as "nothing"); current-spec is
-the app service's `krill.link.egress` label (`deploy.LinkEgressLabel`, set by `buildSpec`), which
-covers a deploy not recorded yet and a restart of Krill in the middle of one; preparing is what a
-`Prepare` in flight asked for (kept until a reconcile sees the app's service on its network, or
-30 minutes); and every name the sidecar already answers for (`link_egress_served`, migration
-000067, with the app's newest deployment id at the time — the floor). A served name is retired
-only when none of the others needs it, every live task of the app runs the service's current
-spec (`converged`: the task's `ForceUpdate` equals the service's) and the app's newest
-link-recording deployment is above the floor; names are recorded before the sidecar answers for
-them. So a restart in the middle of a deploy, a domain change rewriting the service's labels
-(`ServiceUpdateLabels` replaces them) or a save undone before any deploy cannot drop a name an
-old task may still resolve. A host leaves DNS only once a deploy without it has converged, and
-until then its connections are refused, never resolved to the real address. A network counts as
-used while a task of the app is still alive on it, a task Swarm is stopping included
-(`PrefixNetworks` lists desired-state `shutdown` tasks that still run), so draining old tasks keep
-their names. A fingerprint recorded before the link section counts as having applied no selection
-(`withLinkDefault`), so a first selection after the update shows as not applied. One entrypoint per distinct
-port; with none the `entryPoints` key is left out (an empty one stops Traefik). Its static
+log). A manual scale to zero or both tasks down can let traffic leave directly until tasks and
+DNS aliases actually recover. The periodic check interval is one minute, not a recovery bound:
+reconciles are sequential, and `waitService` can wait up to three minutes for Swarm and still
+fail.
+
+The sidecar aliases are the union of the app's **eligible saved ∪ applied ∪ current-spec ∪
+preparing** selection and the safety-held names. Applied is the newest successful deployment
+that recorded a link section (`ListLatestLinkApplied`; `applied_config.egress` stores `host:port`
+beside the digests). A core-release deploy after rollback records no link section and does not
+count as an empty selection. `buildSpec` writes the current selection in the app service's
+`krill.link.egress` label. An app already attached can begin intercepting a newly saved name
+after reconciliation, before Deploy or Apply settings.
+
+`link_egress_served` records names before the sidecar answers for them. The deployment floor
+advances on re-selection (in the save transaction) or on Prepare of a deploy that applies the
+name. Merely observing an old applied or held name does not advance an existing floor. A name
+is eligible to retire only when no selection or Prepare needs it, all attached app tasks run
+the current service ID and `ForceUpdate`, and a later successful link-recording deploy omitted
+it. Reconcile rechecks the floor under `AppRouting` before changing the sidecar. If a save
+or Prepare is in progress, reconcile keeps the alias rather than waiting on that lock.
+An attachment with no matching service record still counts as live. Before retirement,
+detach or cleanup, `NetworkHasOtherEndpoints` also checks for visible local and overlay
+endpoints not represented in the manager snapshot. Orphans retain the current Swarm aliases
+without inserting a served row for a deleted application.
+
+When the last destinations retire, the successful no-name deploy first converges while still
+attached and refused. Reconcile then conditionally detaches from the same Swarm service
+generation. Live tasks and an unsettled Swarm update that can roll back to the old attachment
+keep the sidecar and its aliases in place; only an unused network is removed. A fingerprint
+recorded before the link section counts as having applied no selection (`withLinkDefault`),
+so a first selection after the update shows as not applied. One entrypoint per distinct port; with none the `entryPoints` key is left out (an empty one stops Traefik). Its static
 configuration — the HTTP provider `http://<advertise>:<ui port>/_krill/link/egress-config` and its
 token, an HMAC of the panel secret under its own label (`EgressToken`) — is a Swarm secret named by
 its content and passed as `--configFile`, never in argv or labels; the spec carries a fingerprint
@@ -330,7 +348,9 @@ label, so unchanged inputs do not recreate the task. The dynamic configuration r
 `HostSNI` of the saved destinations of granted organizations (only while the role is `client`)
 with passthrough to `<advertise>:<link port>` through a transport with PROXY v2 and the
 installation's gateway client certificate inline (on a client the main gateway never gets that
-certificate); anything else has no route.
+certificate); anything else has no route. A configuration read/decryption error responds with
+HTTP 500 so the HTTP provider keeps its last known configuration; an empty 200 signals no
+routes or confirmed missing material.
 
 **Lifecycle** (`Egress.reconcile`, at start in any role, on every kick — role, grant, selection,
 a finished deploy — and every minute): a network stays while any service other than the sidecar
@@ -359,8 +379,9 @@ link. Krill's own notifications through the link are KRL-003.
 *(the link core release, v0.17.0 — the rollback target of the egress release)*
 
 That release's `Deployer.buildSpec` sets `docker.ServiceSpec.KeepNetworkPrefix =
-deploy.EgressNetworkPrefix` (`json:",omitempty"`); the egress release's deployer manages the
-app's egress attachment itself and leaves it unset (see Egress above). `ServiceDeploy` resolves the running service's attachments to names
+deploy.EgressNetworkPrefix` (`json:",omitempty"`); the egress release also sets it for
+empty-selection deploys until two-phase detach is safe (see Egress above). `ServiceDeploy`
+resolves the running service's attachments to names
 (`attachmentNames`, network IDs as Swarm stores them) and carries over those with the prefix,
 aliases included (`keepAttachments`), unless the spec attaches that network itself. No such
 network exists before KRL-002; afterwards this is what keeps a rollback from the egress release
