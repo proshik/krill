@@ -101,7 +101,7 @@ Before changing a feature, read the internals file in the right column.
 | Panel domain | the UI behind Traefik through its HTTP provider (`/_krill/gateway/config`), two HMAC tokens, anti-lockout confirm, optional direct-port close, HSTS | [networking.md](docs/internals/networking.md#panel-domain) |
 | Domains, TLS, exposure, protection | `domains` drives Traefik labels; new apps are internal by default; per-domain paths, basic-auth, IP allowlist | [networking.md](docs/internals/networking.md#domainstls) |
 | Shared hosts, redirects, raw ports | apps of one env share a host by path under a per-host advisory lock; redirect to the primary domain; host-mode TCP/UDP ports | [networking.md](docs/internals/networking.md#shared-hosts-by-path) |
-| Krill link | one role per install (`off`/`client`/`relay`); a client pairs with a one-time code and holds one TLS 1.3 + mTLS connection to the relay, streams over yamux; the relay's listener sits behind Traefik (`HostSNI` passthrough) | [networking.md](docs/internals/networking.md#krill-link) |
+| Krill link | one role per install (`off`/`client`/`relay`); a client pairs with a one-time code and holds one TLS 1.3 + mTLS connection to the relay, streams over yamux; the relay's listener sits behind Traefik (`HostSNI` passthrough); egress sends an app's chosen TLS hosts through its own `krill-egress-<appID>` network and the `krill-link-egress` sidecar | [networking.md](docs/internals/networking.md#krill-link) |
 | Deploy pipeline | queue + one worker, baseline-relative convergence, background settle, Stop cancels unapplied deploys, typed refusals | [deploy.md](docs/internals/deploy.md) |
 | App settings, registries, git, auto-deploy, volumes | advanced container settings, resource defaults and build caps, private pull, credential host binding, build secrets, GitHub webhook and deploy hook, volume backup | [deploy.md](docs/internals/deploy.md) |
 | Managed databases | org-level `db_instances` + env-scoped `logical_databases`; a `Driver` per engine (postgres/redis/dragonfly/valkey/minio); stop-first + flock single-writer guard | [databases.md](docs/internals/databases.md) |
@@ -185,6 +185,10 @@ Before changing a feature, read the internals file in the right column.
   `Engine.Exec`'s error text embeds the whole argv, so never wrap it when argv carries a secret.
 - **Krill link private keys are stored only through `secret.Enc`**; a pairing code's secret is
   stored only as its SHA-256 and shown once (the HttpOnly `krill_flash_link_code` cookie).
+- **The egress sidecar's provider token lives only in its static configuration**, a Swarm secret
+  named by its content and passed as `--configFile`; the gateway client key reaches the sidecar
+  only through the token-guarded dynamic configuration (`/_krill/link/egress-config`). Never in
+  argv, env or labels. [networking](docs/internals/networking.md#egress-krl-002)
 - A new table holding a live bearer credential in plain form (like `sessions`) must be added to
   `statebackup.DumpArgs()`'s `--exclude-table-data` list, or every state backup carries working
   credentials.
@@ -282,9 +286,27 @@ Short form; each links to the full note.
 - **The link host and ingress hosts are reserved under the host lock, in both directions**: the
   link's TCP `HostSNI` router is tried before every HTTP router, so a domain on that host would lose
   its HTTPS. [networking](docs/internals/networking.md#the-link-host-and-ingress-hosts-are-reserved-under-the-host-lock-in-both-directions)
-- **The deployer keeps every `krill-egress-*` attachment** on a redeploy, so egress (KRL-002) ships
-  strictly in a later release than the link core: a rollback must land on a deployer that keeps them.
+- **Egress attachments across a rollback:** the link core release's deployer (`v0.17.0`) keeps
+  every `krill-egress-*` attachment on a redeploy (`KeepNetworkPrefix`); the egress release's
+  deployer attaches the app's own network itself while a selection is applied and drops it
+  otherwise (`buildSpec`). A rollback onto the core stays fail closed (except a global-mode app
+  stopped and started there: Stop removes the service), one further back does not.
   [networking](docs/internals/networking.md#a-redeploy-keeps-every-krill-egress--attachment)
+- **The egress sidecar must never reach zero tasks:** with none, Docker's embedded DNS answers its
+  aliases with the real addresses (Docker 29.5.2, DNSRR and VIP alike) and the apps' traffic
+  leaves directly. It runs two replicas (`sidecarReplicas`), every reconcile redeploys it when
+  fewer run (`deploySidecar`, ERROR), and Krill never scales it down. Closing the window for good
+  is [KRL-047](tasks/KRL-047-egress-sidecar-zero-tasks-fail-closed.md).
+  [networking](docs/internals/networking.md#egress-krl-002)
+- **A served name leaves the sidecar only when nothing may still resolve it:** no saved, applied,
+  current-spec or preparing selection needs it, every live task of the app runs the current spec
+  (`converged`) and a link-recording deployment above its `link_egress_served.deploy_floor`
+  exists (`planSidecar`). Never drop aliases on one saved or applied selection.
+  [networking](docs/internals/networking.md#egress-krl-002)
+- **Check a DNS fallback with a name that really resolves** (`api.telegram.org`), never
+  `example.com` or a `.test` name: a name that resolves to nothing reads as fail closed, which is
+  how KRL-002's design check missed the zero-task fallback.
+  [networking](docs/internals/networking.md#egress-krl-002)
 - **Firewall dead-man switch: one snapshot per node.** A second Apply before Confirm is refused;
   firewall handlers hold `Server.fwMu`; Confirm and the revert share an `flock` protocol.
   [networking](docs/internals/networking.md#the-firewall-dead-man-switch-has-one-snapshot-per-node)
