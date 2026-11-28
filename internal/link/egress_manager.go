@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -171,7 +170,7 @@ func (e *Egress) Kick() {
 // Prepare implements deploy.EgressHook: it creates the app's egress network
 // and has the sidecar answer for dests there, and returns once the sidecar's
 // task with them runs.
-func (e *Egress) Prepare(ctx context.Context, appID int64, dests []string) error {
+func (e *Egress) Prepare(ctx context.Context, appID, deploymentID int64, dests []string) error {
 	req := &prepareReq{app: appID}
 	for _, s := range dests {
 		d, err := ParseDestinationString(s)
@@ -181,7 +180,7 @@ func (e *Egress) Prepare(ctx context.Context, appID int64, dests []string) error
 		req.dests = append(req.dests, d)
 	}
 	e.mu.Lock()
-	e.preparing[appID] = prepared{at: time.Now(), dests: req.dests}
+	e.preparing[appID] = prepared{deployment: deploymentID, at: time.Now(), dests: req.dests}
 	e.mu.Unlock()
 	return e.reconcile(ctx, req)
 }
@@ -189,28 +188,54 @@ func (e *Egress) Prepare(ctx context.Context, appID int64, dests []string) error
 // prepared is a Prepare whose deploy has not reported back: its names stay
 // on the sidecar until the app's service carries them (or the deploy ends).
 type prepared struct {
-	at    time.Time
-	dests []Destination
+	deployment int64
+	at         time.Time
+	dests      []Destination
+
+	baselineSet  bool
+	serviceFound bool
+	serviceID    string
+	forceUpdate  uint64
 }
 
-// Changed implements deploy.EgressHook: a deploy of the app finished.
-//
-// The prepared names are kept until a reconcile sees the app's service on its
-// network (settled) or they expire: a listing taken just before the deploy
-// attached the app would otherwise call its network unused.
-func (e *Egress) Changed(appID int64) { e.Kick() }
+// Changed implements deploy.EgressHook: one deployment attempt of the app
+// finished. Only that attempt may clear its Prepare; an older background
+// watch can finish after a newer deploy has already prepared the same app.
+func (e *Egress) Changed(appID, deploymentID int64) {
+	e.mu.Lock()
+	if p, ok := e.preparing[appID]; ok && p.deployment == deploymentID {
+		delete(e.preparing, appID)
+	}
+	e.mu.Unlock()
+	e.Kick()
+}
 
-// settlePrepared forgets the prepares whose app service the listing shows
-// attached to its network: its label carries the names from then on.
+// settlePrepared records the generation present before a deploy, then forgets
+// the guard only after the target generation is visible: a newer ForceUpdate
+// on the same service, or a replacement service ID after a mode change.
 func (e *Egress) settlePrepared(nets []docker.PrefixNetwork) {
+	byApp := make(map[int64]docker.PrefixNetwork, len(nets))
+	for _, n := range nets {
+		if id, ok := e.names.appOf(n.Name); ok {
+			byApp[id] = n
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for _, n := range nets {
-		id, ok := e.names.appOf(n.Name)
-		if !ok {
+	for id, p := range e.preparing {
+		n := byApp[id]
+		svc := e.names.appService(id)
+		curID, found := n.ServiceID[svc]
+		curForce := n.ForceUpdate[svc]
+		if !p.baselineSet {
+			p.baselineSet = true
+			p.serviceFound = found
+			p.serviceID = curID
+			p.forceUpdate = curForce
+			e.preparing[id] = p
 			continue
 		}
-		if _, prepared := e.preparing[id]; prepared && slices.Contains(n.Services, e.names.appService(id)) {
+		if found && (!p.serviceFound || curID != p.serviceID || curForce > p.forceUpdate) {
 			delete(e.preparing, id)
 		}
 	}

@@ -117,7 +117,7 @@ residual direct-egress window while the sidecar has zero tasks.
 
 ## Implementation plan
 
-### 1. Swarm snapshot and attempt-scoped Prepare
+### Task 1: Swarm snapshot and attempt-scoped Prepare
 
 - Add focused unit tests that fail because `PrefixNetworks` drops a live task after its
   service record disappears, does not expose current network aliases, and settles a
@@ -131,7 +131,7 @@ residual direct-egress window while the sidecar has zero tasks.
   global service record while its task still drains. If Docker timing cannot be forced,
   keep the controlled boundary test and record the live race as UNVERIFIED.
 
-### 2. Served floors, orphan handling and two-phase detach
+### Task 2: Served floors, orphan handling and two-phase detach
 
 - Add PostgreSQL RED tests for re-selecting an existing served name and Prepare advancing
   the floor, plus deletion of the application row while the Swarm snapshot still needs
@@ -149,7 +149,7 @@ residual direct-egress window while the sidecar has zero tasks.
   detaches only after convergence, and an orphan service/task does not block another
   app or sidecar repair.
 
-### 3. Relay/client admission lifecycle and metrics
+### Task 3: Relay/client admission lifecycle and metrics
 
 - Add integration RED tests with real PostgreSQL pool pressure: relay admission times
   out and is cancelled by stream/session/service closure; active handler slots remain
@@ -161,7 +161,7 @@ residual direct-egress window while the sidecar has zero tasks.
   allocate detailed cells only after admission, aggregate earlier refusals, and enforce
   a per-peer detailed-key cap under the existing global bound.
 
-### 4. Destination-list recovery and ordering
+### Task 4: Destination-list recovery and ordering
 
 - Strengthen the old-client test to require `yamux.ErrTimeout` and a successful ping on
   the same session.
@@ -171,7 +171,7 @@ residual direct-egress window while the sidecar has zero tasks.
   one coalescing relay worker, a bounded retry timer and service cancellation; serialize
   pushes so a later change cannot be overwritten by an older read.
 
-### 5. Dynamic config and documentation
+### Task 5: Dynamic config and documentation
 
 - Add RED tests for missing material (empty config) versus storage/decryption failure
   (error), and for the HTTP handler preserving the 500 contract.
@@ -179,7 +179,7 @@ residual direct-egress window while the sidecar has zero tasks.
 - Correct `docs/guides/link.md` and `docs/internals/networking.md` for the actual timing
   and reconcile behavior; verify links and consistency with this task and KRL-047.
 
-### 6. Final verification and lasting rules
+### Task 6: Final verification and lasting rules
 
 - Run targeted RED/GREEN commands after each group and record the exact commands and
   outcomes below. Run `make generate` after SQL changes and check generated drift.
@@ -198,7 +198,7 @@ until the corresponding GREEN evidence exists.
 
 | Group | RED evidence | GREEN evidence | Final evidence |
 |---|---|---|---|
-| Prepare / mode replacement | pending | pending | pending |
+| Prepare / mode replacement | `go test ./internal/docker ... TestPrefixNetworks` and `go test ./internal/link ... TestPreparedDoesNotSettleOnExistingService` failed on the dropped orphan task and premature settlement | focused unit suites PASS; real Swarm `TestPrefixNetworksTracksModeReplacement` PASS (replicated→global changed ServiceID and kept aliases) | pending |
 | Admission / lifecycle / limits | pending | pending | pending |
 | List retry / hello ordering / v0.17 | pending | pending | pending |
 | Orphan service / global stop | pending | pending | pending |
@@ -221,5 +221,9 @@ until the corresponding GREEN evidence exists.
 
 - Third-review report rechecked against local `596a9fb` on 2026-11-28: all fourteen
   findings are reproducible from the current control/data flow; none is rejected.
-- Live Swarm timing evidence and all RED/GREEN command output will be recorded here as
-  implementation proceeds. Controlled tests are not reported as proof of a live race.
+- A 2026-11-28 real-Swarm probe with private `krl048-probe-*` objects did not observe
+  a live task after the service record disappeared: the manager returned no tasks from
+  the first snapshot after removal. The exact removal/task-drain race is UNVERIFIED live;
+  the controlled `prefixNetworks` boundary test proves conservative handling when Docker
+  does return that state. Mode replacement identity is verified on real Swarm by
+  `TestPrefixNetworksTracksModeReplacement`.

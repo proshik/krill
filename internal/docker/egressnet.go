@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,6 +18,11 @@ type PrefixNetwork struct {
 	Name string
 	// Services are the services whose current spec attaches the network.
 	Services []string
+	// ServiceID is each attached service's current Swarm object ID, by name.
+	// A replicated/global mode change replaces that ID.
+	ServiceID map[string]string
+	// Aliases are the aliases on each service's attachment to this network.
+	Aliases map[string][]string
 	// Labels are those services' service-level labels, by service name.
 	Labels map[string]map[string]string
 	// ForceUpdate is each of those services' current ForceUpdate counter:
@@ -33,10 +39,11 @@ type PrefixNetwork struct {
 
 // NetworkTask is one task's address on a network.
 type NetworkTask struct {
-	Service string
-	NodeID  string
-	State   string
-	IP      string // without the prefix length
+	Service   string
+	ServiceID string
+	NodeID    string
+	State     string
+	IP        string // without the prefix length
 	// ForceUpdate is the counter of the spec the task was started from.
 	ForceUpdate uint64
 }
@@ -78,7 +85,8 @@ func prefixNetworks(prefix string, nets []network.Summary, svcs []swarm.Service,
 		if !strings.HasPrefix(n.Name, prefix) || n.Scope != "swarm" {
 			continue
 		}
-		p := &PrefixNetwork{Name: n.Name, Labels: map[string]map[string]string{}, ForceUpdate: map[string]uint64{}}
+		p := &PrefixNetwork{Name: n.Name, ServiceID: map[string]string{}, Aliases: map[string][]string{},
+			Labels: map[string]map[string]string{}, ForceUpdate: map[string]uint64{}}
 		byID[n.ID], byName[n.Name] = p, p
 		order = append(order, p)
 	}
@@ -93,6 +101,8 @@ func prefixNetworks(prefix string, nets []network.Summary, svcs []swarm.Service,
 			}
 			if p != nil {
 				p.Services = append(p.Services, s.Spec.Name)
+				p.ServiceID[s.Spec.Name] = s.ID
+				p.Aliases[s.Spec.Name] = slices.Clone(a.Aliases)
 				p.Labels[s.Spec.Name] = s.Spec.Labels
 				p.ForceUpdate[s.Spec.Name] = s.Spec.TaskTemplate.ForceUpdate
 			}
@@ -105,10 +115,10 @@ func prefixNetworks(prefix string, nets []network.Summary, svcs []swarm.Service,
 		default:
 			continue
 		}
-		name, ok := svcName[t.ServiceID]
-		if !ok {
-			continue
-		}
+		// A service record may disappear before its running task leaves the
+		// network. Keep that attachment with an empty service name: callers
+		// cannot identify it, but cleanup must conservatively treat it as live.
+		name := svcName[t.ServiceID]
 		for _, att := range t.NetworksAttachments {
 			p := byID[att.Network.ID]
 			if p == nil {
@@ -122,7 +132,7 @@ func prefixNetworks(prefix string, nets []network.Summary, svcs []swarm.Service,
 				if err != nil {
 					continue
 				}
-				p.Tasks = append(p.Tasks, NetworkTask{Service: name, NodeID: t.NodeID, State: string(t.Status.State), IP: ip.String(), ForceUpdate: t.Spec.ForceUpdate})
+				p.Tasks = append(p.Tasks, NetworkTask{Service: name, ServiceID: t.ServiceID, NodeID: t.NodeID, State: string(t.Status.State), IP: ip.String(), ForceUpdate: t.Spec.ForceUpdate})
 			}
 		}
 	}

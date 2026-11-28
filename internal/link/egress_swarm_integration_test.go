@@ -333,11 +333,11 @@ func TestEgressOnSwarm(t *testing.T) {
 	appID := f.app(t, "notifier", true, d)
 	other := f.app(t, "other", false)
 
-	if err := f.e.Prepare(ctx, appID, []string{d.String()}); err != nil {
+	if err := f.e.Prepare(ctx, appID, 1, []string{d.String()}); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
 	svc := f.runApp(t, appID, true)
-	f.e.Changed(appID)
+	f.e.Changed(appID, 1)
 	otherSvc := f.runApp(t, other, false)
 
 	t.Run("the app reaches the destination through the link", func(t *testing.T) {

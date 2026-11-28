@@ -49,26 +49,32 @@ func TestBuildSpecEgressNetwork(t *testing.T) {
 
 type fakeEgress struct {
 	mu       sync.Mutex
-	prepared [][]string
-	changed  []int64
+	prepared []struct {
+		deployment int64
+		dests      []string
+	}
+	changed  []struct{ app, deployment int64 }
 	err      error
 	deployed func() int // ServiceDeploy calls seen when Prepare ran
 }
 
-func (f *fakeEgress) Prepare(_ context.Context, appID int64, dests []string) error {
+func (f *fakeEgress) Prepare(_ context.Context, appID, deploymentID int64, dests []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.deployed != nil && f.deployed() != 0 {
 		return errors.New("prepared after the service was deployed")
 	}
-	f.prepared = append(f.prepared, dests)
+	f.prepared = append(f.prepared, struct {
+		deployment int64
+		dests      []string
+	}{deployment: deploymentID, dests: dests})
 	return f.err
 }
 
-func (f *fakeEgress) Changed(appID int64) {
+func (f *fakeEgress) Changed(appID, deploymentID int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.changed = append(f.changed, appID)
+	f.changed = append(f.changed, struct{ app, deployment int64 }{app: appID, deployment: deploymentID})
 }
 
 // Before an app deploys onto its egress network the link prepares it (the
@@ -91,8 +97,10 @@ func TestDeployPreparesEgress(t *testing.T) {
 	waitFor(t, func() bool { eg.mu.Lock(); defer eg.mu.Unlock(); return len(eg.changed) == 1 })
 	eg.mu.Lock()
 	defer eg.mu.Unlock()
-	if !reflect.DeepEqual(eg.prepared, [][]string{{"api.telegram.org:443"}}) || eg.changed[0] != 1 {
-		t.Fatalf("prepared %v changed %v", eg.prepared, eg.changed)
+	if len(eg.prepared) != 1 || eg.prepared[0].deployment != id ||
+		!reflect.DeepEqual(eg.prepared[0].dests, []string{"api.telegram.org:443"}) ||
+		len(eg.changed) != 1 || eg.changed[0].app != 1 || eg.changed[0].deployment != id {
+		t.Fatalf("deploy %d prepared %v changed %v", id, eg.prepared, eg.changed)
 	}
 }
 

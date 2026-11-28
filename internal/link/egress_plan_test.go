@@ -163,6 +163,67 @@ func TestPlanSidecarLabelAndPrepared(t *testing.T) {
 	}
 }
 
+// A Prepare records the service generation that exists before deploy. It
+// settles only when that same service advances ForceUpdate, a replacement
+// service ID appears, or the same deployment reports completion.
+func TestPreparedTracksAttemptAndServiceGeneration(t *testing.T) {
+	old := appNet(1, []string{"krill-1", SidecarService})
+	old.ServiceID = map[string]string{"krill-1": "old-service"}
+	old.ForceUpdate = map[string]uint64{"krill-1": 5}
+	fresh := func() *Egress {
+		return &Egress{names: defaultNames, preparing: map[int64]prepared{1: {
+			deployment: 21, at: time.Now(), dests: []Destination{tg},
+		}}}
+	}
+	kept := func(e *Egress) bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		_, ok := e.preparing[1]
+		return ok
+	}
+
+	t.Run("old generation does not settle", func(t *testing.T) {
+		e := fresh()
+		e.settlePrepared([]docker.PrefixNetwork{old})
+		e.settlePrepared([]docker.PrefixNetwork{old})
+		if !kept(e) {
+			t.Fatal("Prepare settled on the service generation that existed before deploy")
+		}
+	})
+	t.Run("same service newer ForceUpdate settles", func(t *testing.T) {
+		e := fresh()
+		e.settlePrepared([]docker.PrefixNetwork{old})
+		next := old
+		next.ForceUpdate = map[string]uint64{"krill-1": 6}
+		e.settlePrepared([]docker.PrefixNetwork{next})
+		if kept(e) {
+			t.Fatal("Prepare stayed after the target service generation appeared")
+		}
+	})
+	t.Run("replacement service ID settles", func(t *testing.T) {
+		e := fresh()
+		e.settlePrepared([]docker.PrefixNetwork{old})
+		next := old
+		next.ServiceID = map[string]string{"krill-1": "new-service"}
+		next.ForceUpdate = map[string]uint64{"krill-1": 0}
+		e.settlePrepared([]docker.PrefixNetwork{next})
+		if kept(e) {
+			t.Fatal("Prepare stayed after a replacement service appeared")
+		}
+	})
+	t.Run("only matching completion settles", func(t *testing.T) {
+		e := fresh()
+		e.Changed(1, 20)
+		if !kept(e) {
+			t.Fatal("an older deployment cleared the current Prepare")
+		}
+		e.Changed(1, 21)
+		if kept(e) {
+			t.Fatal("the matching completed deployment kept its Prepare")
+		}
+	})
+}
+
 // One app cannot take the session's whole stream budget: past its own bound,
 // or the session's, new connections are refused locally.
 func TestEgressStreamBounds(t *testing.T) {

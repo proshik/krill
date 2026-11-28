@@ -82,15 +82,16 @@ type App struct {
 }
 
 // EgressHook is the Krill link's part in a deploy. Prepare runs before an app
-// with a selection deploys onto its egress network: it creates the network
+// with a selection deploys onto its egress network. The deployment ID binds
+// its guard to this attempt: it creates the network
 // and has the egress sidecar answer for the app's hosts there, and returns
 // once the sidecar does — a deploy it fails is failed, since the app would
 // otherwise resolve those hosts to their real addresses. Changed is told,
 // without waiting, that a deploy of the app finished: the sidecar may then
 // drop a host the app no longer applies.
 type EgressHook interface {
-	Prepare(ctx context.Context, appID int64, dests []string) error
-	Changed(appID int64)
+	Prepare(ctx context.Context, appID, deploymentID int64, dests []string) error
+	Changed(appID, deploymentID int64)
 }
 
 // ErrEgressUnavailable fails a deploy that has a link selection to apply
@@ -844,7 +845,7 @@ func (d *Deployer) run(ctx context.Context, j job) {
 				if d.egress == nil {
 					return ErrEgressUnavailable
 				}
-				if err := d.egress.Prepare(ctx, app.ID, app.LinkEgress); err != nil {
+				if err := d.egress.Prepare(ctx, app.ID, deployID, app.LinkEgress); err != nil {
 					return fmt.Errorf("prepare the app's link egress: %w", err)
 				}
 			}
@@ -1214,7 +1215,7 @@ func (d *Deployer) finishAs(deployID, appID int64, depStatus, appStatus, imageTa
 		d.notifier.DeploySucceeded(context.Background(), deployID)
 	}
 	if appID != 0 && d.egress != nil {
-		d.egress.Changed(appID)
+		d.egress.Changed(appID, deployID)
 	}
 }
 
