@@ -25,9 +25,9 @@ WHERE id;
 
 -- name: SetLinkClientPaired :exec
 UPDATE link_settings
-SET role = 'client', relay_addr = $1, relay_sni = $2, relay_ca_sha256 = $3,
+SET relay_addr = $1, relay_sni = $2, relay_ca_sha256 = $3,
     client_key = $4, client_cert = $5, paired_at = now(), updated_at = now()
-WHERE id;
+WHERE id AND role = 'client';
 
 -- name: SetLinkClientCert :execrows
 UPDATE link_settings SET client_key = $1, client_cert = $2, updated_at = now()

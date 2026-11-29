@@ -431,7 +431,10 @@ func matches(p KeyPair) error {
 // certificate it gets. The answer can be lost after the relay committed, so a
 // failed exchange is retried once with the same key, which the relay answers
 // with the same certificate.
-func (c *Client) Pair(ctx context.Context, raw string) error {
+func (c *Client) Pair(ctx context.Context, raw string, replace bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	code, err := DecodeCode(raw)
 	if err != nil {
 		return err
@@ -461,7 +464,7 @@ func (c *Client) Pair(ctx context.Context, raw string) error {
 	if err := matches(id); err != nil {
 		return fmt.Errorf("the relay's certificate is not for this key: %w", err)
 	}
-	if err := c.store.SavePaired(ctx, code, id); err != nil {
+	if err := c.store.SavePaired(ctx, code, id, replace); err != nil {
 		return err
 	}
 	c.dropPairingKey(code)
@@ -524,6 +527,10 @@ func (c *Client) pairOnce(ctx context.Context, code PairingCode, csr string) (st
 		return "", &PairFailedError{Category: category(err), Err: err}
 	}
 	defer mux.Close()
+	// TLS establishment uses ctx, but yamux stream I/O does not. This
+	// session belongs only to this attempt, so cancellation closes it.
+	stop := context.AfterFunc(ctx, func() { _ = mux.Close() })
+	defer stop()
 	st, err := mux.OpenStream()
 	if err != nil {
 		return "", &PairFailedError{Category: category(err), Err: err}

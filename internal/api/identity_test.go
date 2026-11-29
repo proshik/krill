@@ -178,3 +178,36 @@ func TestAuthenticateReportsMembershipLookupFailure(t *testing.T) {
 		t.Fatalf("want the underlying error, got %v", err)
 	}
 }
+
+func TestTokenLevelMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		level     Level
+		valid     bool
+		write     bool
+		provision bool
+		operator  bool
+	}{
+		{"read", true, false, false, false},
+		{"write", true, true, false, false},
+		{"provision", true, true, true, false},
+		{"operator", true, true, true, true},
+		{"future", false, false, false, false},
+		{"", false, false, false, false},
+	} {
+		for _, role := range []auth.Role{auth.RoleMember, auth.RoleAdmin, auth.RoleOwner, auth.Role(99)} {
+			for _, instanceAdmin := range []bool{false, true} {
+				id := Identity{Level: tc.level, Role: role, InstanceAdmin: instanceAdmin}
+				admin := role == auth.RoleAdmin || role == auth.RoleOwner
+				grant := admin && (!tc.operator || instanceAdmin)
+				if tc.level.Valid() != tc.valid || id.CanWrite() != (grant && tc.write) ||
+					id.CanProvision() != (grant && tc.provision) || id.CanOperateLink() != (grant && tc.operator) {
+					t.Errorf("incorrect token permissions: %+v", id)
+				}
+			}
+		}
+	}
+}
+
+func (*fakeTokenStore) GetUserIsAdmin(context.Context, int64) (bool, error) {
+	return false, nil
+}

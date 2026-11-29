@@ -161,7 +161,7 @@ func writeAPIError(w http.ResponseWriter, r *http.Request, err error) {
 			status = http.StatusForbidden
 		case api.CodeInvalid:
 			status = http.StatusBadRequest
-		case api.CodeConflict:
+		case api.CodeConflict, api.CodeAlreadyPaired:
 			status = http.StatusConflict
 		case api.CodeUnavailable:
 			status = http.StatusServiceUnavailable

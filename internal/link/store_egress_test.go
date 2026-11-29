@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -22,6 +23,9 @@ func TestDestinationListBound(t *testing.T) {
 	st := NewStore(testutil.NewTestDB(t))
 	ctx := context.Background()
 	if err := st.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.pool.Exec(ctx, "UPDATE link_settings SET role='relay'"); err != nil {
 		t.Fatal(err)
 	}
 	var longest []Destination
@@ -64,19 +68,11 @@ func TestSetAppDestinationsSerialized(t *testing.T) {
 	pool := testutil.NewTestDB(t)
 	st := NewStore(pool)
 	ctx := context.Background()
-	var appID int64
-	err := pool.QueryRow(ctx, `WITH u AS (INSERT INTO users (email, password_hash) VALUES ('race@example.com', 'x') RETURNING id),
-		o AS (INSERT INTO organizations (name, slug, owner_id) SELECT 'race', 'race', id FROM u RETURNING id),
-		p AS (INSERT INTO projects (organization_id, name, slug) SELECT id, 'p', 'p' FROM o RETURNING id),
-		e AS (INSERT INTO environments (project_id, name, slug) SELECT id, 'e', 'e' FROM p RETURNING id)
-		INSERT INTO applications (environment_id, name, image, tag, domain, port, source_type, git_url, git_branch, dockerfile_path)
-		SELECT id, 'app', 'alpine', '3', 'race.example.com', 80, 'image', '', '', 'Dockerfile' FROM e RETURNING id`).Scan(&appID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	appID := testEgressApp(t, pool, "save-race")
+	orgID := seedAppLinkGrant(t, st, appID)
 	a, b := []Destination{tg}, []Destination{oai}
 	for round := 0; round < 20; round++ {
-		if err := st.setAppDestinations(ctx, appID, nil, nil); err != nil {
+		if _, err := st.setAppDestinations(ctx, orgID, appID, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		var wg sync.WaitGroup
@@ -84,7 +80,7 @@ func TestSetAppDestinationsSerialized(t *testing.T) {
 			wg.Add(1)
 			go func(set []Destination) {
 				defer wg.Done()
-				if err := st.setAppDestinations(ctx, appID, set, nil); err != nil {
+				if _, err := st.setAppDestinations(ctx, orgID, appID, set, nil); err != nil {
 					t.Error(err)
 				}
 			}(set)
@@ -208,11 +204,31 @@ func testEgressApp(t *testing.T, pool interface {
 	return appID
 }
 
+func seedAppLinkGrant(t *testing.T, st *Store, appID int64) int64 {
+	t.Helper()
+	ctx := t.Context()
+	if err := st.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.q.SetLinkRoleClient(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app, err := st.q.GetLinkEgressAppPath(ctx, appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.setGrant(ctx, app.OrgID, true); err != nil {
+		t.Fatal(err)
+	}
+	return app.OrgID
+}
+
 func TestReselectionAdvancesFloorWithoutReconcile(t *testing.T) {
 	pool := testutil.NewTestDB(t)
 	st := NewStore(pool)
 	ctx := t.Context()
 	app := testEgressApp(t, pool, "reselect")
+	orgID := seedAppLinkGrant(t, st, app)
 	if err := st.recordServed(ctx, app, []Destination{tg}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +238,7 @@ func TestReselectionAdvancesFloorWithoutReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ds := range [][]Destination{{tg}, nil} {
-		if err := st.setAppDestinations(ctx, app, ds, nil); err != nil {
+		if _, err := st.setAppDestinations(ctx, orgID, app, ds, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -309,4 +325,196 @@ func (*retirementEngine) ServiceProgress(context.Context, string, []string) (doc
 func (e *retirementEngine) ServiceDeploy(_ context.Context, spec docker.ServiceSpec) error {
 	e.aliases = spec.NetworkAliases
 	return errStopRetirementTest
+}
+
+// Constraint triggers run at COMMIT, after the replacement has written rows.
+// A failed commit must not change the list or wake the relay/sidecar, while
+// real changes notify exactly once and a canonical repeat does not notify.
+func TestInstanceLinkListNotificationRequiresCommit(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := t.Context()
+	svc := NewService(pool, nil, Config{}) // no worker consuming the notifications
+	t.Cleanup(svc.Close)
+	if err := svc.store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+CREATE FUNCTION reject_link_save() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'fixture rejects commit'; END; $$;
+CREATE CONSTRAINT TRIGGER reject_dest_save AFTER INSERT ON link_destinations
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.host = 'fail.example.test')
+EXECUTE FUNCTION reject_link_save();
+CREATE CONSTRAINT TRIGGER reject_grant_save AFTER INSERT ON link_org_grants
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.org_id = 2)
+EXECUTE FUNCTION reject_link_save();
+INSERT INTO users(id,email,password_hash) VALUES (1,'owner@example.test','unused');
+INSERT INTO organizations(id,name,slug,owner_id) VALUES (1,'First','first',1),(2,'Second','second',1);`); err != nil {
+		t.Fatal(err)
+	}
+	checkWake := func(ch <-chan struct{}, want bool) {
+		t.Helper()
+		select {
+		case <-ch:
+			if !want {
+				t.Error("unexpected notification")
+			}
+		default:
+			if want {
+				t.Error("committed change did not notify")
+			}
+		}
+	}
+	if _, err := pool.Exec(ctx, "UPDATE link_settings SET role='relay'"); err != nil {
+		t.Fatal(err)
+	}
+	svc.role.Store(RoleRelay)
+	a := Destination{"ok.example.test", 443}
+	if err := svc.SetDestinations(ctx, []Destination{a}); err != nil {
+		t.Fatal(err)
+	}
+	checkWake(svc.relay.listWake, true)
+	if err := svc.SetDestinations(ctx, []Destination{{"OK.example.test", 443}, a}); err != nil {
+		t.Fatal(err)
+	}
+	checkWake(svc.relay.listWake, false)
+	if err := svc.SetDestinations(ctx, []Destination{{"fail.example.test", 443}}); err == nil {
+		t.Fatal("fixture did not reject commit")
+	}
+	checkWake(svc.relay.listWake, false)
+	if got, err := svc.Destinations(ctx); err != nil || !slices.Equal(got, []Destination{a}) {
+		t.Fatalf("failed commit changed destinations: %v (%v)", got, err)
+	}
+
+	if err := svc.store.q.SetLinkRoleClient(ctx); err != nil {
+		t.Fatal(err)
+	}
+	svc.role.Store(RoleClient)
+	svc.egress = &Egress{svc: svc, store: svc.store, kick: make(chan struct{}, 1)}
+	allow := func(context.Context) error { return nil }
+	if err := svc.SetOrgGrants(ctx, []int64{1}, allow); err != nil {
+		t.Fatal(err)
+	}
+	checkWake(svc.egress.kick, true)
+	if err := svc.SetOrgGrants(ctx, []int64{1, 1}, func(context.Context) error { t.Error("no-op checked enablement"); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	checkWake(svc.egress.kick, false)
+	if err := svc.SetOrgGrants(ctx, []int64{2}, allow); err == nil {
+		t.Fatal("fixture did not reject grant commit")
+	}
+	checkWake(svc.egress.kick, false)
+	if got, err := svc.Grants(ctx); err != nil || len(got) != 1 || !got[1] {
+		t.Fatalf("failed commit changed grants: %v (%v)", got, err)
+	}
+}
+
+func TestInstanceLinkUIAndAPIListEditsShareSettingsLock(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	svc := NewService(pool, nil, Config{})
+	t.Cleanup(svc.Close)
+	ctx := t.Context()
+	if err := svc.store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := tx.Exec(ctx, `SELECT id FROM link_settings WHERE id FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	d := Destination{"api.example.test", 443}
+	for _, tc := range []struct {
+		name, role string
+		change     func(context.Context) error
+	}{
+		{"UI add", RoleRelay, func(ctx context.Context) error { return svc.AddDestination(ctx, d) }},
+		{"UI remove", RoleRelay, func(ctx context.Context) error { return svc.RemoveDestination(ctx, d) }},
+		{"API destinations", RoleRelay, func(ctx context.Context) error { return svc.SetDestinations(ctx, []Destination{d}) }},
+		{"UI revoke", RoleClient, func(ctx context.Context) error { return svc.SetGrant(ctx, 1, false) }},
+		{"API grants", RoleClient, func(ctx context.Context) error { return svc.SetOrgGrants(ctx, []int64{}, nil) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc.role.Store(tc.role)
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			if err := tc.change(ctx); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("mutation did not wait for settings lock: %v", err)
+			}
+		})
+	}
+}
+
+func TestLinkWritesRequirePersistedRole(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := t.Context()
+	svc := NewService(pool, nil, Config{})
+	t.Cleanup(svc.Close)
+	if err := svc.store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Persisted off, with either former role still running after a failed apply.
+	svc.role.Store(RoleRelay)
+	if err := svc.SetDestinations(ctx, []Destination{{"api.example.test", 443}}); !errors.Is(err, ErrWrongRole) {
+		t.Error("destination write did not refuse the persisted role")
+	}
+	svc.role.Store(RoleClient)
+	if err := svc.SetOrgGrants(ctx, nil, nil); !errors.Is(err, ErrWrongRole) {
+		t.Error("grant replacement did not refuse the persisted role")
+	}
+	if err := svc.PairIfUnpaired(ctx, "not-a-credential"); !errors.Is(err, ErrWrongRole) {
+		t.Error("pairing did not check the persisted role before parsing")
+	}
+	for _, replace := range []bool{false, true} {
+		if err := svc.store.SavePaired(ctx, PairingCode{}, KeyPair{}, replace); !errors.Is(err, ErrWrongRole) {
+			t.Error("saving a pair did not enforce the persisted role")
+		}
+	}
+	row, err := svc.store.Row(ctx)
+	if err != nil || row.Role != RoleOff || row.PairedAt.Valid {
+		t.Fatal("refused writes changed settings")
+	}
+}
+
+func TestAppSelectionSerializesWithGrantRevocation(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := t.Context()
+	svc := NewService(pool, nil, Config{})
+	t.Cleanup(svc.Close)
+	app := testEgressApp(t, pool, "grant-order")
+	org := seedAppLinkGrant(t, svc.store, app)
+	svc.role.Store(RoleClient)
+	selected := []Destination{{"offered.example.test", 443}}
+	svc.client.setDests(selected)
+	if err := svc.SetAppDestinations(ctx, org, app, selected); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := tx.Exec(ctx, `SELECT id FROM link_settings WHERE id FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM link_org_grants WHERE org_id=$1`, org); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	if err := svc.SetAppDestinations(wait, org, app, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("save did not wait for the grant writer: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, ds := range [][]Destination{selected, nil} {
+		if err := svc.SetAppDestinations(ctx, org, app, ds); !errors.Is(err, ErrNotGranted) {
+			t.Error("save, including a no-op, did not honor revocation")
+		}
+	}
+	if got, err := svc.AppDestinations(ctx, app); err != nil || !slices.Equal(got, selected) {
+		t.Fatal("refused save changed the selection")
+	}
 }

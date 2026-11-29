@@ -7,6 +7,7 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +40,11 @@ var ErrWrongRole = errors.New("not available in the current role")
 // ErrInvalidAddr is a pairing address that is not host:port.
 var ErrInvalidAddr = errors.New("not a host:port address")
 
+var ErrInvalidPeerName = errors.New("invalid peer name")
+
+// ErrAlreadyPaired means the client has a pairing; no redemption was attempted.
+var ErrAlreadyPaired = errors.New("client is already paired")
+
 // Service runs the installation's link role: the gateway listener while the
 // role is not off, the relay's sessions or the client's session.
 type Service struct {
@@ -51,7 +57,7 @@ type Service struct {
 	relay  *Relay
 	client *Client
 
-	// opMu serializes the operator's changes — role, pairing, forgetting —
+	// opMu serializes the operator's changes — role, pairing, forgetting and lists —
 	// so that a pairing that answers late cannot undo a role change or a
 	// Forget made meanwhile.
 	opMu        sync.Mutex
@@ -448,25 +454,34 @@ func (s *Service) SetRelay(ctx context.Context, host string) error {
 	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	// Inspect runtime state before holding any database lock: apply can
+	// hold mu while reading or locking settings.
+	var serving []byte
+	if tls := s.relay.tls.Load(); tls != nil && s.Role() == RoleRelay && s.RelayError() == nil && s.ListenError() == nil {
+		serving = tls.cfg.Certificates[0].Certificate[0]
+	}
+	var ready bool
 	if err := s.hosts.ReserveLinkHost(ctx, host, func(q *db.Queries) error {
-		return s.writeRelay(ctx, q, host, false)
+		var err error
+		ready, err = s.writeRelay(ctx, q, host, serving)
+		return err
 	}); err != nil {
 		return err
+	}
+	if ready {
+		return nil
 	}
 	slog.Info("link: role relay", "link_host", host)
 	return s.applyAfterWrite(ctx)
 }
 
-// writeRelay stores the relay role for host. It locks the settings row and
-// picks the key material from what that row holds now, so two first
-// enablements cannot each create a CA and one replace the other after a
-// client pinned it. It keeps the CA (creating one on first use, or when it
-// can no longer be decrypted) and reissues the server certificate when the
-// host changes, the certificate is unusable or renew is set.
-func (s *Service) writeRelay(ctx context.Context, q *db.Queries, host string, renew bool) error {
+// writeRelay locks settings so two first enablements cannot replace each
+// other's CA. It skips rewriting a matching, usable configuration, and
+// returns whether the runtime is already serving that configuration.
+func (s *Service) writeRelay(ctx context.Context, q *db.Queries, host string, serving []byte) (bool, error) {
 	row, err := q.LockLinkSettings(ctx)
 	if err != nil {
-		return fmt.Errorf("lock link settings: %w", err)
+		return false, fmt.Errorf("lock link settings: %w", err)
 	}
 	now := time.Now()
 	ca, err := pair(row.CaCert, row.CaKey)
@@ -475,16 +490,19 @@ func (s *Service) writeRelay(ctx context.Context, q *db.Queries, host string, re
 			slog.Warn("link: the link CA cannot be decrypted with the current KRILL_SECRET_KEY; creating a new one (every client must pair again)")
 		}
 		if ca, err = NewCA(now); err != nil {
-			return err
+			return false, err
 		}
 	}
 	srv, err := pair(row.ServerCert, row.ServerKey)
-	if renew || err != nil || deref(row.LinkHost) != host || !issuedBy(srv, ca) || serverDue(srv.CertPEM) {
+	cert, tlsErr := tlsCert(srv, ca.CertPEM)
+	if err != nil || tlsErr != nil || deref(row.LinkHost) != host || !issuedBy(srv, ca) || serverDue(srv.CertPEM) {
 		if srv, err = IssueServer(ca, host, now); err != nil {
-			return err
+			return false, err
 		}
+	} else if row.Role == RoleRelay {
+		return bytes.Equal(serving, cert.Certificate[0]), nil
 	}
-	return relayWrite(ctx, q, host, ca, srv)
+	return false, relayWrite(ctx, q, host, ca, srv)
 }
 
 // issuedBy reports whether srv was signed by ca.
@@ -500,33 +518,51 @@ func issuedBy(srv, ca KeyPair) bool {
 	return c.CheckSignatureFrom(root) == nil
 }
 
-// CreatePairingCode creates a one-time code for a new peer. addr is where the
-// client dials, "" for the link host on 443.
+// IssuedPairingCode is the one-time result of issuing a code. Do not store
+// or log Code; ExpiresAt is the expiry assigned by PostgreSQL.
+type IssuedPairingCode struct {
+	Code      string    `json:"code"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// CreatePairingCode is the UI's single-reveal operation; it only needs the code.
 func (s *Service) CreatePairingCode(ctx context.Context, peer, addr string) (string, error) {
+	issued, err := s.IssuePairingCode(ctx, peer, addr)
+	return issued.Code, err
+}
+
+// IssuePairingCode always creates a new one-time code. An empty address uses
+// the link host on 443. There is no recovery of a lost issuance response.
+func (s *Service) IssuePairingCode(ctx context.Context, peer, addr string) (IssuedPairingCode, error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	if s.Role() != RoleRelay {
-		return "", ErrWrongRole
+		return IssuedPairingCode{}, ErrWrongRole
+	}
+	if !ValidPeerName(peer) {
+		return IssuedPairingCode{}, ErrInvalidPeerName
 	}
 	m, err := s.store.Relay(ctx)
 	if err != nil {
-		return "", err
+		return IssuedPairingCode{}, err
 	}
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		addr = net.JoinHostPort(m.Host, "443")
 	}
 	if ValidAddr(addr) != nil {
-		return "", ErrInvalidAddr
+		return IssuedPairingCode{}, ErrInvalidAddr
 	}
 	caFP, err := CertFingerprint(m.CA.CertPEM)
 	if err != nil {
-		return "", err
+		return IssuedPairingCode{}, err
 	}
-	sec, err := s.store.CreateCode(ctx, peer)
+	sec, expiry, err := s.store.issueCode(ctx, peer)
 	if err != nil {
-		return "", err
+		return IssuedPairingCode{}, err
 	}
 	slog.Info("link: pairing code created", "peer", peer)
-	return PairingCode{Addr: addr, SNI: m.Host, CASHA256: caFP, Secret: sec}.Encode(), nil
+	return IssuedPairingCode{Code: PairingCode{Addr: addr, SNI: m.Host, CASHA256: caFP, Secret: sec}.Encode(), ExpiresAt: expiry}, nil
 }
 
 // RemovePeer deletes a peer and drops its session.
@@ -538,14 +574,31 @@ func (s *Service) RemovePeer(ctx context.Context, id int64) error {
 	return nil
 }
 
-// Pair redeems a pairing code from the relay operator.
+// Pair redeems a code, including an explicit re-pair requested in the UI.
 func (s *Service) Pair(ctx context.Context, code string) error {
+	return s.pair(ctx, code, true)
+}
+
+// PairIfUnpaired is the agent API operation. It never replaces a pairing
+// (even a disconnected one) and never retries redemption after it is saved.
+func (s *Service) PairIfUnpaired(ctx context.Context, code string) error {
+	return s.pair(ctx, code, false)
+}
+
+func (s *Service) pair(ctx context.Context, code string, replace bool) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	if s.Role() != RoleClient {
 		return ErrWrongRole
 	}
-	if err := s.client.Pair(ctx, code); err != nil {
+	row, err := s.store.Row(ctx)
+	if err != nil {
+		return err
+	}
+	if err := checkPairingState(row, replace); err != nil {
+		return err
+	}
+	if err := s.client.Pair(ctx, code, replace); err != nil {
 		return err
 	}
 	slog.Info("link: paired with the relay")

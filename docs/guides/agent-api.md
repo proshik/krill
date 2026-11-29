@@ -1,6 +1,6 @@
 # Agent and CI API (REST + MCP)
 
-Krill exposes twenty operations for AI agents and CI pipelines over two surfaces backed by the
+Krill exposes thirty operations for AI agents and CI pipelines over two surfaces backed by the
 same code: **REST/JSON at `/api/v1`** for scripts, and an **MCP server (streamable HTTP) at
 `/mcp`** for agents. Both use the same organization-scoped bearer tokens and the same tenancy
 checks.
@@ -10,24 +10,30 @@ memory/CPU), logs (with a time window, a substring filter and waiting for a line
 backups, a DNS and certificate check of an app's domains, deploy / rebuild / reload / stop,
 single-variable env edits and starting a configured backup. Four more **create** what moving an
 app onto Krill needs — a logical database, an image app, a domain, a database link — and only for
-a token issued at the **provision** level. There are no destructive operations: nothing deletes
-or changes an existing organization, project, environment, app, database, domain or volume, and
-there is no shell into a container. The one thing a write token can remove is old backup copies:
-a backup started through the API applies its configured retention, as a scheduled one does. The blast radius is bounded by the surface itself — a list of
-twenty operations can be checked by eye.
+a token with **provision** access. Ten more cover Krill Link: two app-scoped operations,
+and eight **instance-wide** operations for operator tokens. Link operators can remove peers,
+unpair clients and narrow instance allowlists and grants. No API operation deletes an organization,
+project, environment, app, database, domain or volume, and there is no container shell. A backup
+started through the API applies its configured retention as a scheduled one does, which can delete
+old copies. See the [Link runbook](../../skills/krill-deploy/SKILL.md#manage-krill-link) and the
+[REST/MCP contract](../internals/agent-api.md#krill-link-krl-004-stage-1).
 
 ## 1. Issue a token
 
-Open **Settings → API tokens** and create one: a name, a level (**read**, **write** or
-**provision**) and an expiry (never, 30 or 90 days). Write includes read; provision includes
-write. Give CI pipelines write tokens: only provision tokens can create resources. Creating tokens is admin-only; any member can list and revoke
-their own.
+Open **Settings → API tokens** and create one: a name, a level (**read**, **write**,
+**provision**, or **operator**) and an expiry (never, 30 or 90 days). Each level includes
+the previous one when the owner has the required rights. Give CI the lowest level it needs:
+use write for deploys, provision for resource creation, and operator only for instance-wide
+Link management. Organization admins and owners can create tokens; only an instance admin
+can choose operator. Any member can list and revoke their own.
 
 - The token (`krill_pat_…`) is shown **once**. Krill stores only its SHA-256 hash; a lost token
   can't be recovered — revoke it and issue a new one.
 - Rights are checked **on every request**: the token's level, capped by its owner's *current*
   role in the organization. Demote the owner to `member` or remove them, and their write token
-  stops writing at once, with no separate revocation.
+  stops writing at once, with no separate revocation. Operator requires a live organization
+  admin or owner **and** the live instance-admin flag for all elevated operations, even in an
+  open MCP session. Loss of either right makes it read-only while membership remains.
 - A token belongs to one organization. An app in another organization answers *not found*,
   never *forbidden*.
 
@@ -40,9 +46,10 @@ claude mcp add --transport http krill https://krill.example.com/mcp \
 
 | Level | Tools |
 |-------|-------|
-| read | `krill_whoami`, `krill_list_apps`, `krill_app_status`, `krill_app_logs`, `krill_deployments`, `krill_deployment_status`, `krill_list_env`, `krill_app_config`, `krill_list_backups`, `krill_domain_status` |
-| write | `krill_deploy`, `krill_rebuild`, `krill_reload`, `krill_stop`, `krill_set_env`, `krill_backup_now` |
+| read | `krill_whoami`, `krill_list_apps`, `krill_app_status`, `krill_app_logs`, `krill_deployments`, `krill_deployment_status`, `krill_list_env`, `krill_app_config`, `krill_list_backups`, `krill_domain_status`, `krill_app_link` (granted client org) |
+| write | `krill_deploy`, `krill_rebuild`, `krill_reload`, `krill_stop`, `krill_set_env`, `krill_backup_now`, `krill_app_set_egress` (granted client org; confirm production saves before calling) |
 | provision | `krill_create_database`, `krill_create_app`, `krill_add_domain`, `krill_link_database` |
+| operator | `krill_link_status`, `krill_link_set_role`, `krill_link_pairing_code`, `krill_link_pair`, `krill_link_remove_peer`, `krill_link_unpair`, `krill_link_set_destinations`, `krill_link_set_org_grants` |
 
 Apps are addressed by a `project/environment/app` path or a numeric id; `krill_list_apps`
 returns both.

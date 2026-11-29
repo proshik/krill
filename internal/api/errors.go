@@ -11,6 +11,8 @@ const (
 	CodeForbidden Code = "forbidden"
 	CodeInvalid   Code = "invalid"
 	CodeConflict  Code = "conflict"
+	// CodeAlreadyPaired reports that no pairing was attempted because the client has one.
+	CodeAlreadyPaired Code = "already_paired"
 	// CodeUnavailable: the request was refused for now (a full deploy queue,
 	// the organization's deploy limit, a shutdown) and can be retried as is.
 	CodeUnavailable Code = "unavailable"

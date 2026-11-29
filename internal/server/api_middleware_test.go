@@ -201,3 +201,7 @@ func TestAPIBadTokenStillReturns401(t *testing.T) {
 		t.Fatal("want a WWW-Authenticate challenge on the 401")
 	}
 }
+
+func (brokenTokenStore) GetUserIsAdmin(context.Context, int64) (bool, error) {
+	return false, errors.New("database unavailable")
+}

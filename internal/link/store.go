@@ -36,12 +36,15 @@ var ErrNotPaired = errors.New("not paired with a relay")
 // Store reads and writes the link's rows. Private keys pass through
 // secret.Enc/Dec here and nowhere else.
 type Store struct {
-	pool *pgxpool.Pool
-	q    *db.Queries
+	pool    *pgxpool.Pool
+	q       *db.Queries
+	beginTx func(context.Context) (pgx.Tx, error)
 }
 
 // NewStore wraps the pool.
-func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool, q: db.New(pool)} }
+func NewStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool: pool, q: db.New(pool), beginTx: pool.Begin}
+}
 
 // Init creates the settings row.
 func (s *Store) Init(ctx context.Context) error { return s.q.InitLinkSettings(ctx) }
@@ -79,15 +82,24 @@ func pair(cert, key *string) (KeyPair, error) {
 var errMissing = errors.New("key material missing")
 
 func (s *Store) inTx(ctx context.Context, fn func(q *db.Queries) error) error {
-	tx, err := s.pool.Begin(ctx)
+	_, err := s.inTxResult(ctx, fn)
+	return err
+}
+
+// inTxResult distinguishes a failed COMMIT from a failed statement.
+func (s *Store) inTxResult(ctx context.Context, fn func(q *db.Queries) error) (commitAttempted bool, err error) {
+	tx, err := s.beginTx(ctx)
 	if err != nil {
-		return fmt.Errorf("begin: %w", err)
+		return false, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }() // no-op after Commit
 	if err := fn(db.New(tx)); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit(ctx)
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 // LocalMaterial is the gateway's client certificate towards the listener and
@@ -145,6 +157,9 @@ func (s *Store) Relay(ctx context.Context) (RelayMaterial, error) {
 	row, err := s.Row(ctx)
 	if err != nil {
 		return RelayMaterial{}, err
+	}
+	if row.Role != RoleRelay {
+		return RelayMaterial{}, ErrWrongRole
 	}
 	ca, err := pair(row.CaCert, row.CaKey)
 	if err != nil {
@@ -204,11 +219,33 @@ func (s *Store) Client(ctx context.Context) (ClientMaterial, error) {
 	return ClientMaterial{Addr: *row.RelayAddr, SNI: deref(row.RelaySni), CASHA256: deref(row.RelayCaSha256), Identity: id}, nil
 }
 
-// SavePaired stores a fresh pairing and makes the installation a client.
-func (s *Store) SavePaired(ctx context.Context, c PairingCode, id KeyPair) error {
-	return s.q.SetLinkClientPaired(ctx, db.SetLinkClientPairedParams{
-		RelayAddr: ptr(c.Addr), RelaySni: ptr(c.SNI), RelayCaSha256: ptr(c.CASHA256),
-		ClientKey: ptr(secret.Enc(id.KeyPEM)), ClientCert: ptr(id.CertPEM),
+// checkPairingState uses stored state, not successful decryption or a live
+// connection. The agent path refuses to replace even a disconnected pair.
+func checkPairingState(row db.LinkSetting, replace bool) error {
+	if row.Role != RoleClient {
+		return ErrWrongRole
+	}
+	if !replace && (deref(row.RelayAddr) != "" || row.PairedAt.Valid) {
+		return ErrAlreadyPaired
+	}
+	return nil
+}
+
+// SavePaired stores a fresh pairing only while the locked settings still
+// allow it. The UI may explicitly replace an existing client pair.
+func (s *Store) SavePaired(ctx context.Context, c PairingCode, id KeyPair, replace bool) error {
+	return s.inTx(ctx, func(q *db.Queries) error {
+		row, err := q.LockLinkSettings(ctx)
+		if err != nil {
+			return err
+		}
+		if err := checkPairingState(row, replace); err != nil {
+			return err
+		}
+		return q.SetLinkClientPaired(ctx, db.SetLinkClientPairedParams{
+			RelayAddr: ptr(c.Addr), RelaySni: ptr(c.SNI), RelayCaSha256: ptr(c.CASHA256),
+			ClientKey: ptr(secret.Enc(id.KeyPEM)), ClientCert: ptr(id.CertPEM),
+		})
 	})
 }
 
@@ -227,26 +264,33 @@ func (s *Store) Forget(ctx context.Context) error { return s.q.ForgetLinkRelay(c
 // CreateCode creates a one-time pairing code for a new peer and returns its
 // secret; only the secret's SHA-256 is stored.
 func (s *Store) CreateCode(ctx context.Context, peer string) (string, error) {
+	secret, _, err := s.issueCode(ctx, peer)
+	return secret, err
+}
+
+// issueCode also returns the exact database-clock expiry from the inserted row.
+func (s *Store) issueCode(ctx context.Context, peer string) (string, time.Time, error) {
 	n, err := s.q.CountLinkPeersByName(ctx, peer)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if n > 0 {
-		return "", ErrPeerExists
+		return "", time.Time{}, ErrPeerExists
 	}
 	sec, err := NewSecret()
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	if _, err := s.q.CreateLinkPairingCode(ctx, db.CreateLinkPairingCodeParams{
+	row, err := s.q.CreateLinkPairingCode(ctx, db.CreateLinkPairingCodeParams{
 		PeerName: peer, SecretSha256: SecretSHA256(sec), LifetimeSeconds: CodeLifetime.Seconds(),
-	}); err != nil {
-		return "", err
+	})
+	if err != nil {
+		return "", time.Time{}, err
 	}
 	if err := s.q.DeleteStaleLinkPairingCodes(ctx); err != nil {
 		slog.Warn("link: delete stale pairing codes failed", "err", err)
 	}
-	return sec, nil
+	return sec, row.ExpiresAt, nil
 }
 
 // Redeem redeems a pairing code for the key in csrPEM and creates the peer, in

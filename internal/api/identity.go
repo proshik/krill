@@ -19,11 +19,13 @@ const (
 	// logical databases, image apps, domains and database links. It is a level
 	// of its own so tokens issued for CI deploys never gain creation rights.
 	LevelProvision Level = "provision"
+	// LevelOperator adds instance-wide Link operations to provisioning.
+	LevelOperator Level = "operator"
 )
 
 // Valid reports whether l is a level a token can be issued at.
 func (l Level) Valid() bool {
-	return l == LevelRead || l == LevelWrite || l == LevelProvision
+	return l == LevelRead || l == LevelWrite || l == LevelProvision || l == LevelOperator
 }
 
 var (
@@ -34,31 +36,41 @@ var (
 
 // Identity is the resolved caller behind an API token.
 type Identity struct {
-	UserID  int64
-	OrgID   int64
-	TokenID int64
-	Level   Level
-	Role    auth.Role
+	UserID        int64
+	OrgID         int64
+	TokenID       int64
+	Level         Level
+	Role          auth.Role
+	InstanceAdmin bool
 }
 
-// CanWrite reports whether this caller may mutate. Both halves must hold: the
-// token was issued at write level AND its owner still has at least admin in the
-// org. Demoting or removing the member disables their write tokens immediately,
-// with no separate revocation step.
+// orgAdmin reports whether the resolved role is one of the two admin roles.
+func (i Identity) orgAdmin() bool {
+	return i.Role == auth.RoleAdmin || i.Role == auth.RoleOwner
+}
+
+// CanWrite requires both an explicit write-capable level and a live org
+// admin role. Unknown levels, including levels added by a newer release,
+// never grant mutations to a binary that does not recognize them.
 func (i Identity) CanWrite() bool {
-	return (i.Level == LevelWrite || i.Level == LevelProvision) && i.Role.AtLeast(auth.RoleAdmin)
+	return ((i.Level == LevelWrite || i.Level == LevelProvision) && i.orgAdmin()) || i.CanOperateLink()
 }
 
-// CanProvision reports whether this caller may create resources: a token
-// issued at provision level whose owner is still an admin of the organization.
+// CanProvision reports whether this caller may create org-scoped resources.
 func (i Identity) CanProvision() bool {
-	return i.Level == LevelProvision && i.Role.AtLeast(auth.RoleAdmin)
+	return (i.Level == LevelProvision && i.orgAdmin()) || i.CanOperateLink()
+}
+
+// CanOperateLink requires operator level and both live admin privileges.
+func (i Identity) CanOperateLink() bool {
+	return i.Level == LevelOperator && i.InstanceAdmin && i.orgAdmin()
 }
 
 // TokenStore is the subset of the generated queries the authenticator needs.
 type TokenStore interface {
 	ListAPITokensByPrefix(ctx context.Context, prefix string) ([]db.ApiToken, error)
 	TouchAPIToken(ctx context.Context, id int64) error
+	GetUserIsAdmin(ctx context.Context, id int64) (bool, error)
 }
 
 // MemberResolver reports a user's live role in an organization.
@@ -111,14 +123,25 @@ func (a *Authenticator) Authenticate(ctx context.Context, plain string, now time
 		if !ok {
 			return Identity{}, ErrNoMembership
 		}
+		// Only operator tokens use the global flag; lower levels never gain
+		// rights from it. Resolve it for every request, not per MCP session.
+		level := Level(row.Level)
+		var instanceAdmin bool
+		if level == LevelOperator {
+			instanceAdmin, err = a.tokens.GetUserIsAdmin(ctx, row.UserID)
+			if err != nil {
+				return Identity{}, err
+			}
+		}
 		// Best-effort: a failed touch must not fail the request.
 		_ = a.tokens.TouchAPIToken(ctx, row.ID)
 		return Identity{
-			UserID:  row.UserID,
-			OrgID:   row.OrgID,
-			TokenID: row.ID,
-			Level:   Level(row.Level),
-			Role:    role,
+			UserID:        row.UserID,
+			OrgID:         row.OrgID,
+			TokenID:       row.ID,
+			Level:         level,
+			InstanceAdmin: instanceAdmin,
+			Role:          role,
 		}, nil
 	}
 	return Identity{}, ErrInvalidToken
