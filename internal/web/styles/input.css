@@ -542,6 +542,10 @@ select.input { appearance: none; padding-right: var(--space-2xl); background-ima
 .links li { display: grid; grid-template-columns: minmax(10em, 14em) minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-sm); min-height: 52px; padding: var(--space-2xs) var(--space-2xs) var(--space-2xs) var(--space-md); border-radius: 14px; background: var(--color-paper); }
 .link-var { color: var(--color-ink); font-size: var(--text-sm); }
 .link-src { color: var(--color-ink-2); font-size: var(--text-sm); }
+/* Relay clients have a header and full-width details, not another link row. */
+.links > .peer-card { grid-template-columns: minmax(0, 1fr); padding: var(--space-xs) var(--space-md); overflow-wrap: anywhere; }
+.peer-card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-sm); }
+.peer-card > .links > li { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--space-2xs) var(--space-sm); padding: var(--space-xs) var(--space-sm); background: var(--color-paper-2); }
 .link-form { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.5fr) minmax(0, 0.9fr) auto; align-items: end; gap: var(--space-sm); padding: var(--space-md); border-radius: var(--radius-card); box-shadow: inset 0 0 0 1px var(--color-rule); }
 .kv { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto auto; align-items: center; gap: var(--space-xs); }
 /* Variables and secrets share one grid so their columns line up; only a
@@ -584,6 +588,8 @@ select.input { appearance: none; padding-right: var(--space-2xl); background-ima
   .link-form, .prot { grid-template-columns: minmax(0, 1fr); }
   .links li { grid-template-columns: minmax(0, 1fr) auto auto; padding-block: var(--space-xs); }
   .link-src { grid-column: 1; grid-row: 2; }
+  .peer-card > .links > li { grid-template-columns: minmax(0, 1fr); }
+  .peer-card > .link-src, .peer-card > .links > li > .link-src { grid-area: auto; }
   .kvs { gap: var(--space-md); }
   .kv { grid-template-columns: minmax(0, 1fr) auto auto; }
   .env-row.kv { grid-template-columns: minmax(0, 1fr) 40px 40px 40px; }
