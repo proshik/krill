@@ -278,9 +278,21 @@ templ linkRelay(org db.Organization, v LinkView) {
 		} else {
 			<ul class="links">
 				for _, p := range v.Peers {
-					<li class="row-item">
-						<span class="link-var">{ p.Name }</span>
-						<span class="link-src">
+					<li class="peer-card">
+						<div class="peer-card-head">
+							<strong class="link-var">{ p.Name }</strong>
+							if p.Connected {
+								@ui.State("ok", i18n.T(ctx, "link.state.connected"))
+							} else {
+								@ui.State("idle", i18n.T(ctx, "link.state.disconnected"))
+							}
+							<form method="post" hx-boost="false" action={ templ.SafeURL(linkURL(org.ID, "/peers/"+itoa(p.ID)+"/remove")) } data-confirm={ i18n.Tf(ctx, "link.confirm.remove_peer", p.Name) } data-more={ i18n.T(ctx, "link.remove_peer_more") } data-ok={ i18n.T(ctx, "common.remove") } onsubmit="return krillConfirm(this)">
+								<button type="submit" class="pill pill--icon pill--danger" aria-label={ i18n.Tf(ctx, "link.remove_peer_named", p.Name) } title={ i18n.T(ctx, "link.remove_peer") }>
+									@ui.Icon("i-trash")
+								</button>
+							</form>
+						</div>
+						<p class="link-src">
 							if p.Connected {
 								{ i18n.Tf(ctx, "link.peer_session", p.From, linkClock(p.Since), linkMS(p.Latency), p.Version) }
 							} else if !p.LastSeen.IsZero() {
@@ -298,20 +310,10 @@ templ linkRelay(org db.Organization, v LinkView) {
 									<br/>
 									{ i18n.Tf(ctx, "link.peer_incompatible", strconv.Itoa(p.RefusalProto), linkClock(p.RefusalAt)) }
 							}
-						</span>
-						if p.Connected {
-							@ui.State("ok", i18n.T(ctx, "link.state.connected"))
-						} else {
-							@ui.State("idle", i18n.T(ctx, "link.state.disconnected"))
-						}
+						</p>
 						if len(p.Services) > 0 {
 							@linkServices(p.Services, "link.dest.off_list")
 						}
-						<form method="post" hx-boost="false" action={ templ.SafeURL(linkURL(org.ID, "/peers/"+itoa(p.ID)+"/remove")) } data-confirm={ i18n.Tf(ctx, "link.confirm.remove_peer", p.Name) } data-more={ i18n.T(ctx, "link.remove_peer_more") } data-ok={ i18n.T(ctx, "common.remove") } onsubmit="return krillConfirm(this)">
-							<button type="submit" class="pill pill--icon pill--danger" aria-label={ i18n.Tf(ctx, "link.remove_peer_named", p.Name) } title={ i18n.T(ctx, "link.remove_peer") }>
-								@ui.Icon("i-trash")
-							</button>
-						</form>
 					</li>
 				}
 			</ul>
