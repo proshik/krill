@@ -5,7 +5,7 @@ description: Use when shipping an application to Krill or working out why one th
 
 # Deploying and diagnosing apps on Krill
 
-Krill exposes twenty tools. Sixteen **read and operate what already exists**; four more, for a token issued at **provision** level, **create** a logical database, an image app, a domain or a database link. Nothing deletes or changes an existing organization, project, environment, app, database, domain or volume, and there is no shell into a container. Anything outside that list needs a human in the Krill web UI — say so rather than looking for a workaround.
+For apps and databases, sixteen tools **read and operate what already exists**; four more, for a token issued at **provision** level, **create** a logical database, an image app, a domain or a database link. Nothing deletes or changes an existing organization, project, environment, app, database, domain or volume, and there is no shell into a container. Krill Link also has a separate [runbook](#manage-krill-link). If a tool is missing on the connected instance, use the UI with the user rather than looking for a workaround.
 
 | Tool | Level | What it does |
 |---|---|---|
@@ -112,6 +112,52 @@ Read the exit code, not the prose:
 
 The four rules below and the runbooks above hold on this path too: the CLI waits on the server for you (`deployment --watch`, `logs --wait-for`), so do not wrap it in a polling loop.
 
+## Manage Krill Link
+
+1. Check `krill_whoami` against the intended installation, then read
+   `krill_link_status` for the role, connection state, certificate
+   fingerprints and expiry, and error categories. Instance-wide Link calls
+   require an **operator** token and live organization and instance admin
+   rights; an ordinary provision token cannot act on the Link instance.
+2. Confirm instance-wide changes with the user before acting. Use
+   `krill_link_set_role` with `role` (`off`, `client`, `relay`) and, for a relay,
+   `link_host`. `krill_link_remove_peer` takes the relay peer's `name` and
+   closes its session. `krill_link_unpair` forgets only the local client pair.
+3. On the relay, `krill_link_pairing_code` takes `peer_name` and returns
+   `{code, expires_at}`. The intended client must be able to reach **`link_host:443`**,
+   the address embedded by the API. If it needs a different dial address, the relay
+   operator can set an address override in Settings → Link when issuing the code;
+   the certificate name and CA pin stay tied to the relay. On the client,
+   `krill_link_pair` takes `{code}`. Use a channel that keeps the credential out
+   of model transcripts, prompts, logs and chat, or let the operator pair directly.
+   Issuance is not idempotent: **never retry it automatically** after a timeout
+   or lost response. If redemption is uncertain, read status on both sides: check
+   the client's saved pair and the relay's peer and open-code metadata. A saved
+   pair, including `already_paired`, is not a reason to retry; that refusal does
+   not prove which code was used. For an unpaired client with a retryable failure,
+   retry only with the same still-live code in the same client process while it
+   retains the original pending key. If that key or code is gone and either side
+   has state left over, agree on the exact cleanup with the operator before
+   removing a peer, unpairing or issuing a replacement.
+4. To change an instance list, read its current value first and confirm the
+   complete desired set, including any removals. On a relay call
+   `krill_link_set_destinations` with `destinations` (an array of `host:port`
+   strings); on a client call `krill_link_set_org_grants` with `orgs` (an array
+   of numeric organization IDs). `[]` clears the whole list. Both replace
+   atomically; invalid input leaves the current set intact. The rollback gate
+   can refuse additions to `orgs` but never blocks revocation alone. Read
+   status back; narrowing a list affects new egress connections.
+5. In a granted client organization, use `krill_app_link` to read the saved
+   and offered destinations. **Get explicit production confirmation before
+   saving**, not just before deploying: a save can change routes for an app
+   already attached to Link egress. With write access, pass `app` and the
+   **complete** `destinations` array (such as `["api.example.test:443"]`) to
+   `krill_app_set_egress`; use `[]` to clear it. A 404 also covers a missing grant.
+6. `pending` compares the saved list with the last successful deployment that
+   recorded Link; it is not a reachability check. Only deploy if requested and,
+   for production, separately confirmed. After a deploy finishes, read
+   `krill_app_link` again and verify connectivity from app behavior.
+
 ## Diagnose a failure
 
 1. `krill_app_status` — is it `running`, `error`, `idle`? What do replicas say, and when was the last deployment? Read `tasks` the way you would read `docker service ps`: a task `failed` with an `error` and `exit_code` (137 is usually out of memory — compare `usage.mem_bytes` with `mem_limit_bytes`), `rejected` (the node refused it: an image that does not pull, a missing volume or constraint), `starting` that never turns `running` (its healthcheck fails — see `health`, `failing_streak`). `failed_since_deploy > 0` is a crash loop since the last deploy.
@@ -132,7 +178,7 @@ Finish with a hypothesis and the evidence for it: which deployment, which log li
 
 **3. Never invent an environment variable's value.** The tools return names, not values, deliberately: everything you read reaches the model provider. You cannot see what `DATABASE_PASSWORD` is, so you cannot restore it, and a plausible-looking value written over a real one breaks the app quietly. Report a missing or suspect variable; set one only with a value the user gave you.
 
-**4. Production deploys ask first.** One explicit confirmation before deploying, rebuilding, stopping or reloading anything in a production environment. Separately: a read-level token cannot write at all, and rights are re-resolved on every call from the token's level and its owner's current role — so check `krill_whoami` (`can_write`) before a write instead of discovering it from a rejection.
+**4. Production changes ask first.** Get explicit confirmation before deploying, rebuilding, stopping, reloading or saving an app's Link egress selection in a production environment. Separately: a read-level token cannot write at all, and rights are re-resolved on every call from the token's level and its owner's current role — so check `krill_whoami` (`can_write`) before a write instead of discovering it from a rejection.
 
 ## Errors
 

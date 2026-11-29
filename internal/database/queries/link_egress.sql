@@ -20,14 +20,22 @@ SELECT EXISTS (SELECT 1 FROM link_destinations WHERE host = $1 AND port = $2)::b
 -- client: the organizations the operator opened the link to.
 SELECT org_id FROM link_org_grants ORDER BY org_id;
 
--- name: GrantLinkOrg :exec
+-- name: LockLinkGrantOrganizations :many
+-- Verify the desired organization IDs and prevent them from being deleted
+-- while a grant replacement is in flight.
+SELECT id FROM organizations WHERE id = ANY(sqlc.arg(ids)::bigint[]) ORDER BY id FOR KEY SHARE;
+
+-- name: GrantLinkOrg :execrows
 INSERT INTO link_org_grants (org_id) VALUES ($1) ON CONFLICT (org_id) DO NOTHING;
 
 -- name: RevokeLinkOrg :execrows
 DELETE FROM link_org_grants WHERE org_id = $1;
 
 -- name: LinkOrgGranted :one
-SELECT EXISTS (SELECT 1 FROM link_org_grants WHERE org_id = $1)::boolean;
+SELECT EXISTS (
+    SELECT 1 FROM link_org_grants g JOIN link_settings s ON s.id AND s.role = 'client'
+    WHERE g.org_id = $1
+)::boolean;
 
 -- name: ListAppLinkDestinations :many
 -- client: an app's saved selection.

@@ -1,6 +1,7 @@
 package templates
 
 import (
+	"github.com/proshik/krill/internal/auth"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/web/i18n"
 	"github.com/proshik/krill/internal/web/templates/ui"
@@ -92,6 +93,9 @@ templ APITokens(org db.Organization, role string, tokens []db.ApiToken, plainTok
 					<label class="choice-card"><input type="radio" name="level" value="read" checked/><span class="choice-name">{ i18n.T(ctx, "api_tokens.level_read") }</span><span class="choice-sub">{ i18n.T(ctx, "api_tokens.level_read_sub") }</span></label>
 					<label class="choice-card"><input type="radio" name="level" value="write"/><span class="choice-name">{ i18n.T(ctx, "api_tokens.level_write") }</span><span class="choice-sub">{ i18n.T(ctx, "api_tokens.level_write_sub") }</span></label>
 					<label class="choice-card"><input type="radio" name="level" value="provision"/><span class="choice-name">{ i18n.T(ctx, "api_tokens.level_provision") }</span><span class="choice-sub">{ i18n.T(ctx, "api_tokens.level_provision_sub") }</span></label>
+					if auth.IsInstanceAdmin(ctx) {
+						<label class="choice-card"><input type="radio" name="level" value="operator"/><span class="choice-name">{ i18n.T(ctx, "api_tokens.level_operator") }</span><span class="choice-sub">{ i18n.T(ctx, "api_tokens.level_operator_sub") }</span></label>
+					}
 				</fieldset>
 				<div><button type="submit" class="btn btn--primary">{ i18n.T(ctx, "api_tokens.create") }</button></div>
 			</form>

@@ -60,7 +60,7 @@ func newLinkServer(t *testing.T, advertise string, opts ...func(*server.Server, 
 		t.Fatal(err)
 	}
 	cfg := config.Config{BaseDomain: "127-0-0-1.sslip.io", Network: "krill-net", ListenAddr: ":8080",
-		AdvertiseAddr: advertise, LinkListenAddr: freeLinkPort(t)}
+		AdvertiseAddr: advertise, LinkListenAddr: freeLinkPort(t), AgentAPIEnabled: true}
 	env := &linkEnv{pool: pool, q: q, orgSvc: org.NewService(q), tokens: panel.DeriveTokens(sec), secret: sec}
 	hub := deploy.NewLogHub()
 	srv := server.New(cfg, auth.NewService(q), env.orgSvc, q, nil, nil, hub, dbservice.New(nil, dbservice.NewDBStore(q), hub, "krill-net"))

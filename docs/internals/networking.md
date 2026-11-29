@@ -82,8 +82,10 @@ tasks (`allowEmptyServices=false`), so a stopped app's redirect 404s — documen
 Two installations linked: a **client** holds one outbound TLS 1.3 connection with mutual
 authentication to a **relay**, and both sides multiplex streams over it with
 `github.com/hashicorp/yamux`. One role per install (`link_settings.role`: `off` | `client` |
-`relay`), set only by the instance operator (`RequireInstanceAdmin`, Settings → Link,
-`/orgs/{id}/link`). Package `internal/link`; the operator page in
+`relay`), set by the instance operator in Settings → Link (`RequireInstanceAdmin`,
+`/orgs/{id}/link`) or through the [agent API](agent-api.md#krill-link-krl-004-stage-1) with
+an `operator` token backed by live organization and instance admin rights. Package
+`internal/link`; the operator page in
 `internal/server/link_handlers.go` + `templates/link.templ`; user guide `docs/guides/link.md`.
 
 **Data (migration 000066, additive).** `link_settings` (singleton; gateway/listener certs for
@@ -96,7 +98,14 @@ now so the host reservation survives a rollback from stage 2). Every private key
 tables is a live bearer credential, so `statebackup.DumpArgs()` is unchanged (a state restore on
 another host clones the client's identity: the relay then refuses the second session as a
 duplicate). Code expiry uses the database clock (`now()` in `CreateLinkPairingCode` and
-`LockLinkPairingCode`), never the host's.
+`LockLinkPairingCode`), never the host's. API issuance uses the inserted row's expiry and
+is non-idempotent: a repeated request issues a fresh code. API redemption uses
+`PairIfUnpaired`, which checks for a saved pair under the same `Service.opMu` as
+redemption. It refuses `already_paired` before contacting the relay. Both entry
+paths require a stored client role; `SavePaired` rechecks that role under the
+settings row lock and cannot change it. The UI's explicit re-pair path is unchanged.
+Cancellation closes the temporary yamux session, so it cannot hold `opMu` waiting
+for a reply. A retry while the request is live reuses the original key.
 
 **Transport.** The client pins the relay by the SHA-256 of the link CA from the pairing code
 (`pinnedTLS`/`verifyPinned`: the server sends `[server, CA]`, the leaf must chain to that CA for
@@ -239,6 +248,26 @@ the hard boundary for every peer; `link_org_grants (org_id)` — the client oper
 relay's list: it lives on another installation; a destination the relay dropped stays selected and
 is refused). Hosts go through `panel.NormalizeHost` (`link.ParseDestination`), ports
 `strconv.Atoi` 1..65535. Queries in `queries/link_egress.sql`.
+
+**Instance list writes (KRL-004).** API replacements validate and canonicalize a complete
+set and apply only its difference inside one transaction. `Store.editLinkLists` takes
+`LockLinkSettings` for replacements and individual UI edits, including when the list is
+empty. Grant replacement also locks the requested organization rows with `FOR KEY SHARE`;
+an unknown organization or a rollback-gate refusal on any addition aborts the whole
+replacement. Revoking grants does not require the gate. The settings lock also
+checks the persisted role rather than trusting the running role alone. An app
+save takes `AppRouting` before the settings and app row locks; the role, grant,
+app ownership and saved selection are checked in the transaction. Grant writes
+never wait for `AppRouting`. Reconciliation runs after commit and after releasing
+the app lock.
+
+Successful edits wake the relay list worker (`listsChanged`) or client egress
+reconciler (`egressChanged`). An ambiguous COMMIT on a relay edit also wakes the
+worker without treating the mutation as successful or retrying it. The worker
+and hello read the list after acquiring the settings lock to wait out in-flight
+transactions. Under `ctlMu`, `lists` only sends a confirmed set different from
+the last successful hello or lists write. Known rollbacks and ordinary no-ops
+do not schedule publication.
 
 **Protocol.** Both `hello`s carry `egress: true`; only then does the client send `manifest`
 (services: app id, `project/env/app`, destinations — for display only) and the relay send

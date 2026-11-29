@@ -1601,6 +1601,8 @@ var en = map[string]string{
 	"api_tokens.level_read_sub":        "status and logs",
 	"api_tokens.level_write_sub":       "also deploy, stop and edit variables",
 	"api_tokens.level_provision_sub":   "also create databases, apps, domains and database links, never delete",
+	"api_tokens.level_operator":        "operator",
+	"api_tokens.level_operator_sub":    "also manage Krill Link for the entire instance",
 	"api_tokens.n.one":                 "%d token",
 	"api_tokens.n.few":                 "%d tokens",
 	"api_tokens.n.many":                "%d tokens",

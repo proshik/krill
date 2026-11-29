@@ -1601,6 +1601,8 @@ var ru = map[string]string{
 	"api_tokens.level_read_sub":        "статус и логи",
 	"api_tokens.level_write_sub":       "ещё деплой, остановка и правка переменных",
 	"api_tokens.level_provision_sub":   "ещё создание баз, приложений, доменов и подключений, без удаления",
+	"api_tokens.level_operator":        "оператор",
+	"api_tokens.level_operator_sub":    "ещё управление Krill Link для всей инсталляции",
 	"api_tokens.n.one":                 "%d токен",
 	"api_tokens.n.few":                 "%d токена",
 	"api_tokens.n.many":                "%d токенов",

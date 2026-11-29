@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"time"
 
@@ -246,11 +247,18 @@ func (s *relaySession) sendLists(store *Store) error {
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, listReadTimeout)
 	defer cancel()
-	dests, err := store.Destinations(ctx)
+	dests, err := store.confirmedDestinations(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errListRead, err)
 	}
-	return writeMessage(s.ctl, message{Type: "lists", Destinations: dests})
+	if slices.Equal(s.lastDests, dests) {
+		return nil
+	}
+	if err := writeMessage(s.ctl, message{Type: "lists", Destinations: dests}); err != nil {
+		return err
+	}
+	s.lastDests = dests
+	return nil
 }
 
 // errListRead is a destination list the relay could not read.
@@ -265,7 +273,7 @@ func (s *relaySession) sendHello(ctx context.Context, store *Store, version stri
 	m := message{Type: "hello", Proto: ProtoVersion, KrillVersion: version, Egress: true}
 	if s.egress {
 		dctx, cancel := context.WithTimeout(ctx, listReadTimeout)
-		dests, err := store.Destinations(dctx)
+		dests, err := store.confirmedDestinations(dctx)
 		cancel()
 		if err != nil {
 			// An empty list would read as "nothing allowed" until the next
@@ -277,6 +285,7 @@ func (s *relaySession) sendHello(ctx context.Context, store *Store, version stri
 	if err := writeMessage(s.ctl, m); err != nil {
 		return err
 	}
+	s.lastDests = m.Destinations
 	s.ready = true
 	return nil
 }

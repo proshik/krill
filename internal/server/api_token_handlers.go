@@ -11,6 +11,7 @@ import (
 	"github.com/proshik/krill/internal/api"
 	"github.com/proshik/krill/internal/auth"
 	db "github.com/proshik/krill/internal/database/gen"
+	"github.com/proshik/krill/internal/web/i18n"
 	"github.com/proshik/krill/internal/web/templates"
 )
 
@@ -98,12 +99,16 @@ func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid := auth.UserID(r.Context())
+	level := api.Level(r.FormValue("level"))
+	if level == api.LevelOperator && !auth.IsInstanceAdmin(r.Context()) {
+		http.Error(w, i18n.T(r.Context(), "flash.err.api_token_invalid_level"), http.StatusBadRequest)
+		return
+	}
 	name := strings.TrimSpace(r.FormValue("name"))
 	if name == "" {
 		s.flashErrT(w, r, "flash.err.api_token_name_required")
 		return
 	}
-	level := api.Level(r.FormValue("level"))
 	if !level.Valid() {
 		s.flashErrT(w, r, "flash.err.api_token_invalid_level")
 		return

@@ -332,3 +332,37 @@ func TestCreateTokenRefusesADuplicateName(t *testing.T) {
 		t.Fatalf("want one token, got %d (%v)", len(toks), err)
 	}
 }
+
+func TestOperatorTokenMintRequiresLiveInstanceAdmin(t *testing.T) {
+	h, q, orgSvc, _ := newDeployServer(t)
+	cookie, orgID := loginAsOwner(t, h, q, orgSvc)
+	path := fmt.Sprintf("/orgs/%d/api-tokens", orgID)
+	send := func(method string) *httptest.ResponseRecorder {
+		form := url.Values{"name": {"link automation"}, "level": {"operator"}, "expires": {"never"}}
+		req := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if strings.Contains(send(http.MethodGet).Body.String(), `value="operator"`) {
+		t.Error("org owner without instance admin was offered operator level")
+	}
+	if got := send(http.MethodPost).Code; got != http.StatusBadRequest {
+		t.Errorf("operator mint without instance admin: got %d, want 400", got)
+	}
+	if err := q.SetUserAdmin(t.Context(), db.SetUserAdminParams{ID: userIDFrom(t, q), IsAdmin: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(send(http.MethodGet).Body.String(), `value="operator"`) {
+		t.Error("instance admin was not offered operator level")
+	}
+	if got := send(http.MethodPost).Code; got != http.StatusSeeOther {
+		t.Errorf("operator mint as instance admin: got %d, want 303", got)
+	}
+	rows, err := q.ListAPITokensByUserAndOrg(t.Context(), db.ListAPITokensByUserAndOrgParams{UserID: userIDFrom(t, q), OrgID: orgID})
+	if err != nil || len(rows) != 1 || rows[0].Level != "operator" {
+		t.Fatalf("want one operator token, got %d rows (err=%v)", len(rows), err)
+	}
+}

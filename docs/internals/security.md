@@ -16,6 +16,22 @@ Load org → project → environment (and db) and verify each FK matches its par
 
 Org-scoped `RoleAdmin` is **self-grantable** — any authenticated user can `POST /orgs` and becomes the new org's `owner`. So **global infrastructure (cluster nodes, the host-wide monitoring view) is gated by `RequireInstanceAdmin`**, backed by the instance-level flag `users.is_admin` (migration 000028), NOT by org-scoped RoleAdmin. Only the seeded `KRILL_ADMIN_EMAIL` user is promoted to `is_admin=true` on startup (`SeedAdmin`, idempotent); everyone else defaults false. `WithInstanceAdmin` loads the flag once per authed request into the ctx; `RequireInstanceAdmin` 404s non-operators (no capability disclosure). Do NOT gate a global/cross-tenant resource on `RequireRole` — use `RequireInstanceAdmin`.
 
+### Agent API operator tokens
+
+The `read` → `write` → `provision` → `operator` levels are explicit, so an
+unknown level never grants mutations. `write` and `provision` require a live
+org admin for writes; `operator` requires both a live org admin and the live
+`users.is_admin` flag for all elevated privileges. `Authenticator` resolves
+those rights on every bearer request, and MCP reads them from that request's
+`TokenInfo`, not from the opening session. Only a live instance admin in the
+org's admin-gated token form can mint `operator`; an ordinary org owner cannot
+mint it via a direct POST. Instance-wide Link capability is the exception to
+organization scope; ordinary app and provisioning calls stay in the token's org.
+The Link API returns a one-time pairing credential only in the issuance response.
+Status returns certificate metadata and fixed error categories, not private keys,
+full certificates, pairing codes or their hashes. Keep the issuance result out of
+logs and model transcripts; prefer an approved secret-handling channel for the code.
+
 ### Only an owner may grant the owner role
 
 **Only an owner may grant the owner role** (`updateMemberRole` in `internal/server/org_handlers.go`) — prevents admin self-escalation.

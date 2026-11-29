@@ -1,9 +1,13 @@
 package api_test
 
 import (
+	"errors"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/proshik/krill/internal/api"
@@ -141,4 +145,94 @@ func TestAuthenticateReResolvesRoleOnEveryCall(t *testing.T) {
 	if after.CanWrite() {
 		t.Fatal("write token should stop writing the instant its owner is demoted below admin")
 	}
+}
+
+func TestOperatorTokenRechecksInstanceAdmin(t *testing.T) {
+	q, orgSvc, uid, oid := seedTokenFixture(t)
+	plain := issue(t, q, uid, oid, "operator", pgtype.Timestamptz{})
+	a := api.NewAuthenticator(q, orgSvc)
+	for _, allowed := range []bool{true, false, true} {
+		if err := q.SetUserAdmin(t.Context(), db.SetUserAdminParams{ID: uid, IsAdmin: allowed}); err != nil {
+			t.Fatal(err)
+		}
+		id, err := a.Authenticate(t.Context(), plain, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id.InstanceAdmin != allowed || id.CanOperateLink() != allowed || id.CanProvision() != allowed || id.CanWrite() != allowed {
+			t.Errorf("wrong permissions after setting is_admin=%v: %+v", allowed, id)
+		}
+	}
+}
+
+// The previous binary skips a schema ahead of its own version, so its old
+// inserts must still work after upgrade. A manual schema downgrade must also
+// preserve the token row without preserving its elevated rights.
+func TestOperatorMigrationPreservesPreviousLevels(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	q := db.New(pool)
+	ctx := t.Context()
+	if err := auth.NewService(q).SeedAdmin(ctx, "migration@example.test", "test-only"); err != nil {
+		t.Fatal(err)
+	}
+	u, err := q.GetUserByEmail(ctx, "migration@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgSvc := org.NewService(q)
+	o, err := orgSvc.CreateOrg(ctx, u.ID, "Migration Org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrate := func(direction string) {
+		t.Helper()
+		sql, err := os.ReadFile("../database/migrations/000068_api_token_operator." + direction + ".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, string(sql)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The cloned fixture is at the latest version. Restore the 000067
+	// CHECK before creating rows; the migration changes no other schema.
+	migrate("down")
+	levels := []api.Level{api.LevelRead, api.LevelWrite, api.LevelProvision}
+	var plains []string
+	for _, l := range levels {
+		plains = append(plains, issue(t, q, u.ID, o.ID, l, pgtype.Timestamptz{}))
+	}
+	a := api.NewAuthenticator(q, orgSvc)
+	checkLevels := func(phase string) {
+		t.Helper()
+		for i, want := range levels {
+			id, err := a.Authenticate(ctx, plains[i], time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id.Level != want {
+				t.Errorf("level %d %s = %s, want %s", i, phase, id.Level, want)
+			}
+		}
+	}
+	migrate("up")
+	checkLevels("after up")
+	// Old writers can also continue inserting their original levels.
+	for _, l := range levels {
+		issue(t, q, u.ID, o.ID, l, pgtype.Timestamptz{})
+	}
+	levels = append(levels, api.LevelOperator)
+	plains = append(plains, issue(t, q, u.ID, o.ID, api.LevelOperator, pgtype.Timestamptz{}))
+	checkLevels("with operator")
+	if _, err := q.CreateAPIToken(ctx, db.CreateAPITokenParams{UserID: u.ID, OrgID: o.ID, Name: "unknown", Prefix: "aaaaaaaa", TokenHash: strings.Repeat("a", 64), Level: "future"}); err == nil {
+		t.Fatal("the widened CHECK no longer rejects unknown levels")
+	} else {
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "api_tokens_level_check" {
+			t.Fatalf("expected level CHECK violation, got %v", err)
+		}
+	}
+	migrate("down")
+	levels[3] = api.LevelRead
+	checkLevels("after down")
 }

@@ -4,16 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	db "github.com/proshik/krill/internal/database/gen"
 )
 
 // Destinations is the relay's destination list.
 func (s *Store) Destinations(ctx context.Context) ([]Destination, error) {
-	rows, err := s.q.ListLinkDestinations(ctx)
+	return readLinkDestinations(ctx, s.q)
+}
+
+func readLinkDestinations(ctx context.Context, q *db.Queries) ([]Destination, error) {
+	rows, err := q.ListLinkDestinations(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -24,6 +31,20 @@ func (s *Store) Destinations(ctx context.Context) ([]Destination, error) {
 	return out, nil
 }
 
+// confirmedDestinations waits out any earlier edit whose COMMIT may still
+// be in flight. Read the list in a separate statement after taking the lock
+// so READ COMMITTED sees whichever set actually committed.
+func (s *Store) confirmedDestinations(ctx context.Context) (ds []Destination, err error) {
+	err = s.inTx(ctx, func(q *db.Queries) error {
+		if _, err := q.LockLinkSettings(ctx); err != nil {
+			return err
+		}
+		ds, err = readLinkDestinations(ctx, q)
+		return err
+	})
+	return ds, err
+}
+
 // MaxDestinations bounds the relay's list: the whole list travels in one
 // control line (maxMessage) to every client, in its hello and in lists. Fifty
 // names of the longest DNS length still fit.
@@ -32,37 +53,92 @@ const MaxDestinations = 50
 // ErrTooManyDestinations refuses a destination past MaxDestinations.
 var ErrTooManyDestinations = errors.New("the relay's destination list is full")
 
-// addDestination adds d to the relay's list; false when it was there. The
-// settings row lock serializes additions, so the bound holds.
-func (s *Store) addDestination(ctx context.Context, d Destination) (bool, error) {
-	added := false
-	err := s.inTx(ctx, func(q *db.Queries) error {
-		if _, err := q.LockLinkSettings(ctx); err != nil {
-			return err
-		}
-		n, err := q.CountLinkDestinations(ctx)
+// errDestinationCommitUnknown asks the relay to recheck the persisted list.
+// It never changes the mutation's failure response into a success.
+var errDestinationCommitUnknown = errors.New("destination list commit outcome unknown")
+
+func commitResultUnknown(err error) bool {
+	if pgconn.SafeToRetry(err) || errors.Is(err, pgx.ErrTxCommitRollback) || errors.Is(err, pgx.ErrTxClosed) {
+		return false // not sent or known not to have committed
+	}
+	var serverErr *pgconn.PgError
+	if errors.As(err, &serverErr) {
+		return strings.HasPrefix(serverErr.Code, "08") || serverErr.Code == "40003" ||
+			serverErr.SeverityUnlocalized == "FATAL" || serverErr.SeverityUnlocalized == "PANIC"
+	}
+	return true // no definitive server reply
+}
+
+// editLinkLists serializes every instance-wide list write, including the
+// incremental UI edits. Check the persisted role under the settings row
+// lock: a failed runtime apply may leave the two roles out of sync.
+func (s *Store) editLinkLists(ctx context.Context, role string, edit func(*db.Queries) (bool, error)) (bool, error) {
+	var changed bool
+	commitAttempted, err := s.inTxResult(ctx, func(q *db.Queries) error {
+		row, err := q.LockLinkSettings(ctx)
 		if err != nil {
 			return err
+		}
+		if row.Role != role {
+			return ErrWrongRole
+		}
+		changed, err = edit(q)
+		return err
+	})
+	if err != nil && commitAttempted && changed && role == RoleRelay && commitResultUnknown(err) {
+		return false, fmt.Errorf("%w: %w", errDestinationCommitUnknown, err)
+	}
+	return changed && err == nil, err
+}
+
+// addDestination adds d to the relay's list; false when it was there.
+func (s *Store) addDestination(ctx context.Context, d Destination) (bool, error) {
+	return s.editLinkLists(ctx, RoleRelay, func(q *db.Queries) (bool, error) {
+		n, err := q.CountLinkDestinations(ctx)
+		if err != nil {
+			return false, err
 		}
 		if n >= MaxDestinations {
 			ok, err := q.LinkDestinationAllowed(ctx, db.LinkDestinationAllowedParams{Host: d.Host, Port: int32(d.Port)})
 			if err != nil || ok {
-				return err
+				return false, err
 			}
-			return ErrTooManyDestinations
+			return false, ErrTooManyDestinations
 		}
 		rows, err := q.AddLinkDestination(ctx, db.AddLinkDestinationParams{Host: d.Host, Port: int32(d.Port)})
-		added = rows == 1
-		return err
+		return rows == 1, err
 	})
-	return added, err
 }
 
-// removeDestination removes d from the relay's list; false when it was not
-// there.
+// removeDestination removes d from the relay's list; false when absent.
 func (s *Store) removeDestination(ctx context.Context, d Destination) (bool, error) {
-	n, err := s.q.DeleteLinkDestination(ctx, db.DeleteLinkDestinationParams{Host: d.Host, Port: int32(d.Port)})
-	return n == 1, err
+	return s.editLinkLists(ctx, RoleRelay, func(q *db.Queries) (bool, error) {
+		n, err := q.DeleteLinkDestination(ctx, db.DeleteLinkDestinationParams{Host: d.Host, Port: int32(d.Port)})
+		return n == 1, err
+	})
+}
+
+// replaceDestinations writes only the differences. want is normalized and
+// unique and has already passed the relay's bound.
+func (s *Store) replaceDestinations(ctx context.Context, want []Destination) (bool, error) {
+	return s.editLinkLists(ctx, RoleRelay, func(q *db.Queries) (bool, error) {
+		have, err := readLinkDestinations(ctx, q)
+		if err != nil {
+			return false, err
+		}
+		remove, add := linkSetDifference(have, want)
+		for _, d := range remove {
+			if _, err := q.DeleteLinkDestination(ctx, db.DeleteLinkDestinationParams{Host: d.Host, Port: int32(d.Port)}); err != nil {
+				return false, err
+			}
+		}
+		for _, d := range add {
+			if _, err := q.AddLinkDestination(ctx, db.AddLinkDestinationParams{Host: d.Host, Port: int32(d.Port)}); err != nil {
+				return false, err
+			}
+		}
+		return len(remove)+len(add) > 0, nil
+	})
 }
 
 // destinationAllowed reports whether d is on the relay's list.
@@ -88,13 +164,74 @@ func (s *Store) Granted(ctx context.Context, orgID int64) (bool, error) {
 	return s.q.LinkOrgGranted(ctx, orgID)
 }
 
-// setGrant grants or revokes an organization.
-func (s *Store) setGrant(ctx context.Context, orgID int64, on bool) error {
-	if on {
-		return s.q.GrantLinkOrg(ctx, orgID)
+// setGrant grants or revokes an organization; false if nothing changed.
+func (s *Store) setGrant(ctx context.Context, orgID int64, on bool) (bool, error) {
+	return s.editLinkLists(ctx, RoleClient, func(q *db.Queries) (bool, error) {
+		if on {
+			n, err := q.GrantLinkOrg(ctx, orgID)
+			return n == 1, err
+		}
+		n, err := q.RevokeLinkOrg(ctx, orgID)
+		return n == 1, err
+	})
+}
+
+func (s *Store) replaceGrants(ctx context.Context, want []int64, allowAdd func(context.Context) error) (bool, error) {
+	return s.editLinkLists(ctx, RoleClient, func(q *db.Queries) (bool, error) {
+		have, err := q.ListLinkOrgGrants(ctx)
+		if err != nil || slices.Equal(have, want) {
+			return false, err
+		}
+		if len(want) != 0 {
+			valid, err := q.LockLinkGrantOrganizations(ctx, want)
+			if err != nil {
+				return false, err
+			}
+			if !slices.Equal(valid, want) {
+				return false, ErrInvalidOrgGrant
+			}
+		}
+		remove, add := linkSetDifference(have, want)
+		if len(add) != 0 {
+			if err := allowAdd(ctx); err != nil {
+				return false, err
+			}
+		}
+		for _, id := range remove {
+			if _, err := q.RevokeLinkOrg(ctx, id); err != nil {
+				return false, err
+			}
+		}
+		for _, id := range add {
+			if _, err := q.GrantLinkOrg(ctx, id); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+}
+
+// linkSetDifference compares two validated, deduplicated lists, ignoring order.
+func linkSetDifference[T comparable](have, want []T) (remove, add []T) {
+	old := make(map[T]bool, len(have))
+	for _, v := range have {
+		old[v] = true
 	}
-	_, err := s.q.RevokeLinkOrg(ctx, orgID)
-	return err
+	keep := make(map[T]bool, len(want))
+	for _, v := range want {
+		keep[v] = true
+	}
+	for _, v := range have {
+		if !keep[v] {
+			remove = append(remove, v)
+		}
+	}
+	for _, v := range want {
+		if !old[v] {
+			add = append(add, v)
+		}
+	}
+	return remove, add
 }
 
 // AppDestinations is an app's saved selection.
@@ -110,14 +247,37 @@ func (s *Store) AppDestinations(ctx context.Context, appID int64) ([]Destination
 	return out, nil
 }
 
-// setAppDestinations replaces an app's saved selection; check, when set,
-// sees the selection as it is under the app's row lock and can refuse.
-func (s *Store) setAppDestinations(ctx context.Context, appID int64, ds []Destination, check func(saved []Destination) error) error {
-	return s.inTx(ctx, func(q *db.Queries) error {
-		// Two replacements of one selection must not merge: the row lock
-		// orders them (an empty selection has no rows of its own to lock).
-		if _, err := q.LockLinkEgressApp(ctx, appID); err != nil {
+// setAppDestinations replaces one app's saved selection only while the
+// client's persisted role and grant allow it. Settings precedes the app row
+// lock; grant edits take settings too, and never wait for AppRouting.
+func (s *Store) setAppDestinations(ctx context.Context, orgID, appID int64, ds []Destination, check func(saved []Destination) error) (bool, error) {
+	var changed bool
+	err := s.inTx(ctx, func(q *db.Queries) error {
+		settings, err := q.LockLinkSettings(ctx)
+		if err != nil {
 			return err
+		}
+		if settings.Role != RoleClient {
+			return ErrNotGranted
+		}
+		granted, err := q.LinkOrgGranted(ctx, orgID)
+		if err != nil {
+			return err
+		}
+		if !granted {
+			return ErrNotGranted
+		}
+		if _, err := q.LockLinkEgressApp(ctx, appID); errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotGranted
+		} else if err != nil {
+			return err
+		}
+		app, err := q.GetLinkEgressAppPath(ctx, appID)
+		if err != nil {
+			return err
+		}
+		if app.OrgID != orgID {
+			return ErrNotGranted
 		}
 		rows, err := q.ListAppLinkDestinations(ctx, appID)
 		if err != nil {
@@ -126,6 +286,9 @@ func (s *Store) setAppDestinations(ctx context.Context, appID int64, ds []Destin
 		saved := make([]Destination, 0, len(rows))
 		for _, r := range rows {
 			saved = append(saved, Destination{Host: r.Host, Port: int(r.Port)})
+		}
+		if slices.Equal(saved, ds) {
+			return nil
 		}
 		if check != nil {
 			if err := check(saved); err != nil {
@@ -145,8 +308,10 @@ func (s *Store) setAppDestinations(ctx context.Context, appID int64, ds []Destin
 				}
 			}
 		}
+		changed = true
 		return nil
 	})
+	return changed && err == nil, err
 }
 
 // egressDecision reads whether the app's organization is granted and whether

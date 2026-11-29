@@ -35,10 +35,10 @@ const noIdleTimeout = 0
 // The list only ever changes together with this test, deliberately.
 func TestToolListMatchesRegistry(t *testing.T) {
 	want := []string{
-		"krill_add_domain", "krill_app_config", "krill_app_logs", "krill_app_status",
+		"krill_add_domain", "krill_app_config", "krill_app_link", "krill_app_logs", "krill_app_set_egress", "krill_app_status",
 		"krill_backup_now", "krill_create_app", "krill_create_database", "krill_deploy",
 		"krill_deployment_status", "krill_deployments", "krill_domain_status",
-		"krill_link_database", "krill_list_apps", "krill_list_backups", "krill_list_env",
+		"krill_link_database", "krill_link_pair", "krill_link_pairing_code", "krill_link_remove_peer", "krill_link_set_destinations", "krill_link_set_org_grants", "krill_link_set_role", "krill_link_status", "krill_link_unpair", "krill_list_apps", "krill_list_backups", "krill_list_env",
 		"krill_rebuild", "krill_reload", "krill_set_env", "krill_stop", "krill_whoami",
 	}
 	got := mcpsrv.ToolNames()
@@ -647,10 +647,20 @@ func TestProvisionToolSchemasAreFlat(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"krill_create_database": {"environment", "name", "server", "db_name", "username"},
-		"krill_create_app":      {"environment", "name", "image", "tag", "port", "registry", "domain"},
-		"krill_add_domain":      {"app", "host", "tls", "exposed", "paths"},
-		"krill_link_database":   {"app", "var", "database", "server", "field", "scheme"},
+		"krill_create_database":       {"environment", "name", "server", "db_name", "username"},
+		"krill_create_app":            {"environment", "name", "image", "tag", "port", "registry", "domain"},
+		"krill_add_domain":            {"app", "host", "tls", "exposed", "paths"},
+		"krill_link_database":         {"app", "var", "database", "server", "field", "scheme"},
+		"krill_link_remove_peer":      {"name"},
+		"krill_link_unpair":           {},
+		"krill_link_pairing_code":     {"peer_name"},
+		"krill_link_pair":             {"code"},
+		"krill_link_set_destinations": {"destinations"},
+		"krill_link_set_org_grants":   {"orgs"},
+		"krill_link_status":           {},
+		"krill_link_set_role":         {"role", "link_host"},
+		"krill_app_link":              {"app"},
+		"krill_app_set_egress":        {"app", "destinations"},
 	}
 	seen := 0
 	for _, tl := range res.Tools {

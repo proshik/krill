@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/proshik/krill/internal/netguard"
+	"github.com/proshik/krill/internal/testutil"
 )
 
 const testDest = "api.example.com"
@@ -322,4 +324,108 @@ func TestRelayListDeliveryRecoversAfterDatabaseReadTimeout(t *testing.T) {
 		client.svc.client.mu.Unlock()
 		return same && ok && slices.Equal(ds, []Destination{d})
 	})
+}
+
+// Only the transaction result is controlled. The list and the client session
+// are real, and no transport interruption is simulated.
+func TestRelayReconcilesUncertainDestinationCommit(t *testing.T) {
+	type fixtureKey struct{}
+	type result struct {
+		commit bool
+		cancel context.CancelFunc
+	}
+	ctx := t.Context()
+	pool := testutil.NewTestDB(t)
+	relay := startInstall(t, pool, freePort(t), func(s *Service) {
+		s.store.beginTx = func(ctx context.Context) (pgx.Tx, error) {
+			tx, err := pool.Begin(ctx)
+			if r, ok := ctx.Value(fixtureKey{}).(result); ok && err == nil {
+				return uncertainListTx{Tx: tx, committed: r.commit, cancel: r.cancel}, nil
+			}
+			return tx, err
+		}
+	})
+	if err := relay.svc.SetRelay(ctx, testLinkHost); err != nil {
+		t.Fatal(err)
+	}
+	old := Destination{"old.example.test", 443}
+	if err := relay.svc.SetDestinations(ctx, []Destination{old}); err != nil {
+		t.Fatal(err)
+	}
+	gw := startGateway(t, relay)
+	client := newInstall(t, freePort(t))
+	if err := client.svc.SetClient(ctx); err != nil {
+		t.Fatal(err)
+	}
+	code, err := relay.svc.CreatePairingCode(ctx, "fixture-client", gw.ln.Addr().String())
+	if err != nil {
+		t.Fatal("could not issue fixture code")
+	}
+	if err := client.svc.Pair(ctx, code); err != nil {
+		t.Fatal("fixture pairing failed")
+	}
+	client.svc.Close()
+	eventually(t, "the first session to end", 5*time.Second, func() bool { return connectedPeers(t, relay) == 0 })
+	mux := clientMux(t, client)
+	ctl, err := mux.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteHeader(ctl, StreamControl, helloHeader{Proto: ProtoVersion, Egress: true}); err != nil {
+		t.Fatal(err)
+	}
+	br := newMessageReader(ctl)
+	readList := func(kind string, want Destination) {
+		t.Helper()
+		_ = ctl.SetReadDeadline(time.Now().Add(5 * time.Second))
+		m, err := readMessage(br)
+		if err != nil || m.Type != kind || !slices.Equal(m.Destinations, []Destination{want}) {
+			t.Fatalf("want %s with the confirmed list, got type %q, error %v", kind, m.Type, err)
+		}
+	}
+	readList("hello", old)
+	next := Destination{"next.example.test", 443}
+	uncertainEdit := func(commit bool) {
+		t.Helper()
+		request, cancel := context.WithCancel(ctx)
+		defer cancel()
+		request = context.WithValue(request, fixtureKey{}, result{commit, cancel})
+		if err := relay.svc.SetDestinations(request, []Destination{next}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("uncertain commit must still return the database failure: %v", err)
+		}
+	}
+	uncertainEdit(false)
+	_ = ctl.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, err := readMessage(br); !errors.Is(err, yamux.ErrTimeout) {
+		t.Fatalf("an actual rollback published a list or ended the session: %v", err)
+	}
+	uncertainEdit(true)
+	readList("lists", next)
+	if err := relay.svc.SetDestinations(ctx, []Destination{next}); err != nil {
+		t.Fatal(err)
+	}
+	_ = ctl.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, err := readMessage(br); !errors.Is(err, yamux.ErrTimeout) {
+		t.Fatalf("a no-op published a list or ended the session: %v", err)
+	}
+}
+
+type uncertainListTx struct {
+	pgx.Tx
+	committed bool
+	cancel    context.CancelFunc
+}
+
+func (tx uncertainListTx) Commit(ctx context.Context) error {
+	var err error
+	if tx.committed {
+		err = tx.Tx.Commit(ctx)
+	} else {
+		err = tx.Tx.Rollback(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	tx.cancel()
+	return ctx.Err()
 }

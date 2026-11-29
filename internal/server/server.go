@@ -284,6 +284,7 @@ func (s *Server) SetAPI(a *api.Authenticator, svc *api.Service) {
 		svc.SetResourceDefaults(s.cfg.DefaultMemoryLimit, s.cfg.DefaultCPULimit)
 		svc.SetBackups(apiBackups{s: s})
 		svc.SetGateway(apiGateway{s: s})
+		svc.SetLink(s.link, s.egressGate)
 		s.mcpHandler = mcpsrv.New(svc, s.cfg.MCPSessionTimeout).Handler()
 	}
 }
@@ -385,6 +386,14 @@ func (s *Server) Router() http.Handler {
 		r.Route("/api/v1", func(r chi.Router) {
 			r.Use(s.RequireAPIToken)
 			r.Get("/whoami", s.apiWhoami)
+			r.Get("/link", linkRead(s.apiSvc.LinkStatus))
+			r.Put("/link/role", linkMutation(s.apiSvc.SetLinkRole))
+			r.Post("/link/pairing-codes", linkWrite(s.apiSvc.IssueLinkPairingCode))
+			r.Post("/link/pair", linkMutation(s.apiSvc.PairLink))
+			r.Put("/link/destinations", linkMutation(s.apiSvc.SetLinkDestinations))
+			r.Put("/link/org-grants", linkMutation(s.apiSvc.SetLinkOrgGrants))
+			r.Post("/link/peers/{name}/remove", s.apiRemoveLinkPeer)
+			r.Post("/link/unpair", s.apiUnpairLink)
 			r.Get("/deployments/{deployID}", s.apiDeploymentStatus)
 			r.Get("/backups", s.apiListBackups)
 			r.Post("/backups/{kind}/{backupID}/run", s.apiBackupNow)
@@ -399,6 +408,7 @@ func (s *Server) Router() http.Handler {
 				// (see SplitAppRef) rather than by a chi path param.
 				r.Get("/*", s.apiAppRouter)
 				r.Post("/*", s.apiAppRouter)
+				r.Put("/*", s.apiAppRouter)
 			})
 		})
 

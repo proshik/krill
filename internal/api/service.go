@@ -10,6 +10,7 @@ import (
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/deploy"
 	"github.com/proshik/krill/internal/docker"
+	"github.com/proshik/krill/internal/link"
 )
 
 // Service holds the agent-facing API operations (app/status/env/deploy/etc.).
@@ -33,6 +34,8 @@ type Service struct {
 	gateway         Gateway
 	domains         domainProbe
 	logWaits        chan struct{} // slots of the log waits running at once
+	link            *link.Service
+	egressGate      func(context.Context) error
 }
 
 // NewService wires a Service on top of the generated queries, the Docker

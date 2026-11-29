@@ -23,7 +23,12 @@ import (
 const flashLinkCodeCookie = "krill_flash_link_code"
 
 // SetLink wires the Krill link; nil leaves the Link page unavailable.
-func (s *Server) SetLink(l *link.Service) { s.link = l }
+func (s *Server) SetLink(l *link.Service) {
+	s.link = l
+	if s.apiSvc != nil {
+		s.apiSvc.SetLink(l, s.egressGate)
+	}
+}
 
 func linkBack(orgID int64) string {
 	return "/orgs/" + strconv.FormatInt(orgID, 10) + "/link"

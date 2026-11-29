@@ -133,11 +133,12 @@ type relaySession struct {
 
 	// egress: the client speaks egress (its hello said so), so it is sent
 	// lists. ctl is the control stream; ctlMu orders writes to it.
-	egress   bool
-	ctlMu    sync.Mutex
-	ready    bool // the hello is sent (under ctlMu)
-	ctl      *yamux.Stream
-	services atomic.Pointer[[]ManifestService]
+	egress    bool
+	ctlMu     sync.Mutex
+	ready     bool          // the hello is sent (under ctlMu)
+	lastDests []Destination // last successful hello/lists write (under ctlMu)
+	ctl       *yamux.Stream
+	services  atomic.Pointer[[]ManifestService]
 }
 
 // send writes one control message to the session.

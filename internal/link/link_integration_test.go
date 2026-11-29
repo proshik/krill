@@ -6,11 +6,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -46,12 +48,15 @@ func newInstall(t *testing.T, port int) install {
 	return startInstall(t, pool, port)
 }
 
-func startInstall(t *testing.T, pool *pgxpool.Pool, port int) install {
+func startInstall(t *testing.T, pool *pgxpool.Pool, port int, configure ...func(*Service)) install {
 	t.Helper()
 	svc := NewService(pool, hostshare.NewStore(pool), Config{
 		AdvertiseAddr: "127.0.0.1", ListenAddr: ":8080",
 		LinkListenAddr: ":" + strconv.Itoa(port), Version: "v0.0.0-test",
 	})
+	for _, fn := range configure {
+		fn(svc)
+	}
 	if err := svc.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +210,10 @@ func TestLinkPairConnectAndRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		code := PairingCode{Addr: m.Addr, SNI: m.SNI, CASHA256: m.CASHA256}
-		if err := clone.svc.store.SavePaired(ctx, code, m.Identity); err != nil {
+		if err := clone.svc.SetClient(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := clone.svc.store.SavePaired(ctx, code, m.Identity, false); err != nil {
 			t.Fatal(err)
 		}
 		if err := clone.svc.apply(ctx); err != nil {
@@ -711,5 +719,119 @@ func TestListenerRefusesForgedProxy(t *testing.T) {
 	var ne net.Error
 	if !errors.As(err, &ne) || !ne.Timeout() {
 		t.Fatalf("a correct gateway connection: %v, want accepted (waiting for the inner stream)", err)
+	}
+}
+
+func TestClientPairCancellationClosesTemporarySessionAndReleasesRoleLock(t *testing.T) {
+	ctx := t.Context()
+	client := newInstall(t, freePort(t))
+	if err := client.svc.SetClient(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ca, err := NewCA(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := IssueServer(ca, testLinkHost, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := tlsCert(server, ca.CertPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := CertFingerprint(ca.CertPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var workers sync.WaitGroup
+	defer func() { _ = ln.Close(); workers.Wait() }()
+	seen := make(chan bool, 1)
+	closed := make(chan error, 1)
+	workers.Go(func() {
+		var csr string
+		for attempt := range 2 {
+			err := func() error {
+				conn, err := ln.Accept()
+				if err != nil {
+					return err
+				}
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+				mux, err := yamux.Server(conn, muxConfig())
+				if err != nil {
+					return err
+				}
+				defer mux.Close()
+				st, err := mux.AcceptStream()
+				if err != nil {
+					return err
+				}
+				kind, raw, err := ReadHeader(st)
+				if err != nil || kind != StreamPair {
+					return errors.New("fixture did not receive a pair header")
+				}
+				var in pairHeader
+				if err := json.Unmarshal(raw, &in); err != nil {
+					return errors.New("invalid fixture pair header")
+				}
+				if attempt == 0 {
+					csr = in.CSR
+					return nil // the first attempt ends without a reply
+				}
+				seen <- csr != "" && in.CSR == csr
+				_, err = st.Read(make([]byte, 1)) // no response until the client cancels
+				return err
+			}()
+			if err != nil || attempt == 1 {
+				closed <- err
+				return
+			}
+		}
+	})
+	pairCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	code := PairingCode{Addr: ln.Addr().String(), SNI: testLinkHost, CASHA256: fp, Secret: strings.Repeat("a", 32)}.Encode()
+	done := make(chan error, 1)
+	workers.Go(func() { done <- client.svc.PairIfUnpaired(pairCtx, code) })
+	select {
+	case same := <-seen:
+		if !same {
+			t.Fatal("bounded retry used a different key")
+		}
+	case <-closed:
+		t.Fatal("fixture session ended before it received a retry")
+	case <-time.After(5 * time.Second):
+		t.Fatal("fixture did not receive the retry")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled pair succeeded")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pairing did not return after cancellation")
+	}
+	select {
+	case err := <-closed:
+		if err == nil {
+			t.Fatal("temporary session stayed open")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("temporary session did not close")
+	}
+	if !client.svc.opMu.TryLock() {
+		t.Fatal("pairing kept the role lock")
+	}
+	client.svc.opMu.Unlock()
+	row, err := client.svc.Settings(ctx)
+	if err != nil || row.PairedAt.Valid {
+		t.Fatal("cancelled pair persisted state")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strconv"
 
 	"github.com/proshik/krill/internal/oplock"
 )
@@ -15,6 +16,9 @@ var ErrNotGranted = errors.New("the organization is not granted the link")
 
 // ErrNotOffered refuses a selected destination the relay did not send.
 var ErrNotOffered = errors.New("the relay does not offer this destination")
+
+// ErrInvalidOrgGrant refuses a replacement containing an unknown organization.
+var ErrInvalidOrgGrant = errors.New("invalid organization in the link grant list")
 
 // Egress is the client's egress, nil when it is not wired.
 func (s *Service) Egress() *Egress { return s.egressOf() }
@@ -27,35 +31,65 @@ func (s *Service) Destinations(ctx context.Context) ([]Destination, error) {
 // AddDestination adds d to the relay's list and sends the new list to the
 // clients.
 func (s *Service) AddDestination(ctx context.Context, d Destination) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	if s.Role() != RoleRelay {
 		return ErrWrongRole
 	}
 	added, err := s.store.addDestination(ctx, d)
-	if err != nil {
-		return err
-	}
 	if added {
 		slog.Info("link: destination added", "dest", d.String())
+	}
+	if added || errors.Is(err, errDestinationCommitUnknown) {
 		s.relay.listsChanged()
 	}
-	return nil
+	return err
 }
 
 // RemoveDestination removes d from the relay's list: new egress streams for
 // it are refused at once, and the clients get the new list.
 func (s *Service) RemoveDestination(ctx context.Context, d Destination) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	if s.Role() != RoleRelay {
 		return ErrWrongRole
 	}
 	removed, err := s.store.removeDestination(ctx, d)
-	if err != nil {
-		return err
-	}
 	if removed {
 		slog.Info("link: destination removed", "dest", d.String())
+	}
+	if removed || errors.Is(err, errDestinationCommitUnknown) {
 		s.relay.listsChanged()
 	}
-	return nil
+	return err
+}
+
+// SetDestinations replaces the relay's complete list as one transaction.
+// Publish confirmed changes; a failed but ambiguous COMMIT schedules a read
+// rather than retrying the mutation.
+func (s *Service) SetDestinations(ctx context.Context, ds []Destination) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if s.Role() != RoleRelay {
+		return ErrWrongRole
+	}
+	normalized := make([]Destination, 0, len(ds))
+	for _, d := range ds {
+		d, err := ParseDestination(d.Host, strconv.Itoa(d.Port))
+		if err != nil {
+			return err
+		}
+		normalized = append(normalized, d)
+	}
+	normalized = SortDestinations(normalized)
+	if len(normalized) > MaxDestinations {
+		return ErrTooManyDestinations
+	}
+	changed, err := s.store.replaceDestinations(ctx, normalized)
+	if changed || errors.Is(err, errDestinationCommitUnknown) {
+		s.relay.listsChanged()
+	}
+	return err
 }
 
 // Grants lists the organizations granted the link (client).
@@ -73,14 +107,46 @@ func (s *Service) Granted(ctx context.Context, orgID int64) (bool, error) {
 // SetGrant grants or revokes an organization. A revoke closes the apps' new
 // connections at once: every connection reads the grant.
 func (s *Service) SetGrant(ctx context.Context, orgID int64, on bool) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 	if s.Role() != RoleClient {
 		return ErrWrongRole
 	}
-	if err := s.store.setGrant(ctx, orgID, on); err != nil {
+	changed, err := s.store.setGrant(ctx, orgID, on)
+	if err != nil {
 		return err
 	}
-	slog.Info("link: organization grant changed", "org_id", orgID, "granted", on)
-	s.egressChanged(ctx)
+	if changed {
+		slog.Info("link: organization grant changed", "org_id", orgID, "granted", on)
+		s.egressChanged(ctx)
+	}
+	return nil
+}
+
+// SetOrgGrants replaces the complete client grant set. Check the rollback
+// guard only when a new grant would be added, inside the serialized edit.
+func (s *Service) SetOrgGrants(ctx context.Context, orgs []int64, allowAdd func(context.Context) error) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if s.Role() != RoleClient {
+		return ErrWrongRole
+	}
+	ids := slices.Clone(orgs)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) > 0 && ids[0] <= 0 {
+		return ErrInvalidOrgGrant
+	}
+	if allowAdd == nil {
+		allowAdd = func(context.Context) error { return &RollbackRefusal{} }
+	}
+	changed, err := s.store.replaceGrants(ctx, ids, allowAdd)
+	if err != nil {
+		return err
+	}
+	if changed {
+		s.egressChanged(ctx)
+	}
 	return nil
 }
 
@@ -94,11 +160,7 @@ func (s *Service) AppDestinations(ctx context.Context, appID int64) ([]Destinati
 // dropped one since: unselecting it must stay possible, keeping it changes
 // nothing). The organization must be granted.
 func (s *Service) SetAppDestinations(ctx context.Context, orgID, appID int64, ds []Destination) error {
-	ok, err := s.Granted(ctx, orgID)
-	if err != nil {
-		return err
-	}
-	if !ok {
+	if s.Role() != RoleClient {
 		return ErrNotGranted
 	}
 	offered, _ := s.client.RelayDestinations()
@@ -109,7 +171,7 @@ func (s *Service) SetAppDestinations(ctx context.Context, orgID, appID int64, ds
 	if err := oplock.Acquire(ctx, key); err != nil {
 		return err
 	}
-	err = s.store.setAppDestinations(ctx, appID, ds, func(saved []Destination) error {
+	changed, err := s.store.setAppDestinations(ctx, orgID, appID, ds, func(saved []Destination) error {
 		for _, d := range ds {
 			if !slices.Contains(offered, d) && !slices.Contains(saved, d) {
 				return ErrNotOffered
@@ -121,8 +183,10 @@ func (s *Service) SetAppDestinations(ctx context.Context, orgID, appID int64, ds
 	if err != nil {
 		return err
 	}
-	slog.Info("link: app destinations saved", "app", appID, "destinations", len(ds))
-	s.egressChanged(ctx)
+	if changed {
+		slog.Info("link: app destinations saved", "app", appID, "destinations", len(ds))
+		s.egressChanged(ctx)
+	}
 	return nil
 }
 

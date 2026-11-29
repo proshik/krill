@@ -240,7 +240,7 @@ type Querier interface {
 	GetVolTarget(ctx context.Context, id int64) (GetVolTargetRow, error)
 	GetVolume(ctx context.Context, id int64) (AppVolume, error)
 	GetVolumeBackup(ctx context.Context, id int64) (VolumeBackup, error)
-	GrantLinkOrg(ctx context.Context, orgID int64) error
+	GrantLinkOrg(ctx context.Context, orgID int64) (int64, error)
 	// Rewrites a stuck 'deploying' status, but only while the row is exactly as
 	// listed: every status write sets updated_at, so a deploy that started (or
 	// started and ended) since the listing keeps what it wrote — including one the
@@ -439,6 +439,9 @@ type Querier interface {
 	LockEnvironmentClone(ctx context.Context, requestKey string) (EnvironmentClone, error)
 	// client: serializes replacing one app's selection.
 	LockLinkEgressApp(ctx context.Context, id int64) (int64, error)
+	// Verify the desired organization IDs and prevent them from being deleted
+	// while a grant replacement is in flight.
+	LockLinkGrantOrganizations(ctx context.Context, ids []int64) ([]int64, error)
 	LockLinkPairingCode(ctx context.Context, secretSha256 string) (LockLinkPairingCodeRow, error)
 	LockLinkSettings(ctx context.Context) (LinkSetting, error)
 	MarkEnvironmentCloneFencesPruned(ctx context.Context, requestKey string) (int64, error)

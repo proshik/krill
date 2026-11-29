@@ -167,6 +167,16 @@ var toolRegistrations = []toolRegistration{
 	{toolListBackups, registerListBackups},
 	{toolBackupNow, registerBackupNow},
 	{toolDomainStatus, registerDomainStatus},
+	{"krill_link_status", registerLinkStatus},
+	{"krill_link_set_role", registerLinkSetRole},
+	{"krill_link_pairing_code", registerLinkPairingCode},
+	{"krill_link_pair", registerLinkPair},
+	{"krill_link_set_destinations", registerLinkSetDestinations},
+	{"krill_link_set_org_grants", registerLinkSetOrgGrants},
+	{"krill_link_remove_peer", registerLinkRemovePeer},
+	{"krill_link_unpair", registerLinkUnpair},
+	{"krill_app_link", registerAppLink},
+	{"krill_app_set_egress", registerAppSetEgress},
 }
 
 // ToolNames returns the exact set of tool names this adapter registers.

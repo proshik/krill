@@ -168,13 +168,16 @@ func (q *Queries) GetLinkEgressAppPath(ctx context.Context, id int64) (GetLinkEg
 	return i, err
 }
 
-const grantLinkOrg = `-- name: GrantLinkOrg :exec
+const grantLinkOrg = `-- name: GrantLinkOrg :execrows
 INSERT INTO link_org_grants (org_id) VALUES ($1) ON CONFLICT (org_id) DO NOTHING
 `
 
-func (q *Queries) GrantLinkOrg(ctx context.Context, orgID int64) error {
-	_, err := q.db.Exec(ctx, grantLinkOrg, orgID)
-	return err
+func (q *Queries) GrantLinkOrg(ctx context.Context, orgID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, grantLinkOrg, orgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const linkDestinationAllowed = `-- name: LinkDestinationAllowed :one
@@ -231,7 +234,10 @@ func (q *Queries) LinkEgressDecision(ctx context.Context, arg LinkEgressDecision
 }
 
 const linkOrgGranted = `-- name: LinkOrgGranted :one
-SELECT EXISTS (SELECT 1 FROM link_org_grants WHERE org_id = $1)::boolean
+SELECT EXISTS (
+    SELECT 1 FROM link_org_grants g JOIN link_settings s ON s.id AND s.role = 'client'
+    WHERE g.org_id = $1
+)::boolean
 `
 
 func (q *Queries) LinkOrgGranted(ctx context.Context, orgID int64) (bool, error) {
@@ -532,6 +538,32 @@ func (q *Queries) LockLinkEgressApp(ctx context.Context, id int64) (int64, error
 	row := q.db.QueryRow(ctx, lockLinkEgressApp, id)
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockLinkGrantOrganizations = `-- name: LockLinkGrantOrganizations :many
+SELECT id FROM organizations WHERE id = ANY($1::bigint[]) ORDER BY id FOR KEY SHARE
+`
+
+// Verify the desired organization IDs and prevent them from being deleted
+// while a grant replacement is in flight.
+func (q *Queries) LockLinkGrantOrganizations(ctx context.Context, ids []int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, lockLinkGrantOrganizations, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const refreshLinkEgressServed = `-- name: RefreshLinkEgressServed :exec
