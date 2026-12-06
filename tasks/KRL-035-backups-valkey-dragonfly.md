@@ -1,6 +1,6 @@
 ---
 id: KRL-035
-title: Scheduled backups to S3 for Valkey and DragonFly database servers
+title: Добавить резервное копирование серверов Valkey и DragonFly в S3 по расписанию
 kind: feature
 status: backlog
 priority: 3

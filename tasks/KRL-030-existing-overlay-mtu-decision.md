@@ -1,6 +1,6 @@
 ---
 id: KRL-030
-title: Decide whether Krill recreates existing overlay networks for a new MTU or keeps the manual procedure
+title: Решить, будет ли Krill пересоздавать существующие оверлейные сети при смене MTU или оставит эту операцию ручной
 kind: design
 status: backlog
 priority: 4

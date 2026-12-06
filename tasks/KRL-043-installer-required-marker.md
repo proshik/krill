@@ -1,6 +1,6 @@
 ---
 id: KRL-043
-title: A release asset that marks a release as needing install.sh, honored by the Updates page
+title: Добавить к релизу файл, указывающий на необходимость запуска install.sh, и учитывать его на странице обновлений
 kind: feature
 status: backlog
 priority: 3

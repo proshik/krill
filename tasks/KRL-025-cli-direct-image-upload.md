@@ -1,6 +1,6 @@
 ---
 id: KRL-025
-title: Direct image upload from krill-cli for users without a registry (delivery upload)
+title: Загружать образы напрямую из krill-cli для пользователей без реестра
 kind: feature
 status: backlog
 priority: 3

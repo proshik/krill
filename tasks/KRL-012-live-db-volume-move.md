@@ -1,6 +1,6 @@
 ---
 id: KRL-012
-title: Live acceptance of moving a database instance's volume between nodes, including a failure mid-transfer
+title: Проверить перенос тома экземпляра базы данных между узлами, в том числе сбой во время передачи
 kind: research
 status: backlog
 priority: 2

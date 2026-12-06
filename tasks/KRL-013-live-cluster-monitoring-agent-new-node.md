@@ -1,6 +1,6 @@
 ---
 id: KRL-013
-title: Live acceptance of cluster-wide monitoring and the observability agent on a node added later
+title: Проверить мониторинг всего кластера и работу агента наблюдаемости на узле, добавленном после настройки
 kind: research
 status: backlog
 priority: 3

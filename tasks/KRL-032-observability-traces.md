@@ -1,6 +1,6 @@
 ---
 id: KRL-032
-title: Observability stage 3 — ship apps' OTLP traces through the node agent
+title: Наблюдаемость, этап 3 — передавать OTLP-трассировки приложений через агент узла
 kind: feature
 status: backlog
 priority: 4

@@ -1,6 +1,6 @@
 ---
 id: KRL-023
-title: Decide how Krill survives the loss of the manager — a resilient ingress, and HA or a fast-recovery runbook
+title: Выбрать защиту от потери менеджера Swarm — устойчивый входящий трафик и HA или быстрое восстановление по инструкции
 kind: design
 status: backlog
 priority: 2

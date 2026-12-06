@@ -1,6 +1,6 @@
 ---
 id: KRL-022
-title: Live acceptance of Krill state backups against an external verify-full database and the pre-update snapshot on a VPS
+title: Проверить на VPS резервное копирование состояния Krill из внешней БД с verify-full и снимок перед обновлением
 kind: research
 status: backlog
 priority: 2

@@ -1,6 +1,6 @@
 ---
 id: KRL-029
-title: Verify and document moving an existing MinIO instance onto Silo in place
+title: Проверить и описать переход существующего экземпляра MinIO на Silo на месте
 kind: research
 status: backlog
 priority: 3

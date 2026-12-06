@@ -1,6 +1,6 @@
 ---
 id: KRL-017
-title: Live acceptance of self-update rollback, the starting page through the panel domain and a reboot in the rollback window
+title: Проверить откат самообновления, страницу запуска на домене панели и перезагрузку в период возможного отката
 kind: research
 status: backlog
 priority: 2

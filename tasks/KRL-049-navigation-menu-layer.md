@@ -1,6 +1,6 @@
 ---
 id: KRL-049
-title: Keep header menus clickable over resource sheets
+title: Сохранить доступность меню в шапке при открытой панели ресурса
 kind: fix
 status: backlog
 priority: 1

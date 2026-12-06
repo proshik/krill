@@ -1,6 +1,6 @@
 ---
 id: KRL-024
-title: Re-create missing logical databases and their users when a Postgres instance is deployed
+title: Воссоздавать отсутствующие логические базы данных и их пользователей при развёртывании экземпляра PostgreSQL
 kind: feature
 status: backlog
 priority: 2

@@ -1,6 +1,6 @@
 ---
 id: KRL-006
-title: Show the Krill link on the topology map and the environment canvas
+title: Показать Krill Link на карте топологии и схеме окружения
 kind: feature
 status: backlog
 priority: 3

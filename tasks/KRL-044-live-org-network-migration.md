@@ -1,6 +1,6 @@
 ---
 id: KRL-044
-title: Live acceptance of the per-organization network migration on a real cluster with services to move
+title: Проверить на реальном кластере перенос существующих сервисов в отдельные сети организаций
 kind: research
 status: backlog
 priority: 4

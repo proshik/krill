@@ -1,6 +1,6 @@
 ---
 id: KRL-040
-title: Decide whether a GitHub App (or OAuth) replaces the per-app webhook secret and personal access token
+title: Решить, можно ли заменить секрет вебхука каждого приложения и персональный токен доступа на GitHub App или OAuth
 kind: design
 status: backlog
 priority: 4

@@ -1,6 +1,6 @@
 ---
 id: KRL-011
-title: Live acceptance of node-down reconciliation and the database single-writer guard on two nodes
+title: Проверить на двух узлах восстановление после отказа и защиту БД от одновременной записи из нескольких экземпляров
 kind: research
 status: backlog
 priority: 2

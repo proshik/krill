@@ -1,6 +1,6 @@
 ---
 id: KRL-036
-title: Serve an S3 server's web console on a domain through Traefik
+title: Открывать веб-консоль S3-сервера на домене через Traefik
 kind: feature
 status: backlog
 priority: 4

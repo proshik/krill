@@ -1,6 +1,6 @@
 ---
 id: KRL-027
-title: Slack as a notification channel through an incoming webhook
+title: Добавить уведомления в Slack через входящий вебхук
 kind: feature
 status: backlog
 priority: 4

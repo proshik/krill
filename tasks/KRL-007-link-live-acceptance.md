@@ -1,6 +1,6 @@
 ---
 id: KRL-007
-title: Live acceptance of the Krill link on a real client install and a relay abroad
+title: Проверить Krill Link на реальной клиентской установке и зарубежном ретрансляторе
 kind: research
 status: backlog
 priority: 2

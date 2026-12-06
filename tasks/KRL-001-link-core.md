@@ -1,6 +1,6 @@
 ---
 id: KRL-001
-title: Krill link core — pairing, mTLS + yamux transport and the relay endpoint behind Traefik
+title: Базовый механизм Krill Link — сопряжение, транспорт mTLS + yamux и точка входа ретранслятора за Traefik
 kind: feature
 status: backlog
 priority: 2

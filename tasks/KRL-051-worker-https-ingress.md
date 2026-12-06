@@ -1,6 +1,6 @@
 ---
 id: KRL-051
-title: Serve app HTTPS directly on a Swarm worker
+title: Принимать HTTPS-трафик приложений напрямую на рабочем узле Swarm
 kind: feature
 status: backlog
 priority: 2

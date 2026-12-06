@@ -1,6 +1,6 @@
 ---
 id: KRL-046
-title: Every time the UI shows names its zone, so the two sides of a link can be compared
+title: Указывать часовой пояс для всех отметок времени в интерфейсе, чтобы сверять их на обеих сторонах Krill Link
 kind: fix
 status: backlog
 priority: 3

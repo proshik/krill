@@ -1,6 +1,6 @@
 ---
 id: KRL-009
-title: Live acceptance of managed S3 (Silo), buckets, DragonFly and Valkey on a real install
+title: Проверить управляемый S3 (Silo), бакеты, DragonFly и Valkey на реальной установке
 kind: research
 status: backlog
 priority: 2

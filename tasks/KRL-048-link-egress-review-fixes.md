@@ -1,6 +1,6 @@
 ---
 id: KRL-048
-title: Close the third-review gaps in Krill link egress before release
+title: Устранить замечания третьего ревью исходящего трафика Krill Link до релиза
 kind: fix
 status: backlog
 priority: 1

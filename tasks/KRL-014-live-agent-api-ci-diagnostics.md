@@ -1,6 +1,6 @@
 ---
 id: KRL-014
-title: Live acceptance of the agent API from a real CI job, its diagnostics and the provisioning operations
+title: Проверить агентский API из реальной задачи CI, включая диагностику и операции создания ресурсов
 kind: research
 status: backlog
 priority: 2

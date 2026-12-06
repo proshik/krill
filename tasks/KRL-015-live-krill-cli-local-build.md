@@ -1,6 +1,6 @@
 ---
 id: KRL-015
-title: Live acceptance of krill-cli deploying a locally built image through a real registry
+title: Проверить развёртывание локально собранного образа через реальный реестр с помощью krill-cli
 kind: research
 status: backlog
 priority: 3

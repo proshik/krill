@@ -1,6 +1,6 @@
 ---
 id: KRL-038
-title: Decide how Krill encrypts traffic between nodes
+title: Определить, как Krill будет шифровать трафик между узлами
 kind: design
 status: backlog
 priority: 4

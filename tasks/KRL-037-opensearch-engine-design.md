@@ -1,6 +1,6 @@
 ---
 id: KRL-037
-title: Decide whether OpenSearch fits as a managed engine with environment-scoped indices
+title: Оценить, подходит ли OpenSearch в качестве управляемой службы с отдельными индексами для каждого окружения
 kind: design
 status: backlog
 priority: 4

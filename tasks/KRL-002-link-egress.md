@@ -1,6 +1,6 @@
 ---
 id: KRL-002
-title: Krill link egress — apps reach allowed foreign TLS APIs through the relay without code changes
+title: Исходящий трафик Krill Link — доступ приложений к разрешённым зарубежным TLS API через ретранслятор без изменений кода
 kind: feature
 status: backlog
 priority: 2

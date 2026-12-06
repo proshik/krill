@@ -1,6 +1,6 @@
 ---
 id: KRL-005
-title: Krill link ingress — an app host served through the relay with TLS passthrough to the client
+title: Входящий трафик Krill Link — доступ к домену приложения через ретранслятор со сквозной передачей TLS до клиента
 kind: feature
 status: backlog
 priority: 2

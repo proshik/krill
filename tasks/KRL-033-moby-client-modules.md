@@ -1,6 +1,6 @@
 ---
 id: KRL-033
-title: Move the Docker client off github.com/docker/docker v28 onto the moby client and api modules
+title: Перевести клиент Docker с github.com/docker/docker v28 на модули moby client и api
 kind: chore
 status: backlog
 priority: 3

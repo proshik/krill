@@ -1,6 +1,6 @@
 ---
 id: KRL-041
-title: SSH deploy keys for cloning private Git repositories
+title: Поддержать SSH-ключи развёртывания для клонирования приватных Git-репозиториев
 kind: feature
 status: backlog
 priority: 3

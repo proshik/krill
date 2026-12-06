@@ -1,6 +1,6 @@
 ---
 id: KRL-010
-title: Live acceptance of the persisted firewall with WireGuard, the drift view and the overlay MTU
+title: Проверить на стенде сохранение правил файрвола с WireGuard, отображение расхождений и MTU оверлейной сети
 kind: research
 status: backlog
 priority: 2

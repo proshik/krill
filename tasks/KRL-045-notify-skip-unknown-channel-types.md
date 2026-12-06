@@ -1,6 +1,6 @@
 ---
 id: KRL-045
-title: Notification readers skip channels of a type they do not know
+title: Пропускать каналы неизвестного типа при чтении настроек уведомлений
 kind: fix
 status: backlog
 priority: 3

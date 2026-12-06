@@ -1,6 +1,6 @@
 ---
 id: KRL-047
-title: Krill link egress fails closed while the egress sidecar has no task
+title: Блокировать прямой исходящий трафик в обход Krill Link, когда у сайдкара нет запущенных задач
 kind: fix
 status: backlog
 priority: 2

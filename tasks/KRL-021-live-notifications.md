@@ -1,6 +1,6 @@
 ---
 id: KRL-021
-title: Live acceptance of notifications beyond failures, the daily digest and the Telegram proxy
+title: Проверить уведомления не только об ошибках, ежедневную сводку и прокси для Telegram
 kind: research
 status: backlog
 priority: 3

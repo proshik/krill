@@ -1,6 +1,6 @@
 ---
 id: KRL-018
-title: Live acceptance of hiding an app's metrics path on a public domain that serves the metrics port
+title: Проверить скрытие пути метрик на публичном домене, который обслуживает порт метрик приложения
 kind: research
 status: backlog
 priority: 3

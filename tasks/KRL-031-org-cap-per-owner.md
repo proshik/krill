@@ -1,6 +1,6 @@
 ---
 id: KRL-031
-title: Cap how many organizations one user may create
+title: Ограничить число организаций, которые может создать один пользователь
 kind: feature
 status: backlog
 priority: 3

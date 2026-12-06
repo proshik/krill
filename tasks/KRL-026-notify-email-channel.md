@@ -1,6 +1,6 @@
 ---
 id: KRL-026
-title: Email as a notification channel beside Telegram
+title: Добавить электронную почту как канал уведомлений наряду с Telegram
 kind: feature
 status: backlog
 priority: 3

@@ -1,6 +1,6 @@
 ---
 id: KRL-050
-title: Keep relay client cards readable with services
+title: Сохранить читаемость карточек клиентов ретранслятора при отображении сервисов
 kind: fix
 status: backlog
 priority: 2

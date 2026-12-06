@@ -1,6 +1,6 @@
 ---
 id: KRL-003
-title: Krill's own Telegram notifications through the link, and a relay alert when a client drops
+title: Telegram-уведомления Krill через Link и оповещение от ретранслятора при отключении клиента
 kind: feature
 status: backlog
 priority: 2

@@ -1,6 +1,6 @@
 ---
 id: KRL-028
-title: Publish krill-cli through a Homebrew tap on every release
+title: Публиковать krill-cli в репозитории Homebrew (tap) при каждом релизе
 kind: chore
 status: backlog
 priority: 4

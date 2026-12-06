@@ -1,6 +1,6 @@
 ---
 id: KRL-042
-title: Sign checksums.txt and verify the signature in the installer and the self-updater
+title: Подписывать checksums.txt и проверять подпись при установке и самообновлении
 kind: feature
 status: backlog
 priority: 3

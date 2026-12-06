@@ -1,6 +1,6 @@
 ---
 id: KRL-004
-title: Operator token level and agent API operations for the Krill link (stage 1)
+title: Операторский токен и операции агентского API для Krill Link (этап 1)
 kind: feature
 status: backlog
 priority: 2

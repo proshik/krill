@@ -1,6 +1,6 @@
 ---
 id: KRL-034
-title: Decide whether and how Krill federates installs across data centers with GeoDNS for disaster recovery
+title: Решить, объединять ли установки Krill в разных ЦОД через GeoDNS для аварийного восстановления и как это сделать
 kind: design
 status: backlog
 priority: 4

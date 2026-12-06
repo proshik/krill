@@ -1,6 +1,6 @@
 ---
 id: KRL-039
-title: Decide whether managed Postgres gets replicas and failover
+title: Решить, нужны ли управляемому PostgreSQL реплики и переключение при сбое
 kind: design
 status: backlog
 priority: 4

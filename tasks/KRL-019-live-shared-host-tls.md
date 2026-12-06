@@ -1,6 +1,6 @@
 ---
 id: KRL-019
-title: Live acceptance of a shared host with a frontend catch-all and an API at /api on one real domain
+title: Проверить на реальном домене совместную маршрутизацию — фронтенд по умолчанию и API по пути /api
 kind: research
 status: backlog
 priority: 3

@@ -1,6 +1,6 @@
 ---
 id: KRL-008
-title: Move the open items of ROADMAP.md into taskmoor tasks
+title: Перенести открытые пункты из ROADMAP.md в задачи taskmoor
 kind: chore
 status: backlog
 priority: 3

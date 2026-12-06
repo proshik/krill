@@ -1,6 +1,6 @@
 ---
 id: KRL-020
-title: Live acceptance of certificate renewal on a redirecting domain and the redirect after Make primary
+title: Проверить обновление сертификата на перенаправляющем домене и перенаправление после смены основного домена
 kind: research
 status: backlog
 priority: 3

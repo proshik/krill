@@ -1,6 +1,6 @@
 ---
 id: KRL-016
-title: Live acceptance of a full install.sh run from a published release on a fresh VM
+title: Проверить полную установку опубликованного релиза через install.sh на чистой виртуальной машине
 kind: research
 status: backlog
 priority: 2
