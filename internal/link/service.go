@@ -32,6 +32,8 @@ type Config struct {
 	ListenAddr     string // KRILL_LISTEN_ADDR
 	LinkListenAddr string // KRILL_LINK_LISTEN_ADDR
 	Version        string
+	IngressRelay   bool
+	IngressClient  *IngressClientConfig
 }
 
 // ErrWrongRole refuses an action the current role does not have.
@@ -69,6 +71,7 @@ type Service struct {
 	relayErr    error
 	clientStop  context.CancelFunc
 	clientDone  chan struct{}
+	ingressDone chan struct{}
 	conflictLog atomic.Bool // the last poll found a conflict (log changes only)
 	egress      *Egress     // a client's egress, nil until NewEgress wires it
 }
@@ -79,6 +82,12 @@ func NewService(pool *pgxpool.Pool, hosts *hostshare.Store, cfg Config) *Service
 	st := NewStore(pool)
 	s := &Service{cfg: cfg, store: st, hosts: hosts, ctx: ctx, cancel: cancel,
 		relay: newRelay(ctx, st, cfg.Version), client: newClient(st, cfg.Version)}
+	if cfg.IngressRelay {
+		s.relay.ingress = &relayIngress{active: make(map[net.Conn]relayIngressFlow)}
+	}
+	if in := cfg.IngressClient; in != nil && validIngressHost(in.Host) && in.Observe != nil && cfg.AdvertiseAddr != "" {
+		s.client.ingress = &clientIngress{cfg: *in, addr: net.JoinHostPort(cfg.AdvertiseAddr, "443"), store: st, active: make(map[net.Conn]struct{})}
+	}
 	s.role.Store(RoleOff)
 	return s
 }
@@ -95,6 +104,10 @@ func (s *Service) Start(ctx context.Context) error {
 		slog.Error("link: renew the relay's server certificate failed", "err", err)
 	}
 	s.relay.startLists()
+	if s.relay.ingress != nil || s.client.ingress != nil {
+		s.ingressDone = make(chan struct{})
+		go s.watchIngress()
+	}
 	go s.maintain()
 	return s.apply(ctx)
 }
@@ -199,6 +212,9 @@ func (s *Service) Close() {
 	s.relay.unload()
 	s.relay.listWG.Wait()
 	s.stopClientLocked()
+	if s.ingressDone != nil {
+		<-s.ingressDone
+	}
 }
 
 // Role is the role currently running.
@@ -296,7 +312,7 @@ func (s *Service) stopListenerLocked() {
 func (s *Service) dispatch(conn net.Conn, hdr ProxyHeader, release func()) {
 	switch s.Role() {
 	case RoleRelay:
-		s.relay.ServeConn(conn, hdr.Src, release)
+		s.relay.serveGateway(conn, hdr.Src, release)
 		return
 	case RoleClient:
 		if e := s.egressOf(); e != nil {
@@ -702,6 +718,13 @@ func (s *Service) GatewayTCP(ctx context.Context) (map[string]any, string, error
 			return err
 		}
 		cfg = GatewayConfig(host, upstream, local)
+		if s.relay.ingress != nil {
+			routes, err := ingressReservations(ctx, q)
+			if err != nil {
+				return fmt.Errorf("read ingress reservations for gateway: %w", err)
+			}
+			addIngressRouters(cfg, host, routes)
+		}
 		return nil
 	})
 	if err != nil {

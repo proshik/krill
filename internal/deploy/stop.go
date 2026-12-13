@@ -353,6 +353,9 @@ func (d *Deployer) StopApp(ctx context.Context, appID int64, by string, stop fun
 	if err := oplock.Acquire(lctx, key); err != nil {
 		return cancelled, fmt.Errorf("wait for the app's deploy to finish applying: %w", err)
 	}
+	if d.ingress != nil {
+		d.ingress.IngressStop(appID)
+	}
 	err := stop(ctx)
 	oplock.Release(key)
 	if err != nil {

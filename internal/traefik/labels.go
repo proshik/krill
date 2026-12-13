@@ -16,6 +16,7 @@ type Domain struct {
 	BasicAuthUsers []string // htpasswd entries "user:bcrypthash"; empty = no basic-auth
 	AllowedIPs     []string // CIDR/IP entries; empty = no IP filter
 	Primary        bool     // the application's primary domain (redirect target)
+	ViaRelay       bool     // selects le-alpn only in an owned HTTP graph
 	// RedirectToPrimary answers every request on the host with a permanent
 	// redirect to the primary domain. It is routed whatever Exposed says, and
 	// Paths, BasicAuthUsers, AllowedIPs and hidden metrics paths do not apply.
@@ -126,106 +127,108 @@ func domainRule(host string, paths, hidden []string) string {
 // primary in the list it is not routed at all. Traefik's ACME HTTP-01 router
 // has the highest possible priority, so certificate challenges still work.
 func AppLabels(serviceName string, domains []Domain, port int32, network string, hiddenPaths []string) map[string]string {
-	target := primaryTarget(domains)
-	redirects := func(d Domain) bool { return d.RedirectToPrimary && !d.Primary && target != "" }
-	// A redirecting domain never serves the app, even with no target to go to.
-	serves := func(d Domain) bool { return d.Exposed && !(d.RedirectToPrimary && !d.Primary) }
-	routed := 0
-	for _, d := range domains {
-		if serves(d) || redirects(d) {
-			routed++
-		}
-	}
-	if routed == 0 {
-		// internal-only: Traefik ignores the service entirely.
+	routes := appDomainRoutes(serviceName, domains, hiddenPaths)
+	if len(routes) == 0 {
 		return map[string]string{"traefik.enable": "false"}
 	}
-	svc := "traefik.http.services." + serviceName + ".loadbalancer.server.port"
 	l := map[string]string{
 		"traefik.enable":         "true",
 		"traefik.docker.network": network,
-		svc:                      strconv.Itoa(int(port)),
+		"traefik.http.services." + serviceName + ".loadbalancer.server.port": strconv.Itoa(int(port)),
 	}
-	for i, d := range domains {
-		if redirects(d) {
-			redirectLabels(l, serviceName, i, d, target)
-			continue
+	for _, route := range routes {
+		prefix := "traefik.http.routers." + route.name + "."
+		l[prefix+"rule"] = route.rule
+		l[prefix+"entrypoints"] = route.entrypoint
+		l[prefix+"service"] = serviceName
+		l[prefix+"priority"] = strconv.Itoa(route.priority)
+		if route.entrypoint == "websecure" {
+			l[prefix+"tls.certresolver"] = "le"
 		}
-		if !serves(d) {
-			continue
+		var names []string
+		for _, policy := range route.policies {
+			names = append(names, policy.name)
+			p := "traefik.http.middlewares." + policy.name + "."
+			switch policy.kind {
+			case policyHTTPS:
+				l[p+"redirectscheme.scheme"] = "https"
+			case policyPrimary:
+				l[p+"redirectregex.regex"] = redirectRegex
+				l[p+"redirectregex.replacement"] = policy.values[0] + redirectURIToken
+				l[p+"redirectregex.permanent"] = redirectPermanent
+			case policyIP:
+				l[p+"ipallowlist.sourcerange"] = strings.Join(policy.values, ",")
+			case policyAuth:
+				l[p+"basicauth.users"] = strings.Join(policy.values, ",")
+			}
 		}
-		priority := strconv.Itoa(PriorityCatchAll)
-		if len(NormalizePaths(d.Paths)) > 0 {
-			priority = strconv.Itoa(PriorityPaths)
-		}
-		base := fmt.Sprintf("%s-d%d", serviceName, i)
-		rule := domainRule(d.Host, d.Paths, hiddenPaths)
-		var servePrefix string // router prefix that actually serves traffic
-		if !d.TLS {
-			servePrefix = "traefik.http.routers." + base + "."
-			l[servePrefix+"rule"] = rule
-			l[servePrefix+"entrypoints"] = "web"
-			l[servePrefix+"service"] = serviceName
-		} else {
-			servePrefix = "traefik.http.routers." + base + "s."
-			l[servePrefix+"rule"] = rule
-			l[servePrefix+"entrypoints"] = "websecure"
-			l[servePrefix+"service"] = serviceName
-			l[servePrefix+"tls.certresolver"] = "le"
-			mw := base + "-redirect"
-			rp := "traefik.http.routers." + base + "."
-			l[rp+"rule"] = rule
-			l[rp+"priority"] = priority
-			l[rp+"entrypoints"] = "web"
-			l[rp+"service"] = serviceName
-			l[rp+"middlewares"] = mw
-			l["traefik.http.middlewares."+mw+".redirectscheme.scheme"] = "https"
-		}
-		l[servePrefix+"priority"] = priority
-		// Access protection on the serving router: IP filter first, then auth (AND).
-		var mws []string
-		if len(d.AllowedIPs) > 0 {
-			name := base + "-ipallow"
-			l["traefik.http.middlewares."+name+".ipallowlist.sourcerange"] = strings.Join(d.AllowedIPs, ",")
-			mws = append(mws, name)
-		}
-		if len(d.BasicAuthUsers) > 0 {
-			name := base + "-auth"
-			l["traefik.http.middlewares."+name+".basicauth.users"] = strings.Join(d.BasicAuthUsers, ",")
-			mws = append(mws, name)
-		}
-		if len(mws) > 0 {
-			l[servePrefix+"middlewares"] = strings.Join(mws, ",")
+		if len(names) > 0 {
+			l[prefix+"middlewares"] = strings.Join(names, ",")
 		}
 	}
 	return l
 }
 
-// redirectLabels emits the routers of one domain redirecting to target. The
-// host is exclusive to this domain (internal/hostshare), so a Host-only rule at
-// catch-all priority cannot shadow another application's paths.
-func redirectLabels(l map[string]string, serviceName string, i int, d Domain, target string) {
-	base := fmt.Sprintf("%s-d%d", serviceName, i)
-	mw := base + "-toprimary"
-	mp := "traefik.http.middlewares." + mw + ".redirectregex."
-	l[mp+"regex"] = redirectRegex
-	l[mp+"replacement"] = target + redirectURIToken
-	l[mp+"permanent"] = redirectPermanent
-	rule := fmt.Sprintf("Host(`%s`)", d.Host)
-	priority := strconv.Itoa(PriorityCatchAll)
-	router := func(name, entrypoint string) string {
-		p := "traefik.http.routers." + name + "."
-		l[p+"rule"] = rule
-		l[p+"priority"] = priority
-		l[p+"entrypoints"] = entrypoint
-		l[p+"service"] = serviceName
-		l[p+"middlewares"] = mw
-		return p
+type appPolicyKind int
+
+const (
+	policyHTTPS appPolicyKind = iota
+	policyPrimary
+	policyIP
+	policyAuth
+)
+
+type appPolicy struct {
+	name   string
+	kind   appPolicyKind
+	values []string
+}
+
+type appDomainRoute struct {
+	name, rule, entrypoint string
+	priority               int
+	viaRelay               bool
+	policies               []appPolicy
+}
+
+func appDomainRoutes(service string, domains []Domain, hidden []string) []appDomainRoute {
+	target := primaryTarget(domains)
+	var routes []appDomainRoute
+	for i, d := range domains {
+		base := fmt.Sprintf("%s-d%d", service, i)
+		if d.RedirectToPrimary && !d.Primary {
+			if target == "" {
+				continue
+			}
+			r := appDomainRoute{base, domainRule(d.Host, nil, nil), "web", PriorityCatchAll, false,
+				[]appPolicy{{base + "-toprimary", policyPrimary, []string{target}}}}
+			routes = append(routes, r)
+			if d.TLS {
+				r.name, r.entrypoint = base+"s", "websecure"
+				routes = append(routes, r)
+			}
+			continue
+		}
+		if !d.Exposed {
+			continue
+		}
+		r := appDomainRoute{name: base, rule: domainRule(d.Host, d.Paths, hidden), entrypoint: "web", priority: PriorityCatchAll}
+		if len(NormalizePaths(d.Paths)) != 0 {
+			r.priority = PriorityPaths
+		}
+		if d.TLS {
+			redirect := r
+			redirect.policies = []appPolicy{{base + "-redirect", policyHTTPS, nil}}
+			routes = append(routes, redirect)
+			r.name, r.entrypoint, r.viaRelay = base+"s", "websecure", d.ViaRelay
+		}
+		if len(d.AllowedIPs) > 0 {
+			r.policies = append(r.policies, appPolicy{base + "-ipallow", policyIP, d.AllowedIPs})
+		}
+		if len(d.BasicAuthUsers) > 0 {
+			r.policies = append(r.policies, appPolicy{base + "-auth", policyAuth, d.BasicAuthUsers})
+		}
+		routes = append(routes, r)
 	}
-	// Plain HTTP redirects straight to the target in one hop, TLS or not.
-	router(base, "web")
-	if d.TLS {
-		p := router(base+"s", "websecure")
-		l[p+"tls.certresolver"] = "le"
-	}
+	return routes
 }

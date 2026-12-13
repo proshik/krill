@@ -1,15 +1,15 @@
 -- name: ListDomainsByApplication :many
-SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary
+SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary, via_relay
 FROM domains WHERE application_id = $1 ORDER BY is_primary DESC, created_at;
 
 -- name: GetDomain :one
-SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary
+SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary, via_relay
 FROM domains WHERE id = $1;
 
 -- name: CreateDomain :one
-INSERT INTO domains (application_id, host, tls, is_primary, exposed, paths)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary;
+INSERT INTO domains (application_id, host, tls, is_primary, exposed, paths, via_relay)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary, via_relay;
 
 -- name: SetDomainTLS :exec
 UPDATE domains SET tls = $2 WHERE id = $1;
@@ -43,12 +43,13 @@ UPDATE domains SET allowed_ips = $2 WHERE id = $1;
 
 -- name: ListDomainsByApplicationIDs :many
 -- Batched form for the topology view (one query instead of one per app).
-SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary
+SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary, via_relay
 FROM domains WHERE application_id = ANY($1::bigint[]) ORDER BY application_id, is_primary DESC, created_at;
 
 -- name: ListDomainClaimsByHost :many
 -- Every row claiming a host, locked until its checked update commits.
 SELECT d.id, d.application_id, d.paths, d.tls, d.is_primary, d.redirect_to_primary,
+       d.exposed, d.via_relay,
        a.name AS app_name, a.port AS app_port, a.environment_id
 FROM domains d JOIN applications a ON a.id = d.application_id
 WHERE d.host = $1
@@ -78,3 +79,6 @@ WHERE id = @id AND (NOT @redirect::boolean OR NOT is_primary);
 -- name: SetPrimaryDomainRow :exec
 -- Exactly one primary per application: every row of the app is rewritten.
 UPDATE domains SET is_primary = (id = $2) WHERE application_id = $1;
+
+-- name: SetDomainViaRelayByHost :exec
+UPDATE domains SET via_relay = $2 WHERE host = $1 AND via_relay IS DISTINCT FROM $2;

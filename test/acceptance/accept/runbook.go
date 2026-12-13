@@ -83,6 +83,14 @@ var Runbook = []Command{
 
 	{ID: "a.stop", Section: secA, Text: "systemctl stop krill"},
 	{ID: "a.start", Section: secA, Text: "systemctl start krill"},
+	{ID: "a.reset_ingress", Section: secA, Mode: NotRun, Why: "the restored fixture has no fixed ingress route; the reset requires an exact restored via_relay domain", Text: `docker exec -i krill-postgres psql -v ON_ERROR_STOP=1 -U krill -d krill \` + "\n" +
+		`-v domain_id='<restored domain ID>' -v app_id='<restored app ID>' -v host='hook.example.test' <<'SQL'` + "\n" +
+		`UPDATE domains AS d SET via_relay = false` + "\n" +
+		`WHERE d.id = :'domain_id'::bigint AND d.application_id = :'app_id'::bigint` + "\n" +
+		`AND d.host = :'host' AND d.via_relay` + "\n" +
+		`AND NOT EXISTS (SELECT 1 FROM domains AS other WHERE other.host = d.host AND other.id <> d.id)` + "\n" +
+		`RETURNING d.id, d.host;` + "\n" +
+		`SQL`},
 	{ID: "a.pause", Section: secA, Text: `docker exec -i krill-postgres psql -v ON_ERROR_STOP=1 -U krill -d krill -c 'UPDATE backups SET enabled = false' \` + "\n" +
 		`-c 'UPDATE volume_backups SET enabled = false' -c 'UPDATE bucket_backups SET enabled = false'`},
 	{ID: "a.nodes", Section: secA, Text: `docker exec -i krill-postgres psql -U krill -d krill -c 'SELECT id, name, swarm_node_id FROM cluster_nodes'` + "\n" +
@@ -112,6 +120,10 @@ var Runbook = []Command{
 
 	{ID: "uninstall.main", Section: secUninstall, Text: `systemctl stop krill-update-revert.timer krill-update-restart.timer 2>/dev/null   # first: a timer could restart krill` + "\n" +
 		`systemctl disable --now krill` + "\n" +
+		`if [ -f /etc/systemd/system/krill-ingress-recovery.service ]; then` + "\n" +
+		`systemctl disable --now krill-ingress-recovery.service &&` + "\n" +
+		`rm -f /etc/systemd/system/krill-ingress-recovery.service || exit 1` + "\n" +
+		`fi` + "\n" +
 		`rm -f /etc/systemd/system/krill.service /usr/local/bin/krill /usr/local/bin/krill.prev` + "\n" +
 		`rm -f /etc/systemd/system/krill.service.d/10-krill-update.conf` + "\n" +
 		`rmdir /etc/systemd/system/krill.service.d 2>/dev/null` + "\n" +

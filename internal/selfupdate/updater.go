@@ -183,7 +183,7 @@ func NewUpdater(runner firewall.Runner, checker *Checker, repo string, allowPriv
 		},
 		current:     buildinfo.String(),
 		binPath:     bin,
-		runDir:      "/run",
+		runDir:      hostUpdateRunDir,
 		unitDir:     "/etc/systemd/system",
 		unit:        unit,
 		revertUnit:  "krill-update-revert",
@@ -301,12 +301,19 @@ func (u *Updater) Start(tag string) error {
 	if !u.claim() {
 		return ErrJobRunning
 	}
+	lock, err := lockHostUpdates(u.runDir)
+	if err != nil {
+		u.release()
+		return err
+	}
 	if err := u.checkStart(tag); err != nil {
+		_ = lock.Close()
 		u.release()
 		return err
 	}
 	slog.Info("self-update started", "from", u.current, "to", tag)
 	u.launch(PhaseDownloading, tag, "self-update failed", func(ctx context.Context) error {
+		defer lock.Close()
 		return u.install(ctx, tag)
 	})
 	return nil
@@ -345,13 +352,20 @@ func (u *Updater) Rollback() error {
 	if !u.claim() {
 		return ErrJobRunning
 	}
+	lock, err := lockHostUpdates(u.runDir)
+	if err != nil {
+		u.release()
+		return err
+	}
 	version, err := u.checkRollback()
 	if err != nil {
+		_ = lock.Close()
 		u.release()
 		return err
 	}
 	slog.Info("self-update rollback started", "from", u.current, "to", version)
 	u.launch(PhaseInstalling, version, "self-update rollback failed", func(ctx context.Context) error {
+		defer lock.Close()
 		return u.rollback(ctx, version)
 	})
 	return nil

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"testing"
 	"time"
 )
@@ -13,9 +14,14 @@ import (
 // clientHello captures the first flight a Go TLS client sends for sni.
 func clientHello(t testing.TB, sni string) []byte {
 	t.Helper()
+	return clientHelloWithALPN(t, sni, nil)
+}
+
+func clientHelloWithALPN(t testing.TB, sni string, protocols []string) []byte {
+	t.Helper()
 	c, s := net.Pipe()
 	go func() {
-		tc := tls.Client(c, &tls.Config{ServerName: sni, InsecureSkipVerify: true}) //nolint:gosec // never completes
+		tc := tls.Client(c, &tls.Config{ServerName: sni, NextProtos: protocols, InsecureSkipVerify: true}) //nolint:gosec // never completes
 		_ = tc.Handshake()
 	}()
 	_ = s.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -152,5 +158,30 @@ func TestReadClientHello_RefusesECH(t *testing.T) {
 	ech := []byte{0xfe, 0x0d, 0, 1, 0}
 	if _, _, err := ReadClientHello(bytes.NewReader(helloWith(sniExt("api.example.com"), ech))); !errors.Is(err, ErrECH) {
 		t.Fatalf("ECH hello: %v, want ErrECH", err)
+	}
+}
+
+func TestReadIngressClientHelloPreservesALPN(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		alpn                []string
+		validation, allowed bool
+	}{
+		{"no ALPN", nil, false, true},
+		{"certificate validator", []string{"acme-tls/1"}, true, true},
+		{"ordinary HTTPS", []string{"h2", "http/1.1"}, false, true},
+		{"mixed validation and HTTPS", []string{"acme-tls/1", "h2"}, true, false},
+		{"duplicate validation offers", []string{"acme-tls/1", "acme-tls/1"}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hello := clientHelloWithALPN(t, "Hooks.Example.Test", tc.alpn)
+			raw, host, protocols, err := readIngressClientHello(bytes.NewReader(hello))
+			if err != nil || host != "hooks.example.test" || !slices.Equal(protocols, tc.alpn) || !bytes.Equal(hello, raw) {
+				t.Fatalf("ClientHello read: %d bytes, host=%q, ALPN=%v, err=%v", len(raw), host, protocols, err)
+			}
+			if validation, allowed := ingressALPN(protocols); validation != tc.validation || allowed != tc.allowed {
+				t.Fatalf("ClientHello ALPN = (validation %v, allowed %v)", validation, allowed)
+			}
+		})
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/docker/docker/api/types/swarm"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/proshik/krill/internal/appmetrics"
@@ -156,6 +157,7 @@ func (s *DBStore) getApplication(ctx context.Context, id int64, ref ImageRef) (A
 	if err != nil {
 		return App{}, err
 	}
+	out.OrgID = ident.OrgID
 	out.ContainerLabels = observability.ContainerLabels(observability.AppIdentity{
 		OrgID: ident.OrgID, Org: ident.OrgName, Project: ident.ProjectName, Env: ident.EnvName,
 		AppID: a.ID, App: a.Name,
@@ -619,7 +621,7 @@ func TraefikDomains(rows []db.Domain) []traefik.Domain {
 		out = append(out, traefik.Domain{
 			Host: d.Host, TLS: d.Tls, Exposed: d.Exposed, Paths: traefik.SplitPaths(d.Paths),
 			BasicAuthUsers: traefik.SplitPaths(d.BasicAuthUsers), AllowedIPs: traefik.SplitPaths(d.AllowedIps),
-			Primary: d.IsPrimary, RedirectToPrimary: d.RedirectToPrimary,
+			Primary: d.IsPrimary, RedirectToPrimary: d.RedirectToPrimary, ViaRelay: d.ViaRelay,
 		})
 	}
 	return out
@@ -667,8 +669,55 @@ func (s *DBStore) HealStoppedAppStatus(ctx context.Context, appID int64, from st
 	return n > 0, err
 }
 
-// FinishDeploymentApplied records a deployment that ended done together with
-// what it applied.
+// FinishIngressImage runs in the caller's transaction after the replacement task is verified.
+func (s *DBStore) FinishIngressImage(ctx context.Context, deployID, appID int64, repository, tag, image string,
+	predecessorID int64, predecessorImage, predecessorRef string, port uint16, live swarm.TaskSpec) error {
+	cfg := (&Deployer{}).configFingerprint(App{ID: appID, SourceType: "image", Image: repository, Tag: tag})
+	for section := range cfg.Sections {
+		if section != SectionSource && section != SectionPorts && section != SectionPredeploy {
+			delete(cfg.Sections, section)
+		}
+	}
+	if live.ContainerSpec != nil && len(live.ContainerSpec.Env) == 0 {
+		cfg.Sections[SectionEnv] = (&Deployer{}).configFingerprint(App{ID: appID}).Sections[SectionEnv]
+	}
+	if predecessorID > 0 && secret.Enabled() {
+		row, err := s.q.GetDeploymentRelease(ctx, db.GetDeploymentReleaseParams{DeploymentID: predecessorID, ApplicationID: appID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		prior, err := decodeRelease(appID, predecessorID, row.Payload)
+		if err == nil && (prior.Image == predecessorImage || prior.Image == predecessorRef) &&
+			prior.Runtime.Port == int32(port) && (prior.Runtime.Replicas == 0 || prior.Runtime.Replicas == 1) && len(prior.Guards.Ports) == 0 {
+			applied := applyRelease(App{Mounts: prior.Guards.Mounts}, prior)
+			if docker.MatchesReleaseRuntime(live, (&Deployer{}).buildSpec(applied, image)) {
+				previous, _, err := s.DeploymentAppliedConfig(ctx, predecessorID)
+				if err != nil {
+					return err
+				}
+				if previous.comparable(cfg) {
+					for _, name := range []string{SectionEnv, SectionMetrics, SectionRuntime, SectionVolumes} {
+						if digest, ok := previous.Sections[name]; ok {
+							cfg.Sections[name] = digest
+						}
+					}
+				}
+				prior.Image, prior.Runtime.Image, prior.Runtime.Tag, prior.Runtime.SourceType = image, repository, tag, "image"
+				prior.Runtime.PredeployCommand = ""
+				if err := s.SaveRelease(ctx, appID, deployID, prior, 0); err != nil {
+					return err
+				}
+				if err := s.ConfirmRelease(ctx, appID, deployID, nil, nil); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return s.FinishDeploymentApplied(ctx, deployID, "done", image, "", "", cfg)
+}
+
+// FinishDeploymentApplied records a deployment that ended done together with what it applied.
+
 func (s *DBStore) FinishDeploymentApplied(ctx context.Context, deployID int64, status, imageTag, errMsg, log string, c AppliedConfig) error {
 	b, err := json.Marshal(c)
 	if err != nil {

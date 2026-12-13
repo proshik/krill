@@ -14,10 +14,11 @@ import (
 type StreamType byte
 
 const (
-	StreamControl StreamType = 1 // client → relay, one per session
-	StreamEgress  StreamType = 2 // client → relay (KRL-002)
-	StreamIngress StreamType = 3 // relay → client (KRL-005)
-	StreamPair    StreamType = 4 // client → relay, without a client certificate
+	StreamControl           StreamType = 1 // client → relay, one per session
+	StreamEgress            StreamType = 2 // client → relay (KRL-002)
+	StreamIngress           StreamType = 3 // relay → client (KRL-005)
+	StreamPair              StreamType = 4 // client → relay, without a client certificate
+	StreamIngressValidation StreamType = 5
 )
 
 func (t StreamType) String() string {
@@ -30,6 +31,8 @@ func (t StreamType) String() string {
 		return "ingress"
 	case StreamPair:
 		return "pair"
+	case StreamIngressValidation:
+		return "ingress-validation"
 	}
 	return fmt.Sprintf("unknown(%d)", byte(t))
 }

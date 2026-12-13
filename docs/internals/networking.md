@@ -239,6 +239,456 @@ domain's direct-port drift asks whether **the UI port itself** is gateway-only
 (`portGatewayOnly`), not whether any port is (`firewall.GatewayOnly`, now without a production
 caller).
 
+### Ingress storage and gateway prerequisite (KRL-005)
+
+Migration 000069 adds `domains.via_relay` with a false default. `SetViaRelay`
+updates the whole host under the host lock, refuses enabling on a row that does
+not serve exposed HTTPS, and returns the apps that would need new labels. New
+shared rows inherit the flag. `ReplaceIngressHosts` locks the old and new hosts
+in canonical order and binds the validated reservations to existing peer IDs in
+one transaction. It shares the advisory host locks with application, panel and
+link-host claims.
+
+These are storage and gateway building blocks, not an active ingress route.
+ALPN offers are not credentials. The client gateway must keep TLS-ALPN handling
+separate from the HTTP app path and bind an allowed SNI to that same HTTP host
+before Link can forward connections to the shared HTTPS listener. The local
+pinned-gateway integration checks the no-challenge path; real issuance and
+renewal remain outside this test. Traefik v3.6.1 falls back to its default TLS
+options when live routers for a shared host disagree. Per-host TLS options
+alone are therefore insufficient while app labels can update separately.
+
+**Opt-in one-host runtime slice (not installed startup wiring).** With explicit
+`link.Config` assembly, the relay publishes reserved SNI routes to the existing
+PROXY v2 + gateway-mTLS listener. It checks the live peer ID and source ranges
+and forwards the unchanged TLS hello over that authenticated peer's yamux
+session. The client accepts the ingress stream type only when assembled for it,
+rechecks the hello, and forwards to the configured local `:443` only after
+`ConfirmIngress`. It requires an exposed `via_relay` TLS host with a live org
+grant; client-side IP allowlists and `acme-tls/1` are refused in this slice.
+
+The candidate uses only the HTTP publisher. `IngressPublisher.Protect` adds
+the local guard before every HTTP router middleware. The guard binds requests
+on the ingress SNI to the same HTTP authority and signs a fresh probe on the
+actual HTTPS listener. The witness checks the exact local host-mode Swarm task
+and candidate container settings on either side of that probe. Admission is
+bound to the paired session, task and generated rules revision; each new
+stream rechecks it before forwarding bytes. A background check closes tracked
+connections on reservation, grant, or proof loss without waiting for another
+request. An invalidated admission does not reopen itself. Direct HTTPS is not
+part of that tracking. This is an observed, bounded polling check, not a fence
+against independent gateway writers. Gateway installation, ordinary route
+parity, cutover, rollback and public certificate handling are not enabled by it.
+
+**App/panel graph parity in the isolated candidate.** `appDomainRoutes` is the
+common domain policy for legacy `AppLabels` and `ClientHTTPGraph`. The candidate
+renders HTTP routes for both `web` (`:80`) and `websecure` (`:443`), with no
+Swarm-provider service references. It combines those app routes with the
+existing `panel.DynamicConfig` before applying the guard. Legacy retains its
+`le` labels; the owned graph selects `le-alpn` only for serving HTTPS routes
+marked `ViaRelay`. Raw TCP/UDP ports remain part of the app's Swarm spec.
+`ClientHTTPGraph` keeps the same service, network and port scope checks for
+plain fixture bindings. A candidate application uses authenticated helper
+bindings instead: each exact server name gets its own HTTPS load balancer and
+`serversTransport`, grouped into one weighted app service. Traefik checks the
+helper CA and exact name and presents its gateway client certificate. The graph
+contains gateway-local certificate/key **paths**, not the gateway private key.
+A service cannot mix plain and TLS bindings. Legacy output is unchanged.
+
+**Authenticated client candidate publisher (explicit assembly only).**
+`SetClientIngressPublisher` opts the existing provider endpoint into the HTTP-only
+candidate. The provider token is required and forwarded requests are refused.
+Each poll compiles the panel and app domain policies from one read-only PostgreSQL
+snapshot. It returns `500`, not an empty graph, if it cannot complete that read or
+bind every routed app. Healthy equal graphs have the same protected bytes and
+generation. A changed graph gets a new generation; failure or freshness expiry
+retires the old one, even if Traefik still serves it. Link must use the snapshot
+publisher's `Observe`, which accepts only the currently ready generation proved
+on the live gateway task. Recovery after a failed poll cannot revive an old pin.
+
+**Opt-in replica owner.** `SetClientIngressPublisher` wires the candidate's
+`IngressReplicaOwner` to the deployer before it starts. Only this explicit
+assembly runs the owner's reconciliation loop. The owner reads persisted client
+role, org grants and the full set of eligible HTTPS routes on one host. It
+requires a complete, rechecked Swarm replica inventory; partial reads stop
+renewals and withdraw readiness, but do not justify removing a helper. The
+provider uses the owner's fresh endpoint snapshots only, without Docker calls
+or worker I/O under a DB transaction. Positively empty apps are omitted; an
+unready app with routes fails the whole snapshot. A path-only host with a live
+helper also gets a low-priority HTTPS witness router on `/`: it matches the
+nonce header shape, still requires the guard's signature check, and has no app
+backend. Ordinary requests on `/` still need an ordinary route. A retained graph
+cannot extend a helper lease.
+
+`docker.IngressWorker` matches the manager's exact service, running task and org
+overlay to the container, incarnation and IP on `verifiedNodeClient`. The applied
+port and revision must agree between controller-owned **task template** labels and
+container inspect; the saved editor port, mutable service labels and cached IPs
+are not inputs. `StartIngressHelper` selects the canonical org network, verifies
+the task and caller's live authorization, and creates an unprivileged standalone
+container on that worker from an explicitly supplied local image ID. It shares
+only `container:<full-ID>` networking and has a read-only root, no caps, mounts,
+Docker socket or published ports. The `krill` internal helper mode starts denied
+without loading normal configuration. The boot generates its own TLS key and
+sends only a CSR over the exact Docker attach; the authority's issuer key is held
+encrypted. The helper listens on the attested private IPv4 overlay address on
+`8443` and dials only the applied loopback port, after mTLS has verified the exact
+gateway leaf. The data path carries HTTP/1.1 over this authenticated hop; the
+frontend gateway can still use HTTP/2.
+
+The attached owner explicitly renews or withdraws the session. Each grant is
+bound to a one-use helper challenge, boot and epoch, with a local monotonic bound
+from challenge creation (`CLOCK_BOOTTIME` on Linux). An expired or revoked epoch
+closes the listener, pending work and both legs of idle and active connections.
+Authenticated revoke ACKs after that work has quiesced; only then does normal
+cleanup remove the exact owned helper ID, after rechecking the daemon and
+incarnation. Loss of the channel is not the deadline mechanism; an unreachable
+worker without an ACK is not reported as cleaned up.
+
+Under `AppRouting`, apply and rollback stamp the candidate task template with
+its actual port and a revision signed by the running owner. Stop and replacement
+invalidate snapshot admission and cancel pending grants before changing the
+service; a poll begun before the fence cannot restore an old generation.
+The owner verifies worker bindings and DB authorization again before issuing a
+grant. Unknown bindings do not get a manager-local or locator fallback. A new
+replica gets a fresh helper identity. Revocation and exact-ID cleanup are
+separate from admission: if ACK cannot be obtained, the owner can retry with a
+verified stop and removal of the same incarnation. An unreachable worker is not
+reported as stopped.
+
+The owner is currently single-host, with replicated Swarm services only. New
+revisions are keyed by the installation's `KRILL_SECRET_KEY`, with separate
+signing context for the host, Swarm cluster and manager IDs. A restarted owner
+with the same inputs can verify the task template without a redeploy. A rotated
+key, changed identity or old process-local signature does not pass. A valid
+revision does not replace the live authorization and exact task/container
+checks required to start a helper.
+
+**Prepare a revision without switching the gateway.** The optional
+`KRILL_LINK_INGRESS_PREPARE_HOST` is only for the installed Linux systemd unit
+on the sole active Swarm manager; worker membership is allowed. Startup verifies the local daemon and that the
+gateway is unowned, then checks PostgreSQL for a paired client, a Link grant and
+one eligible exposed HTTPS app in a migrated org network. The selected app and
+host must still match at apply. Existing manual panel deploys can then record
+an applied port and signed revision on that app's task template. Preparation
+leaves the stored `via_relay` flag, gateway provider and Link admission alone.
+No app rolls out for preparation at startup, and webhook, API and system jobs
+do not get preparation labels. A replacement by one of those jobs may remove
+prior labels. The helper owner and publisher do not run in preparation mode.
+
+**Same-service trial core.** The controller in
+`ingress_trial.go` snapshots the settled legacy spec and exact local ACME volume
+on the sole Swarm manager. A distinct recovery process must hold the current
+epoch's lock and durably arm the private, authenticated-encrypted journal before
+any candidate write. The actor authenticates that journal and verifies the
+manager and storage before taking the lock, including after restart. The
+controller and recovery process serialize transitions and use the service's ID
+and version for writes; the lock is not held while
+waiting for convergence. The opt-in trial keeps the host-mode ports and volume,
+uses StopFirst with pause on failure, and replaces the Swarm provider/socket with
+the guarded HTTP provider. Both stock reconciler call sites share the legacy
+writer fence in `docker.ServiceDeploy`; a marker of any value blocks that write.
+It does not fence older binaries or arbitrary Docker API writers.
+
+Confirmation requires direct route checks and a signed generation probe on the
+actual replacement task. Return uses a versioned, still-fenced StopFirst rollout
+of the original spec with pause on failure; only after the restored local task
+is settled and binds both ports does a final spec update remove the fence and
+restore the original update policy. Direct route readiness is a separate check.
+Seeing the original spec after an ambiguous apply is not enough:
+return still bumps the version to prevent a delayed write from landing. ACME
+files are neither copied nor rewritten by the controller.
+
+**Installed maintenance trial.** The root operator uses `krill ingress
+start|status|confirm|return` outside the Krill systemd cgroup. `status` does
+not need PostgreSQL or the panel to inspect the legacy service. A trial needs
+one local Swarm manager, a paired client with no applications or managed
+databases, no live Swarm routing labels, and a pending, unrestricted panel
+domain with an existing trusted direct certificate. It is never triggered by
+installation or by a change of role.
+
+`start` reserves managed updates and rejects pending update/revert actors. An
+authenticated durable intent selects a restricted version of `krill.service`
+after the full process has stopped. It serves the old provider graph and a
+separate guarded graph on the existing listener, plus the read-only login
+page and static assets. The two graphs use the same secret provider header;
+proxied provider requests and all writers are denied. There is no Link
+listener, deployer, reconciler or updater in this process. Preflight in that
+mode rechecks the complete supported graph, the trusted direct HTTP/HTTPS
+panel and the live Swarm inventory. Concurrent external root/Docker/DB
+writers are not supported.
+
+The enabled `krill-ingress-recovery.service` uses the installed binary, sealed
+journal and separate durable key without PostgreSQL or the publisher. It
+arms before apply. A successful `start` means a timed **pending** trial proved
+its actual serving task and signed generation on `:443` and kept the original
+trusted leaf; it does not admit ingress. Expiry restores the legacy service
+but leaves the ordinary writers held. `return` checks the restored task,
+releases the hold and resumes stock Krill. An unknown journal or spec mismatch
+is a refusal, not a fallback to writers. The panel-only trial cannot be
+confirmed.
+
+### Installed fixed application ingress
+
+This mode is limited to one paired Linux systemd client with one verified
+active local Swarm manager (workers may coexist). Select one deployed manager
+replica with one exposed and unrestricted HTTPS app domain and no published
+ports. Before gateway apply, the provider must render the selected route and
+every supported legacy route. Neighboring apps keep the same route rules and
+`le` resolver: the supported legacy binding is one replica with an exact live
+label match and a service VIP on its gateway-attached organization overlay.
+Unknown routing labels, unsupported graphs, or another service publishing
+`:80`/`:443` fail preflight. Unrouted services such as managed PostgreSQL are
+not rolled out. The HTTPS panel retains its trusted route and maintenance
+login view; its normal write surface stays locked until return. Only the
+stock token-guarded egress provider and Link egress service stay running for
+existing outbound selections. They reconnect after the Krill process switch;
+open outbound connections do not survive the process restart. No worker
+listener is added. The selected app's HTTPS `GET /` must return 200. By
+default it needs a system-trusted app leaf already in the local Traefik ACME
+volume; its guarded router then does not request a certificate. The explicit
+ACME options below allow issuance on an empty store. Only the limited Deploy
+variants described below are supported.
+Do not change other app settings, the route, cluster or binary, and do not use
+external Docker or database writers.
+
+Install the current host release with `install.sh` to install and enable
+`krill-ingress-recovery.service`; a UI binary update does not install that
+unit. Before preparing a client, build a local native helper image from the
+verified installed binary on that manager. Do not assume a release OCI image
+contains the same bytes as the standalone binary.
+
+```sh
+helper=$(mktemp -d)
+mkdir -p "$helper/usr/local/bin"
+install -m 0755 /usr/local/bin/krill "$helper/usr/local/bin/krill"
+image_id=$(tar -C "$helper" -cf - usr | sudo docker image import -)
+printf '%s\n' "$image_id"
+```
+
+Use that `sha256:` image ID as `KRILL_LINK_INGRESS_HELPER_IMAGE`. The prepared
+helper is checked against the installed binary before startup.
+
+1. On the client set `KRILL_LINK_INGRESS_PREPARE_HOST` and
+   `KRILL_LINK_INGRESS_HELPER_IMAGE`, restart ordinary Krill, then use the
+   existing manual Deploy in the panel for that app. Wait for it to settle.
+   Preparation alone does not select an ingress route or open admission.
+2. On the relay enable `KRILL_LINK_INGRESS_RELAY` and restart ordinary Krill.
+   As local root with that installation's environment loaded, run
+   `krill ingress reserve HOST PEER`. The command **replaces the complete relay
+   ingress reservation list** with that one host and already paired peer.
+   A reservation alone does not accept traffic.
+3. As local root outside `krill.service` on the client, load the installed
+   environment and run `krill ingress start`, `krill ingress status`, then
+   `krill ingress confirm`. `start` sets the saved route via the host-lock
+   store and proves the exact gateway task, generation and trusted app leaf
+   while admission is still closed. The default mode pins the original leaf.
+   Confirmation records ownership durably; Link opens admission only after a
+   fresh proof against the paired session.
+4. With the client environment loaded, run `krill ingress return` before
+   changing app settings or disabling opt-in. The journal first closes admission;
+   restoration needs the client unit stopped and no running owned helper on
+   the verified manager. Unknown quiescence leaves the guard in place. The
+   legacy gateway then returns on the same service/volume, `via_relay` is
+   cleared, and stock Krill resumes; the relay reservation is not removed.
+   If the org grant is already gone, remove `KRILL_LINK_INGRESS_PREPARE_HOST`
+   from `/etc/krill/krill.env` before `return`; do not stop the maintenance
+   process yourself. Otherwise the stock process will fail its preparation
+   check and may not reach the regular panel. After `return`, check the stock
+   panel directly as well as legacy gateway status, DNS and direct TLS.
+
+**Gateway client certificate rotation.** `krill ingress status` prints
+`gateway_client_not_after` and the canonical `gateway_client_sha256`.
+This credential authenticates Traefik to the helper; it is neither the helper's
+renewable server leaf nor the domain certificate. Before expiry, a root operator
+runs `krill ingress rotate-gateway-client` on the installed client. The live
+controller serializes with Deploy and return. The helper accepts at most the two
+exact client certificates for at most 30 seconds while the same gateway proves
+the new key over backend mTLS. The journal commits the new pin before changing
+the signed active selection. Old handshakes settle before revocation; existing
+admitted connections finish. The gateway, app, domain certificate and Link
+session are not replaced by a successful rotation. The fixed guard clears a
+pending credential when its verified backend TLS handshake succeeds, not when
+the response ends. Its named request cleanup releases the drain count on return
+without deferring a local function value in Yaegi.
+
+After an interruption, inspect `krill ingress status` and the service journal.
+A restart discards any overlap: before commit recovery uses only the previous
+canonical pin, and after commit only the new pin. This recovery can interrupt
+Link while Krill is restarting; it is not the normal live cutover. Unknown
+ownership stays closed. Do not edit the credential files or journal in place.
+A gateway activated with an older guard cannot prove the live transition; use
+the installed version's documented return and activation procedure to adopt a
+rotation-capable build in a planned maintenance window.
+
+To obtain a certificate at `ingress start`, choose one of these explicit options:
+
+- **Production Let's Encrypt:** Set `KRILL_LINK_INGRESS_ACME_LETS_ENCRYPT=true`
+  in the installed client's environment and load it for `ingress start`.
+  The app's public DNS must point to the relay, reachable on TCP `:443`.
+  The client candidate uses the fixed production directory, the stock contact
+  (`KRILL_ACME_EMAIL`, or the admin email) and system TLS roots. Its `le-alpn`
+  account and certificates are stored in `/letsencrypt/acme-alpn-public.json`.
+  Private ACME settings and `KRILL_ACME_STAGING=true` are refused. There is no
+  endpoint or short-duration override in this mode.
+- **Private ACME:** Set `KRILL_LINK_INGRESS_ACME_DIRECTORY` to an HTTPS
+  directory on a private IPv4 literal and `KRILL_LINK_INGRESS_ACME_CA_FILE` to
+  an absolute path to a PEM CA bundle. The client candidate uses the sealed
+  roots and its separate `le-alpn` store `/letsencrypt/acme-alpn.json`.
+  Only this option supports `KRILL_LINK_INGRESS_ACME_TEST_HOURS` for a private
+  test CA.
+
+Both policies are sealed into the installed intent and use the existing volume.
+Neither activates on install, ordinary startup, update or role change. The
+relay does not run a TLS-ALPN resolver: Traefik v3.6.1 must pass the TLS
+handshake through to the client.
+
+A pending app publisher renders the guarded TLS route without `certResolver`
+until the existing validation witness accepts the exact settled gateway task.
+Swarm does not need a trusted leaf to finish its rollout, so Traefik can serve
+TLS while the resolver is withheld; a listening `:443` alone is not readiness
+for an order. The first accepted snapshot with `le-alpn` arms issuance. The
+Link validation fence and normal admission checks remain unchanged.
+
+Link admits a short, separately capped validation stream for the exact reserved
+SNI and the single ALPN `acme-tls/1`. Both ends inspect ClientHello independently;
+adding `h2` or any other ALPN is refused. The relay requires the live paired peer
+and a reservation and bypasses its source ranges only for this stream. The client
+requires the live role and org grant and the journal-owned host-mode gateway
+with the expected resolver; a pending trial also requires its armed recovery
+actor and an unexpired deadline. The client Traefik terminates TLS-ALPN-01 before
+its HTTP routers, so this stream cannot reach the app. Ordinary relay HTTPS is
+closed until `confirm`. Both ACME options verify the leaf's hostname and
+validity against their selected roots, plus the signed route generation and
+exact gateway task. In public mode the served leaf must also match the exact
+host's current certificate in the dedicated `le-alpn` store; a trusted stock
+`le` leaf alone is not readiness. Neither policy pins the first leaf
+fingerprint, so a verified renewal does not require re-confirmation.
+
+On `return`, the original spec and its independent `le`/`acme.json` are restored.
+Neither `le-alpn` account nor leaf is copied to `le`. `direct_tls=unverified`
+means stock direct TLS was not trusted at the return probe, as expected if the
+legacy store never had a usable app leaf; it does not mean that a fallback was
+accepted. Before manually replacing or rolling back Krill, complete
+`krill ingress return` with the current binary and verify the intended DNS and stock
+route certificate. Replacing the binary first can remove the safe return path.
+
+A compatible restart from a settled confirmed journal re-verifies the sealed
+canonical app incarnation, creates a new helper epoch, and reacquires proof before admitting
+traffic. The app candidate polls the provider every 500 ms, within the
+2-second readiness lifetime; the ordinary gateway's 5-second interval would
+leave gaps in admission. The pending watchdog does not restore a confirmed journal.
+
+While fixed ingress owns the gateway, the existing bearer-authenticated Deploy
+and deployment status endpoints stay available if the agent API is enabled.
+The only write is `POST /api/v1/apps/<id>/deploy` with `{"tag":"<local-tag>"}` on
+the selected image app; it uses the existing token, write role and ownership
+checks. The ordinary panel write surface is unavailable; other control writes return
+423. The overlapping-replica Deploy requires a settled StartFirst replica
+pinned to the verified manager, one org network, and no live mounts (including
+implicit image volumes), published ports, Swarm configs or Swarm secrets. The
+stock placement label is accepted only if it names that manager alone; both
+replacement specs add the verified node-ID constraint without changing the
+sealed predecessor. Fixed ingress Deploy refuses a configured pre-deploy
+command instead of skipping it.
+Deploy preserves
+literal environment entries from the running task's verified Swarm template
+in the replacement app tasks only; saved but unapplied edits are not used.
+Swarm environment templates are refused because a standby can expand them
+differently. Krill does not put the values in the ingress journal, gateway graph,
+logs or API replies. A refused request does not enqueue work, and the new image
+must already be loaded on the manager. This is not a continuity guarantee for
+StopFirst.
+
+The unchanged guarded gateway route selects one signed, short-lived helper
+binding from a protected local file. Readiness proves an HTTPS `GET /` across
+mTLS to the exact helper and backend, not just the presence of the signed file.
+The probe forwards the verified HTTPS host and scheme and negotiates a reserved
+backend ALPN under the same gateway mTLS pin. A full application connection
+quota does not consume that probe quota. After an expired lease on a settled
+route, the controller re-verifies the exact task and grant under the operator
+lock, retires the old helper and proves a fresh candidate before selecting it.
+For an unchanged helper the same CSR is reissued halfway through its
+24-hour leaf lifetime, only after fresh task attestation on the same attach.
+The accepted lease installs the replacement for new TLS handshakes without
+restarting the listener. There is no additional listener or raw HTTP backend. Requests select an authenticated helper once; the guard counts
+in-flight requests across route handler rebuilds. A signed drain proof from
+the live gateway task must see both the new selection and zero old requests
+before Krill retires the old helper. The temporary standby serves while the
+canonical service rolls to the same image, then the guard repeats the handoff
+and drains and removes the standby. Failure before promotion leaves the old
+selection and image untouched. The sealed journal records the deployment ID,
+immutable image and requested tag, keyed spec fingerprints, and the exact
+standby and canonical task identities at the handoff barriers. The canonical
+update uses the recorded source service version. A matching already-applied
+spec is observed, not updated again, and a missing standby counts as removed
+only after the removal phase and a check for remaining tasks and helpers.
+
+The fixed graph reserves `noop@internal` for its one `via_relay` domain and
+using a preinstalled leaf suppresses only `le-alpn`. With sealed ACME policy
+(private CA or explicit production Let's Encrypt opt-in), Deploy also accepts
+an app-owned plain local named volume mounted writable at `/data`, with `/data`
+the image's sole declared volume. A preinstalled leaf does not enable this path.
+The serial service keeps the exact organization overlay and, if attached, that
+application's Link egress overlay. Docker must resolve both by their canonical
+IDs and names; extra attachments, aliases or driver options on the app service
+are refused. The sealed specs carry the attachments through stop, replacement
+and rollback, and the running task and container must agree before admission.
+The Link sidecar's own network attachments and aliases are not changed.
+Confirmation, handoff and recovery continue to verify the selected name against
+the same sealed trust policy (system roots for Let's Encrypt), without pinning
+an ACME leaf across renewal. The serial path
+never creates a standby service. It removes the active target under the renewal
+lock. A signed planned-drain proof of the same gateway task and generation
+preserves existing Link streams while refusing new connections and requests;
+revocation, session loss, changed identity or missing proof still closes them.
+The signed drain check gets a fresh, bounded observation even after the normal
+backend probe times out. The old writer stays running without accepting new
+requests while the operator-locked worker waits beyond the usual Deploy
+mutation budget if needed. It requires `drain-closed`, including
+zero accepted requests, before scaling the service to zero. A terminal Swarm task list and no local
+container able to access the volume are both required before starting the new
+image on the same manager. The journal seals the zero-replica and restart specs
+and checks the volume's filesystem identity, live mount and sole writer before
+using a new helper. Unready replacements never get admission. They stop at the
+same zero-writer barrier before the previous immutable image is restarted on
+that volume. An unverified outcome stays closed; neither ordinary nor reverse
+rollout rewinds SQLite. Image/schema compatibility must be established
+separately. This mode deliberately interrupts Pacer; an HTTP drain does not
+prove durability of the application's already-acknowledged asynchronous jobs.
+
+On a client process restart, the installed unit resumes the same deployment
+under the operator lock. Enqueue and recovery also use the same PostgreSQL
+transaction advisory lock at `READ COMMITTED`: a restart reads the deployment
+in a new SQL statement after the lock, not before the preceding transaction
+finishes. Enqueue reads the app scope on that same transaction connection.
+It stops and removes only detached helpers whose
+image, isolation and exact task/container binding it can verify, then brings
+up new leased helpers. After standby promotion it re-proves the standby over
+the guarded gateway before continuing the canonical rollout. If cleanup was
+already recorded, it re-proves the canonical task instead. The requested app tag
+and deployment result are committed together before the journal is cleared;
+history points to the verified immutable image. When the predecessor's signed
+revision names a confirmed release and its runtime matches the replacement
+Swarm task, the deployment carries that release and its verified fingerprints
+forward. Saved editor drafts are never used as evidence of what ran. Sections
+not proven by the handoff, such as placement after the serial manager pin,
+remain unknown.
+The pre-crash requests and availability during the restart are not guaranteed.
+
+A legacy name-only handoff, unexpected inventory, changed task incarnation,
+lost grant, or a create intent with no provable standby remains held. A missing
+standby at the create barrier cannot distinguish a not-yet-sent create from a
+request still in flight, so it is not retried blindly. `return` and new Deploy
+remain locked while the outcome is unresolved.
+
+The gateway's dedicated pinned client mTLS key is a protected local file
+inside the read-only plugin mount. Gateway `:80`/`:443`, service ID and the
+existing ACME volume are kept. Initial public issuance and the named-volume
+Deploy/rollback passed on an isolated Pacer stand; public renewal is unverified.
+Multi-node operation, recovery from unverified state, and a general-purpose
+control plane while the gateway is owned remain outside this fixed mode.
+
 ### Egress (KRL-002)
 
 **Data (migration 000067, additive).** `link_egress_served (application_id, host, port,
@@ -278,7 +728,10 @@ worker coalesces list changes. A later list read that fails is retried with boun
 (250 ms to 5 s); each read is bounded (2 s) and cancelled with the session. The list is bounded
 (`MaxDestinations` = 50, checked under the settings row lock) so it always fits one control line
 (16 KiB). On a client one app holds at most 256 egress streams and all apps together the
-session's limit minus 64, so one app cannot make the relay close the shared session. A spliced
+session's limit minus 64. In mixed ingress/egress mode that egress budget also leaves
+room for the relay's ingress budget (256 at the stock session limit). Ordinary
+ingress leaves eight of those slots for TLS-ALPN-01 validation; the relay keeps a
+separate global validation bound. A spliced
 connection is closed when its session ends (a stream of an ended session reads as EOF, and the
 destination may keep its half open). A KRL-001 relay closes the session on an
 unknown control message, so neither side sends the new ones to a peer that did not announce

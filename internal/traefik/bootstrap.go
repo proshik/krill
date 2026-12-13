@@ -41,7 +41,12 @@ var (
 type AcmeConfig struct {
 	Email   string
 	Staging bool
+	// TLSALPN is for link clients only. On a relay it would consume ACME
+	// handshakes before the TCP passthrough router could forward them.
+	TLSALPN bool
 }
+
+const acmeStagingDirectory = "https://acme-staging-v02.api.letsencrypt.org/directory"
 
 // PanelProvider points the gateway's HTTP provider at Krill, which serves the
 // routes of its own UI there (see internal/panel). The zero value leaves the
@@ -167,7 +172,17 @@ func TraefikSpec(networks []string, acme AcmeConfig, panel PanelProvider) docker
 		"--certificatesresolvers.le.acme.httpchallenge.entrypoint=web",
 	}
 	if acme.Staging {
-		args = append(args, "--certificatesresolvers.le.acme.caserver=https://acme-staging-v02.api.letsencrypt.org/directory")
+		args = append(args, "--certificatesresolvers.le.acme.caserver="+acmeStagingDirectory)
+	}
+	if acme.TLSALPN {
+		args = append(args,
+			"--certificatesresolvers.le-alpn.acme.email="+acme.Email,
+			"--certificatesresolvers.le-alpn.acme.storage=/letsencrypt/acme-alpn.json",
+			"--certificatesresolvers.le-alpn.acme.tlschallenge=true",
+		)
+		if acme.Staging {
+			args = append(args, "--certificatesresolvers.le-alpn.acme.caserver="+acmeStagingDirectory)
+		}
 	}
 	args = append(args, gatewayTimeoutArgs...)
 	args = append(args, accessLogArgs(accessLog)...)

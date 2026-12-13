@@ -51,6 +51,7 @@ type ClientStatus struct {
 type Client struct {
 	store   *Store
 	version string
+	ingress *clientIngress
 	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	mu     sync.Mutex
@@ -200,7 +201,8 @@ func (c *Client) once(ctx context.Context, m ClientMaterial, gen uint64) bool {
 		c.fail(category(err), err.Error())
 		return false
 	}
-	if err := WriteHeader(ctl, StreamControl, helloHeader{Proto: ProtoVersion, KrillVersion: c.version, Egress: true}); err != nil {
+	if err := WriteHeader(ctl, StreamControl, helloHeader{Proto: ProtoVersion, KrillVersion: c.version, Egress: true,
+		Ingress: c.ingress != nil, IngressACME: c.ingress != nil && c.ingress.cfg.ValidateACME != nil}); err != nil {
 		c.fail(category(err), err.Error())
 		return false
 	}
@@ -249,7 +251,7 @@ func (c *Client) once(ctx context.Context, m ClientMaterial, gen uint64) bool {
 	c.sendManifest()
 
 	go measureLatency(mux, &c.lat)
-	go c.refuseStreams(mux)
+	go c.acceptStreams(ctx, mux)
 	if c.renewals(ctx, mux, ctl, br, m) {
 		c.set(func(s *ClientStatus) { s.State = StateConnecting })
 		return true
@@ -294,9 +296,7 @@ func (c *Client) connect(ctx context.Context, addr string, cfg *tls.Config) (*ya
 	return mux, nil
 }
 
-// refuseStreams closes every stream the relay opens: ingress arrives with a
-// later release.
-func (c *Client) refuseStreams(mux *yamux.Session) {
+func (c *Client) acceptStreams(ctx context.Context, mux *yamux.Session) {
 	for {
 		st, err := mux.AcceptStream()
 		if err != nil {
@@ -309,8 +309,12 @@ func (c *Client) refuseStreams(mux *yamux.Session) {
 		}
 		go func() {
 			defer st.Close()
-			typ, _, err := readHeaderWithin(st, HeaderTimeout)
+			typ, body, err := readHeaderWithin(st, HeaderTimeout)
 			if err != nil {
+				return
+			}
+			if (typ == StreamIngress || typ == StreamIngressValidation) && c.ingress != nil {
+				c.ingress.serve(ctx, mux, st, body, typ == StreamIngressValidation)
 				return
 			}
 			slog.Warn("link: stream from the relay refused, unsupported type", "stream", typ.String())

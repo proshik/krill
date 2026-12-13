@@ -62,6 +62,13 @@ func (s *Service) Deploy(ctx context.Context, id Identity, ref, tag string) (Dep
 		return DeployAccepted{}, Invalid(fmt.Sprintf("invalid image tag %q: a tag is the part after the colon (e.g. \"v1.2.3\", \"latest\"), at most 128 characters of letters, digits, '.', '_' and '-' — not a full image reference and with no spaces", tag))
 	}
 
+	if s.ingressDeploy != nil {
+		deployID, err := s.ingressDeploy(ctx, app, tag)
+		if err != nil {
+			return DeployAccepted{}, err
+		}
+		return DeployAccepted{DeploymentID: deployID, Status: "running"}, nil
+	}
 	if s.dep == nil {
 		return DeployAccepted{}, fmt.Errorf("deploy: no deployer configured")
 	}

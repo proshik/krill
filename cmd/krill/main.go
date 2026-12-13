@@ -57,6 +57,38 @@ func main() {
 		fmt.Println("krill", buildinfo.String())
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "ingress" {
+		os.Exit(runIngress(os.Args[2:]))
+	}
+	if len(os.Args) == 2 && os.Args[1] == docker.IngressHelperMode {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		err := link.RunIngressHelper(ctx, os.Stdin, os.Stdout)
+		stop()
+		if err != nil {
+			slog.Error("ingress helper stopped", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	if len(os.Args) == 2 && os.Args[1] == "ingress-recover" {
+		err := runIngressRecovery(ctx)
+		stop()
+		if err != nil {
+			slog.Error("installed ingress recovery stopped", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+	handled, err := ingressStartup(ctx)
+	stop()
+	if err != nil {
+		slog.Error("installed ingress startup refused", "err", err)
+		os.Exit(1)
+	}
+	if handled {
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
@@ -98,6 +130,14 @@ func run() error {
 	secret.Init(cfg.SecretKey)
 	if !secret.Enabled() {
 		slog.Warn("KRILL_SECRET_KEY not set — stored secrets (DB passwords, registry/destination credentials) are NOT encrypted at rest")
+	}
+
+	var ingressCluster, ingressManager string
+	if cfg.IngressPrepareHost != "" {
+		ingressCluster, ingressManager, err = ingressPreparationManager(cfg.DockerHost)
+		if err != nil {
+			return err
+		}
 	}
 
 	// HTTP listener. The port opens before migrations and the gateway reconcile
@@ -154,6 +194,20 @@ func run() error {
 	}
 	defer pool.Close()
 	q := db.New(pool)
+
+	var prepareIngress link.IngressTaskPreparation
+	if cfg.IngressPrepareHost != "" {
+		preparation, err := link.NewIngressReplicaPreparation(link.NewStore(pool), cfg.IngressPrepareHost, ingressCluster, ingressManager)
+		if err != nil {
+			return err
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		prepareIngress, err = preparation.Prepare(checkCtx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("ingress preparation preflight: %w", err)
+		}
+	}
 
 	// Seed admin.
 	authSvc := auth.NewService(q)
@@ -256,6 +310,10 @@ func run() error {
 	}
 
 	dep := deploy.New(engine, b, store, hub, cfg.Network)
+	if prepareIngress != nil {
+		dep.SetIngressPreparation(prepareIngress)
+		slog.Info("ingress task preparation enabled for manual deployments; gateway and admission unchanged")
+	}
 	dep.SetNotifier(notifySvc)
 
 	// Instance-wide default resource limits: an unlimited container can take
@@ -449,7 +507,7 @@ func run() error {
 	hostStore := hostshare.NewStore(pool)
 	linkSvc := link.NewService(pool, hostStore, link.Config{
 		AdvertiseAddr: cfg.AdvertiseAddr, ListenAddr: cfg.ListenAddr,
-		LinkListenAddr: cfg.LinkListenAddr, Version: buildinfo.Version,
+		LinkListenAddr: cfg.LinkListenAddr, Version: buildinfo.Version, IngressRelay: cfg.IngressRelay,
 	})
 	if err := linkSvc.Start(ctx); err != nil {
 		slog.Error("krill link failed to start", "err", err)

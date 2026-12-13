@@ -257,6 +257,18 @@ func TestEgressStreamBounds(t *testing.T) {
 	}
 }
 
+func TestIngressAndEgressShareStreamBudget(t *testing.T) {
+	e := &Egress{svc: &Service{client: &Client{ingress: &clientIngress{}}}, streams: map[int64]int{}}
+	for i := 0; e.takeStream(int64(i)); i++ {
+	}
+	if e.total+maxPending+streamsReserved > MaxStreamsPerPeer {
+		t.Fatalf("egress admitted %d streams without room for ingress and closing streams", e.total)
+	}
+	if e.total == 0 {
+		t.Fatal("mixed mode must still admit ordinary egress")
+	}
+}
+
 // A name the sidecar answers for leaves it only once it is needed by nothing
 // (saved, applied, the service's label, a prepare), every live task of the
 // app runs the current spec, and a deployment newer than the one current
