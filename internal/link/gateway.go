@@ -96,6 +96,18 @@ func GatewayConfig(linkHost, upstream string, local LocalMaterial) map[string]an
 	}
 }
 
+func addIngressRouters(config map[string]any, linkHost string, routes map[string]ingressReservation) {
+	routers := config["routers"].(map[string]any)
+	for host := range routes {
+		if host != linkHost && validIngressHost(host) {
+			routers["krill-ingress-"+host] = map[string]any{
+				"rule": fmt.Sprintf("HostSNI(`%s`)", host), "entryPoints": []string{"websecure"},
+				"service": gatewayService, "tls": map[string]any{"passthrough": true},
+			}
+		}
+	}
+}
+
 // Merge adds the link's tcp section to the panel's configuration. The panel's
 // is "{}" while the panel domain is off; its HTTP routers are left as they are.
 func Merge(panelCfg map[string]any, tcp map[string]any) map[string]any {

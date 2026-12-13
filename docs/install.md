@@ -113,6 +113,18 @@ server.
 
 ## Upgrade
 
+### Before manually replacing the binary on an active fixed-ingress client
+
+If the client is using installed fixed application ingress (KRL-005), complete
+`krill ingress return` with the **currently installed binary** before running the installer or
+manually rolling back. Confirm that the legacy gateway is restored and relay admission is closed.
+If return fails or either state is unconfirmed, stop: keep the current binary and recovery journal
+in place. Do not force a binary swap, edit the journal, or restore the gateway by hand to bypass it.
+
+Return closes access through the relay. Verify DNS points to the intended legacy endpoint and
+verify the certificate served for the hostname there separately; successful return does not prove
+that direct HTTPS is ready. See [installed ingress](internals/networking.md#krill-link).
+
 ### From the UI
 
 **Settings → Updates**, instance admins only. Krill checks GitHub for a newer release once a
@@ -147,6 +159,8 @@ and added `KRILL_GATEWAY_ACCESS_LOG` is such a release, even with the access log
 
 ### With the installer
 
+For an active KRL-005 client, [complete ingress return first](#before-manually-replacing-the-binary-on-an-active-fixed-ingress-client).
+
 ```sh
 curl -sSL https://raw.githubusercontent.com/proshik/krill/master/install.sh | sudo sh
 ```
@@ -174,7 +188,9 @@ added, or the Updates page reports the binary's directory as read-only and never
 update.
 
 **Manual:** the Updates page offers **Roll back to vP** when `krill.prev` is a release older
-than the running one, no timer involved. By SSH, the same swap:
+than the running one, no timer involved. Before swapping binaries by SSH on an active KRL-005
+client, [complete ingress return first](#before-manually-replacing-the-binary-on-an-active-fixed-ingress-client).
+The SSH swap:
 
 ```sh
 mv /usr/local/bin/krill.prev /usr/local/bin/krill && systemctl reset-failed krill && systemctl restart krill
@@ -428,7 +444,30 @@ key off the host, decrypt on your workstation and pipe the result over `ssh`.
      Nothing has a foreign key to `cluster_nodes`; `node_labels` and `firewall_checks` only hold
      display names and last-check times for the old IDs.
 6. `systemctl start krill`. The admin password is the old one (the seeding step never overwrites
-   an existing user). Migrations bring an older snapshot forward.
+   an existing user). Migrations bring an older snapshot forward. If you restored a KRL-005
+   client, leave `KRILL_LINK_INGRESS_PREPARE_HOST` unset until the next step is complete.
+   **On the new host only**, after fencing the old installation and withdrawing its relay
+   reservation, check that `krill ingress status` reports `gateway=legacy` and `admission=closed`.
+   Confirm that `/var/lib/krill/ingress/trial` is absent (including dangling symlinks). If any
+   journal exists or status cannot verify the stock gateway, stop here; do not clear the marker
+   or move the journal out of the way. Otherwise stop the stock Krill unit and reset only the
+   restored `via_relay` marker for the exact known exclusive app domain, using its restored
+   domain ID, app ID and hostname:
+
+   ```sh
+   docker exec -i krill-postgres psql -v ON_ERROR_STOP=1 -U krill -d krill \
+     -v domain_id='<restored domain ID>' -v app_id='<restored app ID>' -v host='hook.example.test' <<'SQL'
+   UPDATE domains AS d SET via_relay = false
+   WHERE d.id = :'domain_id'::bigint AND d.application_id = :'app_id'::bigint
+     AND d.host = :'host' AND d.via_relay
+     AND NOT EXISTS (SELECT 1 FROM domains AS other WHERE other.host = d.host AND other.id <> d.id)
+   RETURNING d.id, d.host;
+   SQL
+   ```
+
+   Expect exactly the selected row. Restart and check the stock panel. Re-pair as needed and
+   prepare, deploy and confirm ingress afresh after recovering the workload; this database
+   cleanup alone does not restore relay admission, DNS or certificates.
 7. **Bring the cluster back before redeploying anything**, because the restored state refers to
    the old swarm:
    - On the Nodes page, add each worker again by SSH (a worker still in another swarm must
@@ -519,9 +558,20 @@ This proves both the object and the private key.
 
 ## Uninstall
 
+On an active fixed-ingress client, first complete `krill ingress return` with the installed
+binary and verify legacy gateway ownership, closed relay admission and stock panel readiness.
+Stop if return is unverified; removing the binary or journal is not a recovery procedure.
+After successful return, retain `/var/lib/krill/ingress` as private recovery evidence or remove
+it as part of decommissioning only after the recovery unit is disabled and removed. It may
+contain private keys; do not copy it to a new host or publish it.
+
 ```sh
 systemctl stop krill-update-revert.timer krill-update-restart.timer 2>/dev/null   # first: a timer could restart krill
 systemctl disable --now krill
+if [ -f /etc/systemd/system/krill-ingress-recovery.service ]; then
+  systemctl disable --now krill-ingress-recovery.service &&
+    rm -f /etc/systemd/system/krill-ingress-recovery.service || exit 1
+fi
 rm -f /etc/systemd/system/krill.service /usr/local/bin/krill /usr/local/bin/krill.prev
 rm -f /etc/systemd/system/krill.service.d/10-krill-update.conf
 rmdir /etc/systemd/system/krill.service.d 2>/dev/null

@@ -44,9 +44,9 @@ func (q *Queries) CountExposedDomainsByApplication(ctx context.Context, applicat
 }
 
 const createDomain = `-- name: CreateDomain :one
-INSERT INTO domains (application_id, host, tls, is_primary, exposed, paths)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary
+INSERT INTO domains (application_id, host, tls, is_primary, exposed, paths, via_relay)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary, via_relay
 `
 
 type CreateDomainParams struct {
@@ -56,6 +56,7 @@ type CreateDomainParams struct {
 	IsPrimary     bool   `json:"is_primary"`
 	Exposed       bool   `json:"exposed"`
 	Paths         string `json:"paths"`
+	ViaRelay      bool   `json:"via_relay"`
 }
 
 func (q *Queries) CreateDomain(ctx context.Context, arg CreateDomainParams) (Domain, error) {
@@ -66,6 +67,7 @@ func (q *Queries) CreateDomain(ctx context.Context, arg CreateDomainParams) (Dom
 		arg.IsPrimary,
 		arg.Exposed,
 		arg.Paths,
+		arg.ViaRelay,
 	)
 	var i Domain
 	err := row.Scan(
@@ -80,6 +82,7 @@ func (q *Queries) CreateDomain(ctx context.Context, arg CreateDomainParams) (Dom
 		&i.BasicAuthUsers,
 		&i.AllowedIps,
 		&i.RedirectToPrimary,
+		&i.ViaRelay,
 	)
 	return i, err
 }
@@ -108,7 +111,7 @@ func (q *Queries) DeleteNonPrimaryDomain(ctx context.Context, id int64) (int64, 
 }
 
 const getDomain = `-- name: GetDomain :one
-SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary
+SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary, via_relay
 FROM domains WHERE id = $1
 `
 
@@ -127,12 +130,14 @@ func (q *Queries) GetDomain(ctx context.Context, id int64) (Domain, error) {
 		&i.BasicAuthUsers,
 		&i.AllowedIps,
 		&i.RedirectToPrimary,
+		&i.ViaRelay,
 	)
 	return i, err
 }
 
 const listDomainClaimsByHost = `-- name: ListDomainClaimsByHost :many
 SELECT d.id, d.application_id, d.paths, d.tls, d.is_primary, d.redirect_to_primary,
+       d.exposed, d.via_relay,
        a.name AS app_name, a.port AS app_port, a.environment_id
 FROM domains d JOIN applications a ON a.id = d.application_id
 WHERE d.host = $1
@@ -147,6 +152,8 @@ type ListDomainClaimsByHostRow struct {
 	Tls               bool   `json:"tls"`
 	IsPrimary         bool   `json:"is_primary"`
 	RedirectToPrimary bool   `json:"redirect_to_primary"`
+	Exposed           bool   `json:"exposed"`
+	ViaRelay          bool   `json:"via_relay"`
 	AppName           string `json:"app_name"`
 	AppPort           int32  `json:"app_port"`
 	EnvironmentID     int64  `json:"environment_id"`
@@ -169,6 +176,8 @@ func (q *Queries) ListDomainClaimsByHost(ctx context.Context, host string) ([]Li
 			&i.Tls,
 			&i.IsPrimary,
 			&i.RedirectToPrimary,
+			&i.Exposed,
+			&i.ViaRelay,
 			&i.AppName,
 			&i.AppPort,
 			&i.EnvironmentID,
@@ -184,7 +193,7 @@ func (q *Queries) ListDomainClaimsByHost(ctx context.Context, host string) ([]Li
 }
 
 const listDomainsByApplication = `-- name: ListDomainsByApplication :many
-SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary
+SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary, via_relay
 FROM domains WHERE application_id = $1 ORDER BY is_primary DESC, created_at
 `
 
@@ -209,6 +218,7 @@ func (q *Queries) ListDomainsByApplication(ctx context.Context, applicationID in
 			&i.BasicAuthUsers,
 			&i.AllowedIps,
 			&i.RedirectToPrimary,
+			&i.ViaRelay,
 		); err != nil {
 			return nil, err
 		}
@@ -221,7 +231,7 @@ func (q *Queries) ListDomainsByApplication(ctx context.Context, applicationID in
 }
 
 const listDomainsByApplicationIDs = `-- name: ListDomainsByApplicationIDs :many
-SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary
+SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary, via_relay
 FROM domains WHERE application_id = ANY($1::bigint[]) ORDER BY application_id, is_primary DESC, created_at
 `
 
@@ -247,6 +257,7 @@ func (q *Queries) ListDomainsByApplicationIDs(ctx context.Context, dollar_1 []in
 			&i.BasicAuthUsers,
 			&i.AllowedIps,
 			&i.RedirectToPrimary,
+			&i.ViaRelay,
 		); err != nil {
 			return nil, err
 		}
@@ -375,6 +386,20 @@ type SetDomainTLSByHostParams struct {
 // TLS is a property of the host: every row sharing it switches together.
 func (q *Queries) SetDomainTLSByHost(ctx context.Context, arg SetDomainTLSByHostParams) error {
 	_, err := q.db.Exec(ctx, setDomainTLSByHost, arg.Host, arg.Tls)
+	return err
+}
+
+const setDomainViaRelayByHost = `-- name: SetDomainViaRelayByHost :exec
+UPDATE domains SET via_relay = $2 WHERE host = $1 AND via_relay IS DISTINCT FROM $2
+`
+
+type SetDomainViaRelayByHostParams struct {
+	Host     string `json:"host"`
+	ViaRelay bool   `json:"via_relay"`
+}
+
+func (q *Queries) SetDomainViaRelayByHost(ctx context.Context, arg SetDomainViaRelayByHostParams) error {
+	_, err := q.db.Exec(ctx, setDomainViaRelayByHost, arg.Host, arg.ViaRelay)
 	return err
 }
 

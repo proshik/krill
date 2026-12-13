@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -30,6 +31,7 @@ type App struct {
 	// MetricsHiddenPaths are metrics paths excluded from every domain.
 	MetricsHiddenPaths []string
 	ID                 int64
+	OrgID              int64
 	PredeployCommand   string
 	Name               string
 	Image              string
@@ -91,6 +93,13 @@ type EgressHook interface {
 	Changed(appID, deploymentID int64)
 }
 
+// IngressHook fences and stamps an explicitly assembled ingress candidate.
+// BeginIngressApply and IngressStop run under AppRouting, without worker I/O.
+type IngressHook interface {
+	BeginIngressApply(ctx context.Context, orgID, appID, deployID int64, port int32, network, image string) (map[string]string, func(bool), error)
+	IngressStop(appID int64)
+}
+
 // ErrEgressUnavailable fails a deploy that has a link selection to apply
 // while the link is not wired.
 var ErrEgressUnavailable = errors.New("the Krill link is not available to apply this app's egress destinations")
@@ -147,6 +156,7 @@ type ImageRef struct {
 type job struct {
 	deployID         int64
 	appID            int64
+	trigger          string
 	skipPredeploy    bool
 	rollbackID       int64
 	rollbackExpected *RuntimeSettings
@@ -227,7 +237,16 @@ type Deployer struct {
 	tracked map[int64]*tracked
 
 	// egress is the Krill link's deploy hook, nil when not wired.
-	egress EgressHook
+	egress         EgressHook
+	ingress        IngressHook
+	ingressPrepare func(context.Context, int64, int64, int64, int32, docker.ServiceSpec) (map[string]string, error)
+}
+
+// SetIngress wires a candidate's deploy hook. Call before Start.
+func (d *Deployer) SetIngress(h IngressHook) { d.ingress = h }
+
+func (d *Deployer) SetIngressPreparation(prepare func(context.Context, int64, int64, int64, int32, docker.ServiceSpec) (map[string]string, error)) {
+	d.ingressPrepare = prepare
 }
 
 // SetEgress wires the Krill link's deploy hook. Call it before Start.
@@ -530,7 +549,7 @@ func (d *Deployer) submit(appID int64, trigger string, opts job) (int64, error) 
 		return 0, ErrDeployerStopped
 	}
 	queued := opts
-	queued.deployID, queued.appID = deployID, appID
+	queued.deployID, queued.appID, queued.trigger = deployID, appID, trigger
 	if !d.queue.push(queued) {
 		// Queue full (a full queue is hours of backlog with one worker): fail the
 		// deployment immediately instead of blocking the HTTP handler goroutine
@@ -868,8 +887,7 @@ func (d *Deployer) run(ctx context.Context, j job) {
 			if err := d.enterApply(deployID); err != nil {
 				return err
 			}
-			d.supersedeSettle(app.ID, deployID)
-			return d.engine.ServiceDeploy(ctx, d.buildSpec(app, imageTag))
+			return d.applyApp(ctx, app, deployID, imageTag, j.trigger == TriggerManual)
 		}()
 	}
 
@@ -1227,6 +1245,34 @@ const LinkEgressLabel = "krill.link.egress"
 // EgressNetwork is an app's egress network.
 func EgressNetwork(appID int64) string {
 	return EgressNetworkPrefix + strconv.FormatInt(appID, 10)
+}
+
+func (d *Deployer) applyApp(ctx context.Context, app App, deployID int64, image string, manual bool) (err error) {
+	spec := d.buildSpec(app, image)
+	var labels map[string]string
+	if d.ingress != nil {
+		var finish func(bool)
+		labels, finish, err = d.ingress.BeginIngressApply(ctx, app.OrgID, app.ID, deployID, app.Port, spec.Network, spec.Image)
+		if err != nil {
+			return fmt.Errorf("prepare ingress replica ownership: %w", err)
+		}
+		if finish != nil {
+			defer func() { finish(err == nil) }()
+		}
+	} else if manual && d.ingressPrepare != nil {
+		labels, err = d.ingressPrepare(ctx, app.OrgID, app.ID, deployID, app.Port, spec)
+		if err != nil {
+			return fmt.Errorf("prepare ingress task revision: %w", err)
+		}
+	}
+	if len(labels) != 0 {
+		merged := make(map[string]string, len(spec.ContainerLabels)+len(labels))
+		maps.Copy(merged, spec.ContainerLabels)
+		maps.Copy(merged, labels)
+		spec.ContainerLabels = merged
+	}
+	d.supersedeSettle(app.ID, deployID)
+	return d.engine.ServiceDeploy(ctx, spec)
 }
 
 func (d *Deployer) buildSpec(app App, imageTag string) docker.ServiceSpec {

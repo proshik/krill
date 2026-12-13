@@ -46,20 +46,33 @@ func (s *Store) inHostTx(ctx context.Context, host string, fn func(q *db.Queries
 // inLockedTx takes the transaction-scoped advisory locks in the given order,
 // then runs fn. Every caller taking several locks must use the same order.
 func (s *Store) inLockedTx(ctx context.Context, keys []string, fn func(q *db.Queries) error) error {
+	return s.inTx(ctx, func(tx pgx.Tx, q *db.Queries) error {
+		if err := lockKeys(ctx, tx, keys); err != nil {
+			return err
+		}
+		return fn(q)
+	})
+}
+
+func (s *Store) inTx(ctx context.Context, fn func(pgx.Tx, *db.Queries) error) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }() // no-op after Commit
+	if err := fn(tx, db.New(tx)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func lockKeys(ctx context.Context, tx pgx.Tx, keys []string) error {
 	for _, key := range keys {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key); err != nil {
 			return fmt.Errorf("lock %s: %w", key, err)
 		}
 	}
-	if err := fn(db.New(tx)); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func claims(rows []db.ListDomainClaimsByHostRow) []Claim {
@@ -75,7 +88,7 @@ func claims(rows []db.ListDomainClaimsByHostRow) []Claim {
 }
 
 // Add creates a non-primary domain row. On a host already in use the new row
-// takes the host's TLS, whatever p.TLS says.
+// takes the host's TLS and via_relay, whatever p.TLS says.
 func (s *Store) Add(ctx context.Context, p AddParams) (db.Domain, error) {
 	paths := traefik.NormalizePaths(p.Paths)
 	var out db.Domain
@@ -94,13 +107,13 @@ func (s *Store) Add(ctx context.Context, p AddParams) (db.Domain, error) {
 		if err := Check(claims(rows), Claim{AppID: app.ID, AppName: app.Name, EnvID: app.EnvironmentID, Paths: paths}); err != nil {
 			return err
 		}
-		tls := p.TLS
+		tls, viaRelay := p.TLS, false
 		if len(rows) > 0 {
-			tls = rows[0].Tls
+			tls, viaRelay = rows[0].Tls, rows[0].ViaRelay
 		}
 		out, err = q.CreateDomain(ctx, db.CreateDomainParams{
 			ApplicationID: app.ID, Host: p.Host, Tls: tls, IsPrimary: false,
-			Exposed: p.Exposed, Paths: strings.Join(paths, "\n"),
+			Exposed: p.Exposed, Paths: strings.Join(paths, "\n"), ViaRelay: viaRelay,
 		})
 		return err
 	})

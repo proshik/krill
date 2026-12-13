@@ -239,6 +239,7 @@ type Domain struct {
 	BasicAuthUsers    string    `json:"basic_auth_users"`
 	AllowedIps        string    `json:"allowed_ips"`
 	RedirectToPrimary bool      `json:"redirect_to_primary"`
+	ViaRelay          bool      `json:"via_relay"`
 }
 
 type Environment struct {

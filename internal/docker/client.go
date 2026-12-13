@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -286,8 +288,32 @@ func NewEngine(host string) (Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	eng := &dockerEngine{cli: cli, collector: &statsCollector{cli: cli, cache: NewCPUCache()}}
-	return eng, nil
+	return EngineForClient(cli), nil
+}
+
+func MatchesReleaseRuntime(live swarm.TaskSpec, release ServiceSpec) bool {
+	want := buildSwarmSpec(release).TaskTemplate
+	c := live.ContainerSpec
+	if c == nil || len(c.Command) != 0 || !slices.Equal(c.Args, want.ContainerSpec.Args) ||
+		!slices.Equal(slices.Sorted(slices.Values(c.Env)), want.ContainerSpec.Env) ||
+		!slices.EqualFunc(c.Mounts, want.ContainerSpec.Mounts, func(a, b mount.Mount) bool { return reflect.DeepEqual(a, b) }) ||
+		!reflect.DeepEqual(c.Healthcheck, want.ContainerSpec.Healthcheck) || live.RestartPolicy == nil ||
+		live.RestartPolicy.Condition != want.RestartPolicy.Condition {
+		return false
+	}
+	var attempts uint64
+	if live.RestartPolicy.MaxAttempts != nil {
+		attempts = *live.RestartPolicy.MaxAttempts
+	}
+	var memory, cpu int64
+	if live.Resources != nil && live.Resources.Limits != nil {
+		memory, cpu = live.Resources.Limits.MemoryBytes, live.Resources.Limits.NanoCPUs
+	}
+	return attempts == release.RestartMaxAttempts && memory == release.MemoryLimitBytes && cpu == release.NanoCPUs
+}
+
+func EngineForClient(cli *client.Client) Engine {
+	return &dockerEngine{cli: cli, collector: &statsCollector{cli: cli, cache: NewCPUCache()}}
 }
 
 func (e *dockerEngine) NetworkEnsure(ctx context.Context, name string) (bool, error) {
@@ -334,6 +360,8 @@ func (e *dockerEngine) findService(ctx context.Context, name string) (swarm.Serv
 	return swarm.Service{}, false, nil
 }
 
+const IngressGatewayEpochLabel = "krill.ingress.gateway-epoch"
+
 func (e *dockerEngine) ServiceDeploy(ctx context.Context, spec ServiceSpec) error {
 	var err error
 	if spec.Configs, err = resolveRefs(ctx, spec.Configs, e.configID); err != nil {
@@ -346,6 +374,9 @@ func (e *dockerEngine) ServiceDeploy(ctx context.Context, spec ServiceSpec) erro
 	cur, found, err := e.findService(ctx, spec.Name)
 	if err != nil {
 		return err
+	}
+	if _, owned := cur.Spec.Labels[IngressGatewayEpochLabel]; found && owned {
+		return fmt.Errorf("service %s is fenced by ingress gateway ownership", spec.Name)
 	}
 	if found && spec.KeepNetworkPrefix != "" {
 		names, err := e.attachmentNames(ctx, cur.Spec.TaskTemplate.Networks)

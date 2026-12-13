@@ -22,8 +22,9 @@ import (
 
 // relayTLS is what the relay serves with; replaced as a whole on reload.
 type relayTLS struct {
-	cfg *tls.Config
-	ca  KeyPair
+	cfg  *tls.Config
+	ca   KeyPair
+	host string
 }
 
 // Relay serves the client end of the link: it accepts connections the gateway
@@ -51,6 +52,7 @@ type Relay struct {
 	// (netguard.DialContext(false)); tests replace it.
 	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	traffic *traffic
+	ingress *relayIngress
 }
 
 // Refusal is a refused session of a known peer: a second session while the
@@ -90,7 +92,8 @@ func (r *Relay) load(ctx context.Context) error {
 	pool := x509.NewCertPool()
 	pool.AddCert(caCert)
 	r.tls.Store(&relayTLS{
-		ca: m.CA,
+		ca:   m.CA,
+		host: m.Host,
 		cfg: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{chain},
@@ -133,12 +136,14 @@ type relaySession struct {
 
 	// egress: the client speaks egress (its hello said so), so it is sent
 	// lists. ctl is the control stream; ctlMu orders writes to it.
-	egress    bool
-	ctlMu     sync.Mutex
-	ready     bool          // the hello is sent (under ctlMu)
-	lastDests []Destination // last successful hello/lists write (under ctlMu)
-	ctl       *yamux.Stream
-	services  atomic.Pointer[[]ManifestService]
+	egress      bool
+	ingress     bool
+	ingressACME bool
+	ctlMu       sync.Mutex
+	ready       bool          // the hello is sent (under ctlMu)
+	lastDests   []Destination // last successful hello/lists write (under ctlMu)
+	ctl         *yamux.Stream
+	services    atomic.Pointer[[]ManifestService]
 }
 
 // send writes one control message to the session.
@@ -334,7 +339,7 @@ func (r *Relay) session(mux *yamux.Session, ctl *yamux.Stream, body []byte, fp s
 		}
 	}()
 	s := &relaySession{mux: mux, ctx: sctx, peerID: peer.ID, peer: peer.Name, fp: fp, src: src, since: time.Now(),
-		version: hello.KrillVersion, egress: hello.Egress, ctl: ctl}
+		version: hello.KrillVersion, egress: hello.Egress, ingress: hello.Ingress, ingressACME: hello.IngressACME, ctl: ctl}
 	err = r.reg.admit(peer.ID, s, func() error {
 		// The relay that accepted this connection is still the running one:
 		// unload (role off, Krill stopping) closes every registered session

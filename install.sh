@@ -392,10 +392,33 @@ RestrictSUIDSGID=true
 WantedBy=multi-user.target
 EOF
 
+cat >/etc/systemd/system/krill-ingress-recovery.service <<EOF
+[Unit]
+Description=Krill ingress trial recovery
+After=docker.service
+Requires=docker.service
+ConditionPathExists=/var/lib/krill/ingress/trial
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=root
+ExecStart=${BIN_PATH} ingress-recover
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectHome=read-only
+ProtectKernelTunables=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
 # --- 8. Start ----------------------------------------------------------------
 info "Starting krill service ..."
 systemctl daemon-reload
 systemctl enable krill >/dev/null 2>&1 || true
+systemctl enable krill-ingress-recovery.service >/dev/null
 # restart (not just enable --now) so an upgrade actually picks up the new binary.
 systemctl restart krill
 

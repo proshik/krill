@@ -25,9 +25,16 @@ type Config struct {
 	// LinkListenAddr is the Krill link's authenticated gateway listener: only
 	// this installation's gateway connects to it (PROXY v2, then TLS with the
 	// gateway's client certificate). Listened on while the link role is not off.
-	LinkListenAddr string `env:"KRILL_LINK_LISTEN_ADDR" envDefault:":8445"`
-	BaseDomain     string `env:"KRILL_BASE_DOMAIN" envDefault:"127-0-0-1.sslip.io"`
-	Network        string `env:"KRILL_NETWORK" envDefault:"krill-net"`
+	LinkListenAddr         string `env:"KRILL_LINK_LISTEN_ADDR" envDefault:":8445"`
+	IngressPrepareHost     string `env:"KRILL_LINK_INGRESS_PREPARE_HOST"`
+	IngressHelperImage     string `env:"KRILL_LINK_INGRESS_HELPER_IMAGE"`
+	IngressACMELetsEncrypt bool   `env:"KRILL_LINK_INGRESS_ACME_LETS_ENCRYPT"`
+	IngressACMEDirectory   string `env:"KRILL_LINK_INGRESS_ACME_DIRECTORY"`
+	IngressACMECAFile      string `env:"KRILL_LINK_INGRESS_ACME_CA_FILE"`
+	IngressACMETestHours   int    `env:"KRILL_LINK_INGRESS_ACME_TEST_HOURS"`
+	IngressRelay           bool   `env:"KRILL_LINK_INGRESS_RELAY"`
+	BaseDomain             string `env:"KRILL_BASE_DOMAIN" envDefault:"127-0-0-1.sslip.io"`
+	Network                string `env:"KRILL_NETWORK" envDefault:"krill-net"`
 	// OverlayMTU is the MTU of the overlay networks Krill creates (the base
 	// network and every organization's). 0 leaves Docker's default (1450, which
 	// assumes a 1500-byte underlay). A swarm running over a tunnel such as

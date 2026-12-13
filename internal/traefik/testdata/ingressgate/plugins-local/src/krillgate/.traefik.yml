@@ -1,0 +1,6 @@
+displayName: Krill Gate Guard
+type: middleware
+import: krillgate
+summary: Confines each request on a connection whose SNI is a pinned host to that host.
+testData:
+  pinned: []

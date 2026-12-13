@@ -143,6 +143,7 @@ type Querier interface {
 	DeleteLinkDestination(ctx context.Context, arg DeleteLinkDestinationParams) (int64, error)
 	DeleteLinkEgressServed(ctx context.Context, arg DeleteLinkEgressServedParams) error
 	DeleteLinkEgressServedApp(ctx context.Context, applicationID int64) error
+	DeleteLinkIngressHostsExcept(ctx context.Context, hosts []string) error
 	DeleteLinkPeer(ctx context.Context, id int64) (int64, error)
 	DeleteLogicalDatabase(ctx context.Context, id int64) error
 	DeleteMember(ctx context.Context, id int64) error
@@ -403,6 +404,7 @@ type Querier interface {
 	// loop). DISTINCT on environments because the app join multiplies env rows.
 	ListProjectsWithCounts(ctx context.Context, organizationID int64) ([]ListProjectsWithCountsRow, error)
 	ListRegistriesByOrg(ctx context.Context, organizationID int64) ([]Registry, error)
+	ListRelayIngressReservations(ctx context.Context) ([]ListRelayIngressReservationsRow, error)
 	ListS3BucketsByEnvironment(ctx context.Context, environmentID int64) ([]ListS3BucketsByEnvironmentRow, error)
 	ListS3BucketsByInstance(ctx context.Context, instanceID int64) ([]S3Bucket, error)
 	// Apps whose stored status says they run (or that their last deploy failed)
@@ -442,6 +444,7 @@ type Querier interface {
 	// Verify the desired organization IDs and prevent them from being deleted
 	// while a grant replacement is in flight.
 	LockLinkGrantOrganizations(ctx context.Context, ids []int64) ([]int64, error)
+	LockLinkIngressPeers(ctx context.Context, names []string) ([]LockLinkIngressPeersRow, error)
 	LockLinkPairingCode(ctx context.Context, secretSha256 string) (LockLinkPairingCodeRow, error)
 	LockLinkSettings(ctx context.Context) (LinkSetting, error)
 	MarkEnvironmentCloneFencesPruned(ctx context.Context, requestKey string) (int64, error)
@@ -537,6 +540,7 @@ type Querier interface {
 	SetDomainTLS(ctx context.Context, arg SetDomainTLSParams) error
 	// TLS is a property of the host: every row sharing it switches together.
 	SetDomainTLSByHost(ctx context.Context, arg SetDomainTLSByHostParams) error
+	SetDomainViaRelayByHost(ctx context.Context, arg SetDomainViaRelayByHostParams) error
 	SetEnvironmentCloneCleanup(ctx context.Context, requestKey string) (int64, error)
 	SetLinkClientCert(ctx context.Context, arg SetLinkClientCertParams) (int64, error)
 	SetLinkClientPaired(ctx context.Context, arg SetLinkClientPairedParams) error
@@ -579,6 +583,7 @@ type Querier interface {
 	UpdateDomainExposure(ctx context.Context, arg UpdateDomainExposureParams) error
 	UpdateMemberRole(ctx context.Context, arg UpdateMemberRoleParams) error
 	UpdateProjectName(ctx context.Context, arg UpdateProjectNameParams) error
+	UpsertLinkIngressHost(ctx context.Context, arg UpsertLinkIngressHostParams) error
 	UpsertNodeCapacity(ctx context.Context, arg UpsertNodeCapacityParams) error
 	UpsertNodeDisk(ctx context.Context, arg UpsertNodeDiskParams) error
 	UpsertNodeLabel(ctx context.Context, arg UpsertNodeLabelParams) error

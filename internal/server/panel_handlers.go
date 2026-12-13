@@ -26,6 +26,7 @@ type panelGateway struct {
 	tokens      panel.Tokens
 	upstream    string // "" when upstreamErr is set
 	upstreamErr error
+	ingress     *clientIngressProvider
 	// closeIdleConns drops the HTTP server's idle keep-alive connections, so a
 	// request that follows a firewall change arrives over a connection the new
 	// ruleset had to admit. Nil in tests.
@@ -209,6 +210,10 @@ func (s *Server) setPanelHSTS(w http.ResponseWriter, r *http.Request) {
 func (s *Server) gatewayConfig(w http.ResponseWriter, r *http.Request) {
 	if !panel.Matches(r.Header.Get(panel.ProviderHeader), s.panel.tokens.Provider) || s.viaGateway(r) {
 		http.NotFound(w, r)
+		return
+	}
+	if s.panel.ingress != nil {
+		s.clientIngressConfig(w, r)
 		return
 	}
 	row, err := s.panelRow(r.Context())

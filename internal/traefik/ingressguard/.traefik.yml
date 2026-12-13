@@ -1,0 +1,5 @@
+displayName: Krill ingress guard
+type: middleware
+import: krillingressguard
+summary: Binds requests on an ingress host's TLS connection to the same host.
+testData: {}

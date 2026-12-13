@@ -18,10 +18,11 @@ import (
 // adapter (Task 9) both call through these same methods and map the results
 // (and the *Error values returned on failure) onto their own transport shape.
 type Service struct {
-	q      *db.Queries
-	engine docker.Engine
-	dep    *deploy.Deployer
-	prov   Provisioner // creating operations; nil answers unavailable
+	q             *db.Queries
+	engine        docker.Engine
+	dep           *deploy.Deployer
+	ingressDeploy func(context.Context, db.Application, string) (int64, error)
+	prov          Provisioner // creating operations; nil answers unavailable
 
 	// Optional collaborators the server wires (SetAPI); each one missing
 	// leaves its field out of an answer or its operation unavailable.
@@ -45,6 +46,10 @@ type Service struct {
 // docker-touching path checks for that and falls back to stored state.
 func NewService(q *db.Queries, eng docker.Engine, dep *deploy.Deployer) *Service {
 	return &Service{q: q, engine: eng, dep: dep, domains: systemDomainProbe(), logWaits: make(chan struct{}, maxLogWaits)}
+}
+
+func (s *Service) SetIngressDeploy(fn func(context.Context, db.Application, string) (int64, error)) {
+	s.ingressDeploy = fn
 }
 
 // SetInstanceURL wires the installation's externally reachable base URL (the

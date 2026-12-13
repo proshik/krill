@@ -85,7 +85,12 @@ var (
 func (e *Egress) takeStream(appID int64) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.streams[appID] >= maxAppStreams || e.total >= MaxStreamsPerPeer-streamsReserved {
+	limit := MaxStreamsPerPeer - streamsReserved
+	if e.svc != nil && e.svc.client.ingress != nil {
+		// Relay ingress and client egress can open streams concurrently on the same mux.
+		limit -= ingressPeerBudget()
+	}
+	if e.streams[appID] >= maxAppStreams || e.total >= limit {
 		return false
 	}
 	e.streams[appID]++

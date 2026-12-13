@@ -77,7 +77,9 @@ type helloHeader struct {
 	KrillVersion string `json:"krill_version"`
 	// Egress says the client speaks egress (KRL-002): the relay may send it
 	// lists. A release without egress leaves it out.
-	Egress bool `json:"egress,omitempty"`
+	Egress      bool `json:"egress,omitempty"`
+	Ingress     bool `json:"ingress,omitempty"`
+	IngressACME bool `json:"ingress_acme,omitempty"`
 }
 
 // egressHeader opens an egress stream: the destination the client wants and

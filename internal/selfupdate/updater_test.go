@@ -414,8 +414,12 @@ func TestStart_Success(t *testing.T) {
 	if pfi, err := os.Stat(h.pending); err == nil && pfi.Mode().Perm() != 0o600 {
 		t.Errorf("pending marker mode = %v, want 0600", pfi.Mode().Perm())
 	}
-	if entries, _ := os.ReadDir(h.runDir); len(entries) != 1 {
-		t.Errorf("run dir holds %d entries, want only the pending marker", len(entries))
+	entries, err := os.ReadDir(h.runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].Name() != filepath.Base(h.pending) || entries[1].Name() != "krill-update.lock" {
+		t.Errorf("run dir holds %v, want only the pending marker and the host lock", entries)
 	}
 
 	h.mu.Lock()
@@ -1132,6 +1136,36 @@ func TestConfirmStartup_Unsupported(t *testing.T) {
 }
 
 // --- Rollback -----------------------------------------------------------------
+
+func TestIngressReservationRefusesManagedBinaryWrites(t *testing.T) {
+	for _, action := range []string{"update", "rollback"} {
+		t.Run(action, func(t *testing.T) {
+			h := newHarness(t)
+			writeFile(t, h.prev, prevContent)
+			h.set(func() { h.prevOut = "krill v0.0.9\n" })
+			lock, err := os.OpenFile(filepath.Join(h.runDir, "krill-update.lock"), os.O_CREATE|os.O_RDWR, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				t.Fatal(err)
+			}
+			if action == "update" {
+				err = h.u.Start(testTag)
+			} else {
+				err = h.u.Rollback()
+			}
+			h.u.wg.Wait()
+			if !errors.Is(err, ErrJobRunning) || h.u.Status().Phase != PhaseIdle {
+				t.Fatalf("%s under exclusive reservation: error=%v, phase=%v", action, err, h.u.Status().Phase)
+			}
+			if got, err := os.ReadFile(h.bin); err != nil || string(got) != oldContent {
+				t.Fatalf("installed binary changed under reservation: %q, %v", got, err)
+			}
+		})
+	}
+}
 
 func TestRollback_Success(t *testing.T) {
 	h := newHarness(t)

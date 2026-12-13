@@ -160,3 +160,30 @@ func TestTraefikSpecBoundsItsLogs(t *testing.T) {
 		t.Fatalf("gateway log driver = %+v, want bounded json-file", s.LogDriver)
 	}
 }
+
+func TestTraefikSpecTLSALPNOnlyWhenRequested(t *testing.T) {
+	networks := []string{"krill-net"}
+	base := AcmeConfig{Email: "fixture@example.test", Staging: true}
+	plain := TraefikSpec(networks, base, PanelProvider{})
+	for _, arg := range plain.Args {
+		if strings.HasPrefix(arg, "--certificatesresolvers.le-alpn.") {
+			t.Fatalf("plain gateway unexpectedly handles TLS-ALPN: %q", arg)
+		}
+	}
+	base.TLSALPN = true
+	client := TraefikSpec(networks, base, PanelProvider{})
+	for _, arg := range []string{
+		"--certificatesresolvers.le-alpn.acme.tlschallenge=true",
+		"--certificatesresolvers.le-alpn.acme.email=fixture@example.test",
+		"--certificatesresolvers.le-alpn.acme.storage=/letsencrypt/acme-alpn.json",
+		"--certificatesresolvers.le-alpn.acme.caserver=https://acme-staging-v02.api.letsencrypt.org/directory",
+		"--certificatesresolvers.le.acme.httpchallenge.entrypoint=web",
+	} {
+		if !hasArg(client.Args, arg) {
+			t.Errorf("client gateway missing %s", arg)
+		}
+	}
+	if hash := client.Labels[specHashLabel]; hash == plain.Labels[specHashLabel] || hash != TraefikSpec(networks, base, PanelProvider{}).Labels[specHashLabel] {
+		t.Fatal("enabling TLS-ALPN must change the spec hash exactly once")
+	}
+}
