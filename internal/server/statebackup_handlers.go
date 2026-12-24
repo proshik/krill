@@ -40,6 +40,7 @@ func (s *Server) SetStateBackup(ctl stateBackupCtl, secretKeySet bool) {
 		return
 	}
 	s.sbk.ctl = ctl
+	s.stateBackupAPI.Service, _ = ctl.(*statebackup.Service)
 	s.sbk.secretKeySet = secretKeySet
 }
 

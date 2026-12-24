@@ -63,9 +63,10 @@ type Server struct {
 
 	// apiAuth/apiSvc/apiLimiter wire the agent-facing API (REST + MCP). A nil
 	// apiAuth disables both surfaces (RequireAPIToken 404s instead of panicking).
-	apiAuth    *api.Authenticator
-	apiSvc     *api.Service
-	apiLimiter *tokenLimiter
+	apiAuth        *api.Authenticator
+	apiSvc         *api.Service
+	stateBackupAPI api.StateBackups
+	apiLimiter     *tokenLimiter
 
 	// mcpHandler serves the MCP adapter (see internal/mcpsrv). It is built once,
 	// in SetAPI, and held here rather than constructed inside Router: a
@@ -285,7 +286,7 @@ func (s *Server) SetAPI(a *api.Authenticator, svc *api.Service) {
 		svc.SetBackups(apiBackups{s: s})
 		svc.SetGateway(apiGateway{s: s})
 		svc.SetLink(s.link, s.egressGate)
-		s.mcpHandler = mcpsrv.New(svc, s.cfg.MCPSessionTimeout).Handler()
+		s.mcpHandler = mcpsrv.New(svc, &s.stateBackupAPI, s.cfg.MCPSessionTimeout).Handler()
 	}
 }
 
@@ -397,6 +398,9 @@ func (s *Server) Router() http.Handler {
 			r.Get("/deployments/{deployID}", s.apiDeploymentStatus)
 			r.Get("/backups", s.apiListBackups)
 			r.Post("/backups/{kind}/{backupID}/run", s.apiBackupNow)
+			r.Get("/state-backup", linkRead(s.stateBackupAPI.Overview))
+			r.Get("/state-backup/runs/{id}", s.apiStateBackupStatus)
+			r.Post("/state-backup/runs", s.apiStateBackupStart)
 			// Provisioning (provision-level tokens only): create, never delete.
 			r.Post("/environments/{project}/{env}/databases", s.apiCreateDatabase)
 			r.Post("/environments/{project}/{env}/apps", s.apiCreateApp)

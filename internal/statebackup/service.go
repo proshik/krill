@@ -19,6 +19,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/robfig/cron/v3"
 
 	"github.com/proshik/krill/internal/backup"
@@ -55,7 +56,8 @@ var (
 	ErrUpdateInProgress   = errors.New("statebackup: a Krill update is in progress")
 	ErrClientTooOld       = errors.New("statebackup: the database URL needs a newer pg_dump than the one matching the database server (sslnegotiation=direct needs PostgreSQL 17)")
 
-	errSettings = errors.New("statebackup: the settings could not be read")
+	errSettings   = errors.New("statebackup: the settings could not be read")
+	errUnverified = errors.New("statebackup: the upload outcome could not be verified")
 )
 
 // Querier reads the database server's version (*pgxpool.Pool satisfies it).
@@ -89,8 +91,10 @@ type Service struct {
 	// leftover checks never touch a live Krill's dump on a shared daemon.
 	labelValue string
 
-	mu       sync.Mutex
-	inFlight bool
+	opStartMu       sync.Mutex
+	mu              sync.Mutex
+	inFlight        bool
+	activeOperation pgtype.UUID
 	// lastSecond is the UTC second the previous run's object key was
 	// stamped with (keys have one-second resolution).
 	lastSecond time.Time
@@ -217,6 +221,7 @@ func (s *Service) releaseFunc() func() {
 	return func() {
 		s.mu.Lock()
 		s.inFlight = false
+		s.activeOperation = pgtype.UUID{}
 		s.mu.Unlock()
 	}
 }
@@ -543,15 +548,17 @@ func (s *Service) run(ctx context.Context, trigger Trigger, from, to string) err
 		Labels:        map[string]string{docker.OneOffRoleLabel: s.labelValue},
 	}
 
-	n, msg := s.stream(ctx, spec, recipient, dst, key, completionMarker(nonce), ext)
-	if msg != "" {
-		return fail(nil, msg)
+	n, uploadErr := s.stream(ctx, spec, recipient, dst, key, completionMarker(nonce), ext)
+	if uploadErr != nil {
+		return fail(uploadErr.sentinel, uploadErr.msg)
 	}
 
 	size, err := s.head(ctx, dst, key, s.allowPrivate)
 	if err != nil || size != n {
 		cause := ""
+		var verdict error
 		if err != nil {
+			verdict = errUnverified
 			cause = "the stored backup could not be checked: " + ext(err.Error())
 		} else {
 			cause = fmt.Sprintf("the storage holds %d bytes of the backup, but %d were sent", size, n)
@@ -564,9 +571,9 @@ func (s *Service) run(ctx context.Context, trigger Trigger, from, to string) err
 		dcancel()
 		if derr != nil {
 			slog.Error("state backup: deleting an unverified object failed", "key", key, "err", ext(derr.Error()))
-			return fail(nil, cause+"; deleting it failed too")
+			return fail(verdict, cause+"; deleting it failed too")
 		}
-		return fail(nil, cause+"; it was deleted")
+		return fail(verdict, cause+"; it was deleted")
 	}
 
 	// Retention runs after a successful upload: a failure leaves the run ok,
@@ -623,9 +630,8 @@ func (s *Service) keyTime(ctx context.Context) (time.Time, error) {
 }
 
 // stream runs the dump container and uploads its output, gzipped and
-// age-encrypted, to key. It returns the bytes uploaded, or the text of the
-// failure. Nothing unencrypted ever leaves the process.
-func (s *Service) stream(ctx context.Context, spec docker.OneOffSpec, recipient age.Recipient, dst backup.Destination, key, marker string, ext func(string) string) (int64, string) {
+// age-encrypted, to key. Nothing unencrypted ever leaves the process.
+func (s *Service) stream(ctx context.Context, spec docker.OneOffSpec, recipient age.Recipient, dst backup.Destination, key, marker string, ext func(string) string) (int64, *runError) {
 	dumpCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pr, pw := io.Pipe()
@@ -693,11 +699,21 @@ func (s *Service) stream(ctx context.Context, spec docker.OneOffSpec, recipient 
 	<-done
 	switch {
 	case dumpErr != "":
-		return 0, dumpErr
+		return 0, &runError{msg: dumpErr}
 	case uerr != nil:
-		return 0, "the upload failed: " + ext(uerr.Error())
+		verdict := errUnverified
+		var op interface{ Operation() string }
+		if errors.As(uerr, &op) {
+			// Neither of these stages can commit the object. PutObject and
+			// CompleteMultipartUpload can commit before the response is lost.
+			switch op.Operation() {
+			case "CreateMultipartUpload", "UploadPart":
+				verdict = nil
+			}
+		}
+		return 0, &runError{msg: "the upload failed: " + ext(uerr.Error()), sentinel: verdict}
 	}
-	return counted.N, ""
+	return counted.N, nil
 }
 
 // dumpScript wraps pg_dump in the dump container (POSIX sh: busybox in the

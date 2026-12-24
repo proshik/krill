@@ -7,6 +7,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
@@ -182,6 +184,7 @@ type Querier interface {
 	// FinishDeployment for a deploy that ended done, with what it applied: one
 	// update, so no row reads done without it or failed with it.
 	FinishDeploymentApplied(ctx context.Context, arg FinishDeploymentAppliedParams) error
+	FinishStateBackupOperation(ctx context.Context, arg FinishStateBackupOperationParams) error
 	ForgetLinkRelay(ctx context.Context) error
 	GetAPIToken(ctx context.Context, id int64) (ApiToken, error)
 	GetAlertState(ctx context.Context, arg GetAlertStateParams) (NotifyAlertState, error)
@@ -232,6 +235,7 @@ type Querier interface {
 	GetRegistry(ctx context.Context, id int64) (Registry, error)
 	GetS3Bucket(ctx context.Context, id int64) (S3Bucket, error)
 	GetSession(ctx context.Context, token string) (Session, error)
+	GetStateBackupOperation(ctx context.Context, id pgtype.UUID) (StateBackupOperation, error)
 	GetStateBackupSettings(ctx context.Context) (StateBackupSetting, error)
 	GetSystem(ctx context.Context, id int64) (System, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
@@ -487,6 +491,7 @@ type Querier interface {
 	// may renew again (its first answer was lost): it keeps its own as previous.
 	RenewLinkPeerCert(ctx context.Context, arg RenewLinkPeerCertParams) (int64, error)
 	ReserveEnvironmentCloneSlug(ctx context.Context, arg ReserveEnvironmentCloneSlugParams) (int64, error)
+	ReserveStateBackupOperation(ctx context.Context, id pgtype.UUID) (StateBackupOperation, error)
 	// Boot sweep: a control-plane restart kills the in-process migration job,
 	// leaving rows stuck at 'migrating' (the oplock is in-memory). 'error' is
 	// honest: the job died mid-copy and the service was left scaled to 0.

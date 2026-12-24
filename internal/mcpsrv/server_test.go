@@ -39,7 +39,7 @@ func TestToolListMatchesRegistry(t *testing.T) {
 		"krill_backup_now", "krill_create_app", "krill_create_database", "krill_deploy",
 		"krill_deployment_status", "krill_deployments", "krill_domain_status",
 		"krill_link_database", "krill_link_pair", "krill_link_pairing_code", "krill_link_remove_peer", "krill_link_set_destinations", "krill_link_set_org_grants", "krill_link_set_role", "krill_link_status", "krill_link_unpair", "krill_list_apps", "krill_list_backups", "krill_list_env",
-		"krill_rebuild", "krill_reload", "krill_set_env", "krill_stop", "krill_whoami",
+		"krill_rebuild", "krill_reload", "krill_set_env", "krill_state_backup_overview", "krill_state_backup_run", "krill_state_backup_status", "krill_stop", "krill_whoami",
 	}
 	got := mcpsrv.ToolNames()
 	sort.Strings(got)
@@ -60,7 +60,7 @@ func TestToolListMatchesRegistry(t *testing.T) {
 // handler's own auth is the caller's middleware (see TestProtocolSmoke's
 // withBearerAuth), so tools/list answers on a bare handler.
 func TestToolDescriptionsStateTheirCaveats(t *testing.T) {
-	ts := httptest.NewServer(mcpsrv.New(api.NewService(nil, nil, nil), noIdleTimeout).Handler())
+	ts := httptest.NewServer(mcpsrv.New(api.NewService(nil, nil, nil), nil, noIdleTimeout).Handler())
 	defer ts.Close()
 
 	_, sid := postJSONRPC(t, ts.URL,
@@ -249,7 +249,7 @@ func postJSONRPC(t *testing.T, url, body, token, sid string) (rpcEnvelope, strin
 func TestProtocolSmoke(t *testing.T) {
 	f := newSmokeFixture(t)
 
-	handler := withBearerAuth(f.authn, mcpsrv.New(f.svc, noIdleTimeout).Handler())
+	handler := withBearerAuth(f.authn, mcpsrv.New(f.svc, nil, noIdleTimeout).Handler())
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 
@@ -328,7 +328,7 @@ func TestProtocolSmoke(t *testing.T) {
 // negotiated session id — what every subsequent tools/call needs.
 func startSession(t *testing.T, authn *api.Authenticator, svc *api.Service, token string) (string, string) {
 	t.Helper()
-	ts := httptest.NewServer(withBearerAuth(authn, mcpsrv.New(svc, noIdleTimeout).Handler()))
+	ts := httptest.NewServer(withBearerAuth(authn, mcpsrv.New(svc, nil, noIdleTimeout).Handler()))
 	t.Cleanup(ts.Close)
 	env, sid := postJSONRPC(t, ts.URL,
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"v0"}}}`, token, "")
@@ -439,7 +439,7 @@ func TestToolErrorHidesInternalCause(t *testing.T) {
 // TestProtocolSmoke's "valid token" premise is exercised, not assumed.
 func TestProtocolSmokeRejectsMissingToken(t *testing.T) {
 	f := newSmokeFixture(t)
-	handler := withBearerAuth(f.authn, mcpsrv.New(f.svc, noIdleTimeout).Handler())
+	handler := withBearerAuth(f.authn, mcpsrv.New(f.svc, nil, noIdleTimeout).Handler())
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 
@@ -511,7 +511,7 @@ func sessionStatus(t *testing.T, url, token, sid string) int {
 func TestIdleSessionIsReclaimed(t *testing.T) {
 	f := newSmokeFixture(t)
 	const idle = 150 * time.Millisecond
-	ts := httptest.NewServer(withBearerAuth(f.authn, mcpsrv.New(f.svc, idle).Handler()))
+	ts := httptest.NewServer(withBearerAuth(f.authn, mcpsrv.New(f.svc, nil, idle).Handler()))
 	defer ts.Close()
 
 	sid := initSession(t, ts.URL, f.token)
@@ -556,7 +556,7 @@ func TestAbandonedSessionsDoNotLeakGoroutines(t *testing.T) {
 		idle     = 150 * time.Millisecond
 		sessions = 30
 	)
-	ts := httptest.NewServer(withBearerAuth(f.authn, mcpsrv.New(f.svc, idle).Handler()))
+	ts := httptest.NewServer(withBearerAuth(f.authn, mcpsrv.New(f.svc, nil, idle).Handler()))
 	defer ts.Close()
 
 	// One warm-up session first: the very first request through httptest and
@@ -597,7 +597,7 @@ func TestAbandonedSessionsDoNotLeakGoroutines(t *testing.T) {
 // request looks to the handler exactly like the proxied one.
 func TestProxiedRequestWithDomainHostIsAccepted(t *testing.T) {
 	f := newSmokeFixture(t)
-	ts := httptest.NewServer(withBearerAuth(f.authn, mcpsrv.New(f.svc, noIdleTimeout).Handler()))
+	ts := httptest.NewServer(withBearerAuth(f.authn, mcpsrv.New(f.svc, nil, noIdleTimeout).Handler()))
 	defer ts.Close()
 
 	req, err := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(
@@ -627,7 +627,7 @@ func TestProxiedRequestWithDomainHostIsAccepted(t *testing.T) {
 // must list those fields flat, exactly as REST accepts them — a nested
 // "CreateAppInput" property would make every call fail validation.
 func TestProvisionToolSchemasAreFlat(t *testing.T) {
-	ts := httptest.NewServer(mcpsrv.New(api.NewService(nil, nil, nil), noIdleTimeout).Handler())
+	ts := httptest.NewServer(mcpsrv.New(api.NewService(nil, nil, nil), nil, noIdleTimeout).Handler())
 	defer ts.Close()
 	_, sid := postJSONRPC(t, ts.URL,
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"schema","version":"v0"}}}`, "", "")

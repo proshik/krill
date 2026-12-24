@@ -44,3 +44,15 @@ WHERE r.finished_at < $1
   AND r.id IS DISTINCT FROM (
     SELECT l.id FROM state_backup_runs AS l WHERE l.status = 'ok' ORDER BY l.finished_at DESC, l.id DESC LIMIT 1
   );
+
+-- name: ReserveStateBackupOperation :one
+INSERT INTO state_backup_operations (id) VALUES ($1)
+ON CONFLICT (id) DO NOTHING
+RETURNING *;
+
+-- name: GetStateBackupOperation :one
+SELECT * FROM state_backup_operations WHERE id = $1;
+
+-- name: FinishStateBackupOperation :exec
+UPDATE state_backup_operations SET status = $2, finished_at = now()
+WHERE id = $1 AND status = 'pending';

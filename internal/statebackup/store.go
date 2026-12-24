@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/secret"
@@ -45,6 +46,9 @@ type Store interface {
 	RunsSince(ctx context.Context, t time.Time) ([]Run, error) // oldest first
 	LastSuccess(ctx context.Context) (Run, bool, error)
 	PruneRuns(ctx context.Context, before time.Time) error
+	ReserveStateBackupOperation(context.Context, pgtype.UUID) (db.StateBackupOperation, error)
+	GetStateBackupOperation(context.Context, pgtype.UUID) (db.StateBackupOperation, error)
+	FinishStateBackupOperation(context.Context, db.FinishStateBackupOperationParams) error
 }
 
 // ErrNotSaved is returned by SetEnabled before any settings were saved.
@@ -187,4 +191,16 @@ func (s *DBStore) LastSuccess(ctx context.Context) (Run, bool, error) {
 
 func (s *DBStore) PruneRuns(ctx context.Context, before time.Time) error {
 	return s.q.PruneStateBackupRuns(ctx, before)
+}
+
+func (s *DBStore) ReserveStateBackupOperation(ctx context.Context, id pgtype.UUID) (db.StateBackupOperation, error) {
+	return s.q.ReserveStateBackupOperation(ctx, id)
+}
+
+func (s *DBStore) GetStateBackupOperation(ctx context.Context, id pgtype.UUID) (db.StateBackupOperation, error) {
+	return s.q.GetStateBackupOperation(ctx, id)
+}
+
+func (s *DBStore) FinishStateBackupOperation(ctx context.Context, p db.FinishStateBackupOperationParams) error {
+	return s.q.FinishStateBackupOperation(ctx, p)
 }

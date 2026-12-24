@@ -9,6 +9,11 @@ depends_on: []
 touches:
   - tasks/KRL-054-instance-state-backup-api.md
   - internal/statebackup/**
+  - internal/database/migrations/000070_state_backup_operations.*.sql
+  - internal/database/queries/state_backup.sql
+  - internal/database/gen/state_backup.sql.go
+  - internal/database/gen/models.go
+  - internal/database/gen/querier.go
   - internal/api/*backup*.go
   - internal/server/server.go
   - internal/server/*statebackup*.go
@@ -28,14 +33,14 @@ created: "2026-12-24"
 
 ## Acceptance
 
-- [ ] REST, MCP и krill-cli предоставляют состояние и запуск по сохранённой
+- [x] REST, MCP и krill-cli предоставляют состояние и запуск по сохранённой
       конфигурации, только для оператора с живым правом администратора инстанса.
       Запуск возвращает ID, по которому можно дождаться отдельного результата.
-- [ ] Статус различает текущую операцию, подтверждённую выгрузку, отказ и
+- [x] Статус различает текущую операцию, подтверждённую выгрузку, отказ и
       неопределённый результат. Старый успешный снимок не принимается за результат
       нового; одинаковый повтор не создаёт второй снимок. Ручной и плановый запуск
       используют те же ограничения параллельности, что и панель.
-- [ ] Ответ не раскрывает DSN, S3-ключи, ключи шифрования, ссылки с учётными
+- [x] Ответ не раскрывает DSN, S3-ключи, ключи шифрования, ссылки с учётными
       данными или необработанные ошибки внешних систем.
 
 ## Checks
