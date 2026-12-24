@@ -187,7 +187,7 @@ func ToolNames() []string {
 	for i, t := range toolRegistrations {
 		names[i] = t.name
 	}
-	return names
+	return append(names, toolStateBackupOverview, toolStateBackupStatus, toolStateBackupRun)
 }
 
 // registerTools adds every tool in toolRegistrations to srv, bound to svc.

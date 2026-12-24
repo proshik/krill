@@ -513,6 +513,13 @@ type Session struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+type StateBackupOperation struct {
+	ID         pgtype.UUID        `json:"id"`
+	Status     string             `json:"status"`
+	StartedAt  time.Time          `json:"started_at"`
+	FinishedAt pgtype.Timestamptz `json:"finished_at"`
+}
+
 type StateBackupRun struct {
 	ID          int64     `json:"id"`
 	Trigger     string    `json:"trigger"`

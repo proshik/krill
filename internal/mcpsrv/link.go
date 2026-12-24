@@ -18,13 +18,13 @@ import (
 func addLinkTool[In, Out any](srv *mcp.Server, name, description string, mutates bool, call func(context.Context, api.Identity, In) (Out, error)) {
 	mcp.AddTool(srv, &mcp.Tool{Name: name, Description: description},
 		func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
-			return runLinkTool(ctx, req, name, mutates, func(ctx context.Context, id api.Identity) (Out, error) {
+			return runAgentTool(ctx, req, name, mutates, func(ctx context.Context, id api.Identity) (Out, error) {
 				return call(ctx, id, in)
 			}), nil, nil
 		})
 }
 
-func runLinkTool[Out any](ctx context.Context, req *mcp.CallToolRequest, name string, mutates bool, call func(context.Context, api.Identity) (Out, error)) *mcp.CallToolResult {
+func runAgentTool[Out any](ctx context.Context, req *mcp.CallToolRequest, name string, mutates bool, call func(context.Context, api.Identity) (Out, error)) *mcp.CallToolResult {
 	ctx, id, failed := callerIdentity(ctx, req)
 	if failed != nil {
 		return failed
@@ -36,7 +36,7 @@ func runLinkTool[Out any](ctx context.Context, req *mcp.CallToolRequest, name st
 		return toolError(ctx, err)
 	}
 	if mutates {
-		slog.InfoContext(ctx, "link MCP mutation accepted", "tool", name, "token_id", id.TokenID,
+		slog.InfoContext(ctx, "agent API mutation accepted", "tool", name, "token_id", id.TokenID,
 			"user_id", id.UserID, "org_id", id.OrgID, "request_id", middleware.GetReqID(ctx))
 	}
 	return jsonResult(ctx, out)
@@ -58,7 +58,7 @@ func addRawLinkMutation[In any](srv *mcp.Server, name, description string, valid
 	}
 	srv.AddTool(&mcp.Tool{Name: name, Description: description, InputSchema: inputSchema, OutputSchema: outputSchema},
 		func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return runLinkTool(ctx, req, name, true, func(ctx context.Context, id api.Identity) (map[string]string, error) {
+			return runAgentTool(ctx, req, name, true, func(ctx context.Context, id api.Identity) (map[string]string, error) {
 				d := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
 				d.DisallowUnknownFields()
 				var in *In

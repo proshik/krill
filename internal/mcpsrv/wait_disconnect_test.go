@@ -63,7 +63,7 @@ func TestLogWaitEndsWhenTheCallingPOSTGoesAway(t *testing.T) {
 	}
 	eng := &blockingFollow{opened: make(chan struct{}), ended: make(chan struct{})}
 	svc := api.NewService(q, eng, nil)
-	ts := httptest.NewServer(withBearerAuth(f.authn, mcpsrv.New(svc, noIdleTimeout).Handler()))
+	ts := httptest.NewServer(withBearerAuth(f.authn, mcpsrv.New(svc, nil, noIdleTimeout).Handler()))
 	defer ts.Close()
 
 	_, sid := postJSONRPC(t, ts.URL,

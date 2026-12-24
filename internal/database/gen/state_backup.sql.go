@@ -8,7 +8,40 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const finishStateBackupOperation = `-- name: FinishStateBackupOperation :exec
+UPDATE state_backup_operations SET status = $2, finished_at = now()
+WHERE id = $1 AND status = 'pending'
+`
+
+type FinishStateBackupOperationParams struct {
+	ID     pgtype.UUID `json:"id"`
+	Status string      `json:"status"`
+}
+
+func (q *Queries) FinishStateBackupOperation(ctx context.Context, arg FinishStateBackupOperationParams) error {
+	_, err := q.db.Exec(ctx, finishStateBackupOperation, arg.ID, arg.Status)
+	return err
+}
+
+const getStateBackupOperation = `-- name: GetStateBackupOperation :one
+SELECT id, status, started_at, finished_at FROM state_backup_operations WHERE id = $1
+`
+
+func (q *Queries) GetStateBackupOperation(ctx context.Context, id pgtype.UUID) (StateBackupOperation, error) {
+	row := q.db.QueryRow(ctx, getStateBackupOperation, id)
+	var i StateBackupOperation
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
+}
 
 const getStateBackupSettings = `-- name: GetStateBackupSettings :one
 SELECT id, enabled, endpoint, bucket, region, access_key, secret_key, prefix, recipient, schedule, retention, updated_at FROM state_backup_settings WHERE id = 1
@@ -172,6 +205,24 @@ WHERE r.finished_at < $1
 func (q *Queries) PruneStateBackupRuns(ctx context.Context, finishedAt time.Time) error {
 	_, err := q.db.Exec(ctx, pruneStateBackupRuns, finishedAt)
 	return err
+}
+
+const reserveStateBackupOperation = `-- name: ReserveStateBackupOperation :one
+INSERT INTO state_backup_operations (id) VALUES ($1)
+ON CONFLICT (id) DO NOTHING
+RETURNING id, status, started_at, finished_at
+`
+
+func (q *Queries) ReserveStateBackupOperation(ctx context.Context, id pgtype.UUID) (StateBackupOperation, error) {
+	row := q.db.QueryRow(ctx, reserveStateBackupOperation, id)
+	var i StateBackupOperation
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
 }
 
 const setStateBackupEnabled = `-- name: SetStateBackupEnabled :execrows

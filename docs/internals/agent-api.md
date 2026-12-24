@@ -92,3 +92,40 @@ that recorded a Link selection; it does not report whether each route is live.
 A separately authorized `krill_deploy` updates attachments as needed.
 
 Ingress is a separate stage (KRL-005).
+
+## Instance state backups (KRL-054)
+
+These are snapshots of Krill's own database, not the organization resource
+backups at `/api/v1/backups`. Every call requires an `operator` token whose
+owner is still both an org admin (or owner) and an instance admin. This also
+applies to previously opened MCP sessions and repeats of accepted requests.
+
+| MCP tool | REST route (`/api/v1` prefix) | krill-cli |
+|---|---|---|
+| `krill_state_backup_overview` | `GET /state-backup` | `state-backup status` |
+| `krill_state_backup_run` | `POST /state-backup/runs` | `state-backup run UUID [--wait]` |
+| `krill_state_backup_status` | `GET /state-backup/runs/{id}` | `state-backup status UUID` |
+
+The overview shows only `ready` (storage and recipient are set), `enabled`
+(automatic backups are on) and `busy` (the shared run slot is held). A manual
+run uses the saved settings and applies retention, even while automatic runs
+are paused. A start refused because of a busy slot, an update in progress or
+missing settings is a `conflict` (REST 409); it does not reserve an ID.
+
+For a new run, generate and keep a fresh UUID before sending `{"id":"<uuid>"}`
+(also the MCP argument for status). The ID is the instance-wide idempotency
+key. REST returns 202 for a new admission and 200 for a repeat; a repeat never
+launches again and returns that run's current result, including after a Krill
+restart. After a timeout or lost start response, retry with the **same** ID.
+A status lookup for an ID never accepted is `not_found` (REST 404).
+
+Only `id`, `status`, `started_at` and, when recorded, `finished_at` are returned.
+`running` is an active run; `stored` means upload and stored size were verified
+at completion (not that the object is still retained or that a restore works);
+`failed` is a definite failure; `unknown` means the outcome could not be
+verified or recorded. Neither a previous success nor a successful retry of the
+status request turns an unknown operation into a confirmed snapshot. With
+`--wait`, the CLI polls this exact ID. Both a wait and a standalone status
+lookup exit 1 for `failed` and 4 if the outcome is unknown or cannot be read;
+3 and 6 keep their usual conflict and auth meanings. No restore, download,
+storage configuration or raw diagnostics are exposed.
