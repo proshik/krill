@@ -846,6 +846,17 @@ controls and its services. The app's settings tab has a link card only while the
 its organization (otherwise no card and the POST is 404), with the line that a host is
 intercepted on every port. Counters are in memory since the process started.
 
+**Relay traffic snapshots (KRL-055).** The [operator read](agent-api.md#link-traffic-krl-055)
+samples the same `traffic` table as the Link page, keyed by relay peer ID,
+peer-local service ID and canonical destination. It reads only the selected
+peer's detail, plus separate overflow buckets. The table still uses the
+256-detail-key-per-peer and 4096-cell global caps. The global catch-all is
+outside the table and is shared by untracked keys from every peer. There is no
+manifest join or lookup of the remote service ID in the relay's application
+table. A counter-set ID belongs to the table, not a session, so reconnecting
+does not reset it; replacing the relay process does. No Link wire, TLS, routing,
+or egress configuration changes are needed to read it.
+
 **Rollback gate.** Granting an organization and saving an app's selection are refused, with
 the reason, while `selfupdate.Updater.RollbackBinary` reports `krill.prev` older than
 `link.CoreRelease` (`v0.17.0`, the first tag with the core) or unknown (path unresolved, updater

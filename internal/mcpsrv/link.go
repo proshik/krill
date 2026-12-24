@@ -79,6 +79,60 @@ func registerLinkStatus(srv *mcp.Server, svc *api.Service) {
 		})
 }
 
+func registerLinkTraffic(srv *mcp.Server, svc *api.Service) {
+	const name = "krill_link_traffic"
+	schema, err := jsonschema.For[api.LinkTrafficInput](nil)
+	if err != nil {
+		panic(err)
+	}
+	srv.AddTool(&mcp.Tool{
+		Name: name, InputSchema: schema,
+		Description: "Read cumulative relay egress bytes to and from TLS destinations for one paired peer. Service IDs are local to the peer. Compare matching series only with the same peer_id and counter_set_id. Empty series means no tracked detail, not zero traffic. Overflow is unfiltered and not attributable to a service or destination." + linkOperatorNote,
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return runAgentTool(ctx, req, name, false, func(ctx context.Context, id api.Identity) (api.LinkTrafficSnapshot, error) {
+			in, ok := decodeLinkTrafficArgs(req.Params.Arguments)
+			if !ok {
+				return api.LinkTrafficSnapshot{}, api.Invalid("expected valid Link traffic arguments")
+			}
+			return svc.LinkTraffic(ctx, id, in)
+		}), nil
+	})
+}
+
+// Read the original JSON: the typed MCP wrapper rounds large integers and collapses duplicate keys.
+func decodeLinkTrafficArgs(raw json.RawMessage) (api.LinkTrafficInput, bool) {
+	var in api.LinkTrafficInput
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if start, err := d.Token(); err != nil || start != json.Delim('{') {
+		return in, false
+	}
+	seen := make(map[string]bool, 3)
+	for d.More() {
+		tok, err := d.Token()
+		key, ok := tok.(string)
+		if err != nil || !ok || seen[key] {
+			return in, false
+		}
+		seen[key] = true
+		var value any
+		switch key {
+		case "peer":
+			value = &in.Peer
+		case "service_id":
+			value = &in.ServiceID
+		case "destination":
+			value = &in.Destination
+		default:
+			return in, false
+		}
+		if err := d.Decode(value); err != nil {
+			return in, false
+		}
+	}
+	end, err := d.Token()
+	return in, err == nil && end == json.Delim('}')
+}
+
 func registerLinkSetRole(srv *mcp.Server, svc *api.Service) {
 	addLinkTool(srv, "krill_link_set_role", "Set the desired Link role and, for a relay, its public Link hostname."+linkOperatorNote, true,
 		func(ctx context.Context, id api.Identity, in api.LinkRoleInput) (map[string]string, error) {

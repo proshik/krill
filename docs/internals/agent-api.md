@@ -93,6 +93,43 @@ A separately authorized `krill_deploy` updates attachments as needed.
 
 Ingress is a separate stage (KRL-005).
 
+## Link traffic (KRL-055)
+
+| MCP tool | REST route (`/api/v1` prefix) | krill-cli |
+|---|---|---|
+| `krill_link_traffic` | `GET /link/traffic?peer=PEER[&service_id=ID][&destination=HOST:PORT]` | `link traffic PEER [--service-id ID] [--destination HOST:PORT]` |
+
+This relay-only read uses the same live `operator` gate as Link status, including
+on an already-open MCP session. `peer` is required and is the paired client's
+name from Link status. `service_id` is an exact signed 64-bit **peer-local** ID,
+not an app reference on the relay. `destination` is normalized as `host:port`.
+An invalid query is 400, an unknown peer 404 and a non-relay role 409. The CLI
+prints the snapshot as JSON; the MCP tool returns the same JSON as text and
+decodes the original numeric ID without floating-point rounding.
+
+Compare two snapshots for the same relay, `peer_id` and `counter_set_id`, and
+compare only matching `series` keys (`service_id`, `destination`). A changed
+`peer_id` can mean the name was paired again; a changed `counter_set_id` means the
+in-memory counter set was replaced. `sampled_at` is UTC server time. In-flight
+traffic can change individual counters during a read. `bytes_to_destination`
+is from the paired client towards the TLS destination; `bytes_from_destination`
+is from the destination back to the client. These are cumulative forwarded
+stream bytes, including TLS framing and handshake, not HTTP or application
+payload sizes. `connections` counts successful destination dials; `refused`
+counts failed dials in detailed rows.
+
+`series` contains at most 256 rows. An empty array means no matching tracked
+detail, not zero traffic; zeros are meaningful only in returned counters. The
+optional `peer_overflow` and `global_overflow` are separate, unfiltered buckets:
+the first holds excess keys of the selected peer, the second holds keys from
+**any** peer that did not fit in the 4096-cell table (including refusals that
+could not get a peer bucket). They cannot be attributed to a service or
+filtered destination; global overflow cannot even be attributed to the selected
+peer. An optional `peer_refused` counts refusals before detail admission that
+were tracked in that peer's refusal bucket. An absent bucket is not a measured
+zero for a selected series. A delta provides evidence of bytes through Link,
+not evidence of a particular HTTP request or application command.
+
 ## Instance state backups (KRL-054)
 
 These are snapshots of Krill's own database, not the organization resource

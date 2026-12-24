@@ -109,6 +109,95 @@ func TestLinkOperatorEndpointRechecksBothPrivileges(t *testing.T) {
 	}
 }
 
+func TestLinkTrafficUsesLiveOperatorRights(t *testing.T) {
+	e := newLinkServer(t, "198.51.100.10", withLinkAPI)
+	ctx := t.Context()
+	token, orgID := linkOperatorToken(t, e, "traffic-operator@example.test")
+	u, err := e.q.GetUserByEmail(ctx, "traffic-operator@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := e.q.GetMembership(ctx, db.GetMembershipParams{OrganizationID: orgID, UserID: u.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.link.SetRelay(ctx, "link.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.q.CreateLinkPeer(ctx, db.CreateLinkPeerParams{Name: "peer-a", CertSha256: "fixture", CertNotAfter: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	const route = "/link/traffic?peer=peer-a&service_id=7&destination=API.example.com:443"
+	const tool = "krill_link_traffic"
+	const args = `{"peer":"peer-a","service_id":7,"destination":"API.example.com:443"}`
+	call := linkMCP(t, e, token)
+	rec := linkREST(e, token, http.MethodGet, route, "")
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("traffic snapshot: HTTP %d, cache %q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	type snapshot struct {
+		CounterSetID string          `json:"counter_set_id"`
+		SampledAt    time.Time       `json:"sampled_at"`
+		Peer         string          `json:"peer"`
+		PeerRefused  json.RawMessage `json:"peer_refused"`
+		Series       json.RawMessage `json:"series"`
+	}
+	decode := func(raw string) snapshot {
+		t.Helper()
+		var out snapshot
+		if err := json.Unmarshal([]byte(raw), &out); err != nil || out.CounterSetID == "" || out.SampledAt.IsZero() || out.Peer != "peer-a" || string(out.Series) != "[]" || out.PeerRefused != nil {
+			t.Fatalf("invalid empty traffic snapshot: %s (%v)", raw, err)
+		}
+		return out
+	}
+	first := decode(rec.Body.String())
+	text, failed := call(tool, args)
+	if failed {
+		t.Fatalf("MCP traffic snapshot: %s", text)
+	}
+	second := decode(text)
+	if text, failed := call(tool, `{"peer":"peer-a","service_id":7,"service_id":8}`); !failed || !strings.HasPrefix(text, "invalid:") {
+		t.Errorf("MCP accepted a repeated service_id: %s", text)
+	}
+	if first.CounterSetID != second.CounterSetID || second.SampledAt.Before(first.SampledAt) {
+		t.Fatalf("MCP and REST snapshots disagree: %+v, %+v", first, second)
+	}
+	for path, want := range map[string]int{
+		"/link/traffic":                                             http.StatusBadRequest,
+		"/link/traffic?peer=missing":                                http.StatusNotFound,
+		"/link/traffic?peer=peer-a&service_id=oops":                 http.StatusBadRequest,
+		"/link/traffic?peer=peer-a&destination=https://example.com": http.StatusBadRequest,
+		"/link/traffic?peer=peer-a&peer=peer-b":                     http.StatusBadRequest,
+	} {
+		if rec := linkREST(e, token, http.MethodGet, path, ""); rec.Code != want {
+			t.Errorf("GET %s: HTTP %d, want %d", path, rec.Code, want)
+		}
+	}
+	orgToken := issueAPIToken(t, e.q, u.ID, orgID, "provision")
+	orgCall := linkMCP(t, e, orgToken)
+	assertForbidden := func(token string, mcpCall func(string, string) (string, bool)) {
+		t.Helper()
+		if res := linkREST(e, token, http.MethodGet, route, ""); res.Code != http.StatusForbidden {
+			t.Errorf("REST traffic without operator rights: HTTP %d", res.Code)
+		}
+		if text, failed := mcpCall(tool, args); !failed || !strings.HasPrefix(text, "forbidden:") {
+			t.Errorf("MCP traffic without operator rights: %s", text)
+		}
+	}
+	assertForbidden(orgToken, orgCall)
+	if err := e.q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: member.ID, Role: "member"}); err != nil {
+		t.Fatal(err)
+	}
+	assertForbidden(token, call)
+	if err := e.q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: member.ID, Role: "admin"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: u.ID, IsAdmin: false}); err != nil {
+		t.Fatal(err)
+	}
+	assertForbidden(token, call)
+}
+
 func TestLinkAgentAppRoutesAreScopedAndDoNotStealAppNames(t *testing.T) {
 	e := newLinkServer(t, "198.51.100.10", withLinkAPI, withRollback(gateOpen))
 	_, _, orgID, _ := egressOrg(t, e, "tenant@example.test")
