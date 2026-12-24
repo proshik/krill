@@ -388,6 +388,7 @@ func (s *Server) Router() http.Handler {
 			r.Use(s.RequireAPIToken)
 			r.Get("/whoami", s.apiWhoami)
 			r.Get("/link", linkRead(s.apiSvc.LinkStatus))
+			r.Get("/link/traffic", s.apiLinkTraffic)
 			r.Put("/link/role", linkMutation(s.apiSvc.SetLinkRole))
 			r.Post("/link/pairing-codes", linkWrite(s.apiSvc.IssueLinkPairingCode))
 			r.Post("/link/pair", linkMutation(s.apiSvc.PairLink))

@@ -1,11 +1,14 @@
 package link
 
 import (
+	"context"
+	"crypto/rand"
 	"io"
 	"net"
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // trafficKey is what egress traffic is counted by: on the relay a peer's
@@ -35,14 +38,16 @@ type Traffic struct {
 
 // traffic holds the counters of one side.
 type traffic struct {
-	mu      sync.Mutex
-	m       map[trafficKey]*trafficCell
-	perPeer map[int64]int
-	other   trafficCell
+	mu        sync.Mutex
+	m         map[trafficKey]*trafficCell
+	perPeer   map[int64]int
+	other     trafficCell
+	otherUsed bool
+	setID     string
 }
 
 func newTraffic() *traffic {
-	return &traffic{m: map[trafficKey]*trafficCell{}, perPeer: map[int64]int{}}
+	return &traffic{m: map[trafficKey]*trafficCell{}, perPeer: map[int64]int{}, setID: rand.Text()}
 }
 
 // The global cap includes overflow cells. On the relay, each peer also has a
@@ -71,6 +76,7 @@ func (t *traffic) cell(k trafficKey) *trafficCell {
 		}
 	}
 	if len(t.m) >= maxTrafficKeys {
+		t.otherUsed = true
 		return &t.other
 	}
 	if detailed && k.Peer != 0 {
@@ -86,13 +92,16 @@ func (t *traffic) cell(k trafficKey) *trafficCell {
 func (t *traffic) of(peer int64) []Traffic {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.ofLocked(peer)
+}
+
+func (t *traffic) ofLocked(peer int64) []Traffic {
 	var out []Traffic
 	for k, c := range t.m {
 		if k.Peer != peer {
 			continue
 		}
-		out = append(out, Traffic{Service: k.Service, Dest: k.Dest, Up: c.up.Load(), Down: c.down.Load(),
-			Conns: c.conns.Load(), Refused: c.refused.Load()})
+		out = append(out, c.read(k))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Service != out[j].Service {
@@ -101,6 +110,68 @@ func (t *traffic) of(peer int64) []Traffic {
 		return out[i].Dest < out[j].Dest
 	})
 	return out
+}
+
+func (c *trafficCell) read(k trafficKey) Traffic {
+	return Traffic{Service: k.Service, Dest: k.Dest, Up: c.up.Load(), Down: c.down.Load(),
+		Conns: c.conns.Load(), Refused: c.refused.Load()}
+}
+
+type TrafficCounts struct {
+	BytesToDestination   int64 `json:"bytes_to_destination"`
+	BytesFromDestination int64 `json:"bytes_from_destination"`
+	Connections          int64 `json:"connections"`
+	Refused              int64 `json:"refused"`
+}
+
+type TrafficSeries struct {
+	ServiceID   int64  `json:"service_id"`
+	Destination string `json:"destination"`
+	TrafficCounts
+}
+
+type TrafficSnapshot struct {
+	CounterSetID   string          `json:"counter_set_id"`
+	SampledAt      time.Time       `json:"sampled_at"`
+	Series         []TrafficSeries `json:"series"`
+	PeerOverflow   *TrafficCounts  `json:"peer_overflow,omitempty"`
+	GlobalOverflow *TrafficCounts  `json:"global_overflow,omitempty"`
+	PeerRefused    *int64          `json:"peer_refused,omitempty"`
+}
+
+func (tr Traffic) counts() TrafficCounts {
+	return TrafficCounts{BytesToDestination: tr.Up, BytesFromDestination: tr.Down, Connections: tr.Conns, Refused: tr.Refused}
+}
+
+func (t *traffic) snapshot(peer int64, serviceID *int64, destination string) TrafficSnapshot {
+	t.mu.Lock()
+	out := TrafficSnapshot{CounterSetID: t.setID, SampledAt: time.Now().UTC(), Series: []TrafficSeries{}}
+	rows := t.ofLocked(peer)
+	if t.otherUsed {
+		counts := t.other.read(trafficKey{}).counts()
+		out.GlobalOverflow = &counts
+	}
+	t.mu.Unlock()
+	for _, row := range rows {
+		switch {
+		case row.Service == -1 && row.Dest == "refused":
+			out.PeerRefused = &row.Refused
+		case row.Service == -1 && row.Dest == "other":
+			counts := row.counts()
+			out.PeerOverflow = &counts
+		case (serviceID == nil || *serviceID == row.Service) && (destination == "" || destination == row.Dest):
+			out.Series = append(out.Series, TrafficSeries{ServiceID: row.Service, Destination: row.Dest, TrafficCounts: row.counts()})
+		}
+	}
+	return out
+}
+
+func (s *Service) RelayTraffic(ctx context.Context, peer string, serviceID *int64, destination string) (int64, TrafficSnapshot, error) {
+	var peerID int64
+	if err := s.store.pool.QueryRow(ctx, "SELECT id FROM link_peers WHERE name = $1", peer).Scan(&peerID); err != nil {
+		return 0, TrafficSnapshot{}, err
+	}
+	return peerID, s.relay.traffic.snapshot(peerID, serviceID, destination), nil
 }
 
 // countingWriter adds what it writes to n.
