@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/netip"
 	"net/url"
 	"os"
@@ -198,12 +199,15 @@ type InstalledGatewayRotation struct {
 
 type installedIngressIntent struct {
 	InstalledIngressPlan
-	Key, Generation    string
-	Released           bool
-	Draining, Quiesced bool
-	Handoff            string                    `json:",omitempty"`
-	Deploy             *InstalledIngressDeploy   `json:",omitempty"`
-	Rotation           *InstalledGatewayRotation `json:",omitempty"`
+	Key, Generation         string
+	Released                bool
+	Draining, Quiesced      bool
+	Handoff                 string                    `json:",omitempty"`
+	GatewayTask             string                    `json:",omitempty"`
+	GatewayProofLost        bool                      `json:",omitempty"`
+	GatewayAdmissionRunning bool                      `json:",omitempty"`
+	Deploy                  *InstalledIngressDeploy   `json:",omitempty"`
+	Rotation                *InstalledGatewayRotation `json:",omitempty"`
 }
 
 type InstalledIngressView struct {
@@ -263,7 +267,11 @@ func (v InstalledIngressView) GuardGraph(plain []byte) ([]byte, error) {
 	return json.Marshal(graph)
 }
 
-type InstalledIngressTrial struct{ trial *ingressGatewayTrial }
+type InstalledIngressTrial struct {
+	trial *ingressGatewayTrial
+	// Accessed under the journal transition lock.
+	admittedEpoch, admittedGeneration, lostEpoch string
+}
 
 func OpenInstalledIngressTrial(api *client.Client, dir string, create bool) (*InstalledIngressTrial, error) {
 	if !filepath.IsAbs(dir) {
@@ -328,7 +336,7 @@ func OpenInstalledIngressTrial(api *client.Client, dir string, create bool) (*In
 	if err != nil {
 		return nil, err
 	}
-	return &InstalledIngressTrial{g}, nil
+	return &InstalledIngressTrial{trial: g}, nil
 }
 
 func ingressOwned(info os.FileInfo) bool {
@@ -516,7 +524,7 @@ func (t *InstalledIngressTrial) BeginGatewayRotation(ctx context.Context, v Inst
 		if !sameRotationBinding(r, v) || i.Rotation != nil || next == ([32]byte{}) || next == i.App.GatewayCert || !time.Now().Before(until) {
 			return errTrialPhase
 		}
-		task, err := t.trial.candidate(ctx, r)
+		task, err := t.appGatewayTask(ctx, r)
 		if err != nil {
 			return err
 		}
@@ -537,7 +545,10 @@ func (t *InstalledIngressTrial) advanceGatewayRotation(ctx context.Context, v In
 			return errTrialPhase
 		}
 		if commit {
-			task, err := t.trial.candidate(ctx, r)
+			if err := t.checkAppAdmission(r); err != nil {
+				return err
+			}
+			task, err := t.appGatewayTask(ctx, r)
 			if err != nil || task != i.Rotation.Task || i.Rotation.Committed || !time.Now().Before(i.Rotation.Until) {
 				return errTrialChanged
 			}
@@ -608,8 +619,20 @@ func (v InstalledIngressView) AppSpecSeal(spec swarm.ServiceSpec) ([32]byte, err
 	return [32]byte(mac.Sum(nil)), nil
 }
 
+func (t *InstalledIngressTrial) BeginAppHandoff(ctx context.Context, v InstalledIngressView, next InstalledIngressDeploy, p *IngressSnapshotPublisher, steady func() bool) (attempted bool, err error) {
+	if p == nil {
+		return false, errTrialPhase
+	}
+	return t.saveAppHandoff(ctx, v, nil, next, p, steady)
+}
+
 func (t *InstalledIngressTrial) SaveAppHandoff(ctx context.Context, v InstalledIngressView, previous *InstalledIngressDeploy, next InstalledIngressDeploy) error {
-	return t.trial.txn(ctx, func(_ context.Context, r *ingressTrialRecord) error {
+	_, err := t.saveAppHandoff(ctx, v, previous, next, nil, nil)
+	return err
+}
+
+func (t *InstalledIngressTrial) saveAppHandoff(ctx context.Context, v InstalledIngressView, previous *InstalledIngressDeploy, next InstalledIngressDeploy, p *IngressSnapshotPublisher, steady func() bool) (attempted bool, err error) {
+	err = t.trial.txn(ctx, func(ctx context.Context, r *ingressTrialRecord) error {
 		i := r.Installed
 		if r.Epoch != v.Epoch || r.Phase != ingressTrialConfirmed || i == nil || i.App == nil || i.Draining || i.Rotation != nil || next.Name == "" || next.ID <= 0 {
 			return errTrialPhase
@@ -618,13 +641,22 @@ func (t *InstalledIngressTrial) SaveAppHandoff(ctx context.Context, v InstalledI
 			if i.Handoff != "" || i.Deploy != nil || v.Plan.App == nil || i.App.Binding != v.Plan.App.Binding {
 				return errTrialPhase
 			}
+			if p != nil {
+				if _, _, err := t.observeAppReady(ctx, r, p, steady, func(ctx context.Context) (string, string, error) {
+					return t.probeApp(ctx, r, v, "")
+				}); err != nil {
+					return err
+				}
+			}
 		} else if i.Deploy == nil || i.Handoff != next.Name || *i.Deploy != *previous || next.ID != previous.ID {
 			return errTrialPhase
 		}
 		i.Handoff = next.Name
 		i.Deploy = &next
+		attempted = true
 		return t.trial.save(r)
 	})
+	return attempted, err
 }
 
 func (t *InstalledIngressTrial) FinishAppHandoff(ctx context.Context, v InstalledIngressView, j InstalledIngressDeploy, binding docker.IngressTask) error {
@@ -668,40 +700,76 @@ func (t *InstalledIngressTrial) AppWitness(ctx context.Context, epoch string, gr
 	return t.observeApp(ctx, epoch, generation, "", "")
 }
 
-func (t *InstalledIngressTrial) observeApp(ctx context.Context, epoch, want, admitAddr, op string) (task, generation string, err error) {
+var errAppProofLost = errors.New("installed ingress gateway proof is lost; use krill ingress return")
+
+func (t *InstalledIngressTrial) checkAppAdmission(r *ingressTrialRecord) error {
+	if r.Installed.GatewayProofLost || t.lostEpoch == r.Epoch || (r.Installed.GatewayAdmissionRunning && t.admittedEpoch != r.Epoch) {
+		return errAppProofLost
+	}
+	return nil
+}
+
+func (t *InstalledIngressTrial) appGatewayTask(ctx context.Context, r *ingressTrialRecord) (string, error) {
+	// The rotation CLI may stage a plan from another process; only the live
+	// controller can commit it, after checking ownership and the signed route.
+	if r.Installed.GatewayProofLost || t.lostEpoch == r.Epoch {
+		return "", errAppProofLost
+	}
+	task, err := t.trial.candidate(ctx, r)
+	if err != nil {
+		return "", err
+	}
+	if r.Phase == ingressTrialConfirmed && task != r.Installed.GatewayTask {
+		return "", errors.New("installed ingress gateway confirmation is lost; use krill ingress return")
+	}
+	return task, nil
+}
+
+func (t *InstalledIngressTrial) observeApp(ctx context.Context, epoch, want, addr, op string) (task, generation string, err error) {
 	err = t.trial.txn(ctx, func(ctx context.Context, r *ingressTrialRecord) error {
 		v, err := installedView(r)
-		active := v.Phase == ingressTrialConfirmed || (admitAddr == "" && v.Phase == ingressTrialPending && time.Now().Before(v.Due))
-		if err != nil || v.Epoch != epoch || v.Plan.App == nil || v.Draining || !active || (admitAddr != "" && admitAddr != r.Address) {
+		active := v.Phase == ingressTrialConfirmed || (addr == "" && v.Phase == ingressTrialPending && time.Now().Before(v.Due))
+		if err != nil || v.Epoch != epoch || v.Plan.App == nil || v.Draining || !active || (addr != "" && addr != r.Address) {
 			return errTrialPhase
 		}
 		if op == "draining" && (v.Phase != ingressTrialConfirmed || v.Deploy == nil || v.Deploy.VolumeName == "" ||
 			(v.Deploy.Phase != InstalledSerialStopOld && v.Deploy.Phase != InstalledSerialStopNew)) {
 			return errTrialPhase
 		}
-		before, err := t.trial.candidate(ctx, r)
-		if err != nil {
+		if err := t.checkAppAdmission(r); err != nil {
 			return err
 		}
-		p := IngressPublisher{host: v.Plan.Host, key: v.key}
-		if err := p.bindPublicACME(r); err != nil {
-			return err
+		task, generation, err = t.probeApp(ctx, r, v, op)
+		if err == nil && generation != want {
+			return errors.New("installed ingress gateway did not prove the current generation")
 		}
-		roots, err := v.Plan.CertificateRoots()
-		if err != nil {
-			return err
-		}
-		generation, err = p.probeOperation(ctx, r.Address, roots, v.Plan.Leaf, op)
-		if err != nil || generation != want {
-			return errors.New("installed ingress gateway did not prove the current generation and leaf")
-		}
-		task, err = t.trial.candidate(ctx, r)
-		if err != nil || task != before || (v.Phase == ingressTrialPending && !time.Now().Before(v.Due)) {
-			return errTrialChanged
-		}
-		return nil
+		return err
 	})
 	return
+}
+
+func (t *InstalledIngressTrial) probeApp(ctx context.Context, r *ingressTrialRecord, v InstalledIngressView, op string) (string, string, error) {
+	before, err := t.appGatewayTask(ctx, r)
+	if err != nil {
+		return "", "", err
+	}
+	p := IngressPublisher{host: v.Plan.Host, key: v.key}
+	if err := p.bindPublicACME(r); err != nil {
+		return "", "", err
+	}
+	roots, err := v.Plan.CertificateRoots()
+	if err != nil {
+		return "", "", err
+	}
+	generation, err := p.probeOperation(ctx, r.Address, roots, v.Plan.Leaf, op)
+	if err != nil {
+		return "", "", fmt.Errorf("installed ingress gateway did not prove its route and leaf: %w", err)
+	}
+	task, err := t.appGatewayTask(ctx, r)
+	if err != nil || task != before || (v.Phase == ingressTrialPending && !time.Now().Before(v.Due)) {
+		return "", "", errors.Join(errTrialChanged, err)
+	}
+	return task, generation, nil
 }
 
 func (t *InstalledIngressTrial) ValidateAppACME(ctx context.Context, epoch, addr, host string) (task string, err error) {
@@ -720,18 +788,100 @@ func (t *InstalledIngressTrial) ValidateAppACME(ctx context.Context, epoch, addr
 		default:
 			return errTrialPhase
 		}
-		task, err = t.trial.candidate(ctx, r)
+		if err := t.checkAppAdmission(r); err != nil {
+			return err
+		}
+		task, err = t.appGatewayTask(ctx, r)
 		return err
 	})
 	return
 }
 
-func (t *InstalledIngressTrial) ObserveApp(ctx context.Context, epoch, addr, host string, p *IngressSnapshotPublisher) (string, string, error) {
-	if host != p.guard.host {
-		return "", "", errTrialChanged
+func (t *InstalledIngressTrial) ObserveApp(ctx context.Context, epoch, addr, host string, p *IngressSnapshotPublisher, steady func() bool) (task, generation string, err error) {
+	err = t.trial.txn(ctx, func(ctx context.Context, r *ingressTrialRecord) error {
+		v, err := installedView(r)
+		if err != nil || v.Epoch != epoch || v.Phase != ingressTrialConfirmed || v.Plan.App == nil || v.Draining || addr != r.Address || host != v.Plan.Host || host != p.guard.host {
+			return errTrialPhase
+		}
+		task, generation, err = t.observeAppReady(ctx, r, p, steady, func(ctx context.Context) (string, string, error) {
+			return t.probeApp(ctx, r, v, "")
+		})
+		return err
+	})
+	return
+}
+
+func (t *InstalledIngressTrial) observeAppReady(ctx context.Context, r *ingressTrialRecord, p *IngressSnapshotPublisher, steady func() bool, probe func(context.Context) (string, string, error)) (string, string, error) {
+	if err := t.checkAppAdmission(r); err != nil {
+		return "", "", err
 	}
-	return p.observeReady(func(generation string) (string, string, error) {
-		return t.observeApp(ctx, epoch, generation, addr, "")
+	var probeErr error
+	task, generation, err := p.observeReady(func(string) (string, string, error) {
+		task, gen, err := probe(ctx)
+		probeErr = err
+		return task, gen, err
+	})
+	if err == nil || t.admittedEpoch != r.Epoch || r.Installed.Handoff != "" || r.Installed.Rotation != nil || ctx.Err() == context.Canceled || !steady() {
+		return task, generation, err
+	}
+	// Without an exact ready snapshot, keep traffic closed even when the last
+	// accepted proof is still live. Only that proof can distinguish a poll gap.
+	if probeErr == nil {
+		task, generation, probeErr = probe(ctx)
+		if ctx.Err() == context.Canceled || !steady() || (probeErr == nil && task == r.Installed.GatewayTask && generation == t.admittedGeneration) {
+			return "", "", err
+		}
+	}
+	t.lostEpoch = r.Epoch
+	r.Installed.GatewayProofLost = true
+	if saveErr := t.trial.save(r); saveErr != nil {
+		slog.Error("record installed ingress gateway proof loss", "err", saveErr)
+		return "", "", errors.Join(errAppProofLost, err, saveErr)
+	}
+	slog.Warn("installed ingress gateway proof lost; use krill ingress return")
+	return "", "", errors.Join(errAppProofLost, err)
+}
+
+func (t *InstalledIngressTrial) OpenAppAdmission(ctx context.Context, epoch, task, generation string, p *IngressSnapshotPublisher) error {
+	return t.trial.txn(ctx, func(ctx context.Context, r *ingressTrialRecord) error {
+		v, err := installedView(r)
+		if err != nil || v.Epoch != epoch || v.Phase != ingressTrialConfirmed || v.Plan.App == nil || v.Draining || v.Rotation != nil || task == "" || task != r.Installed.GatewayTask {
+			return errTrialPhase
+		}
+		if err := t.checkAppAdmission(r); err != nil {
+			return err
+		}
+		ready := p.ready.Load()
+		if ready == nil || !time.Now().Before(ready.until) || generation != ready.generation {
+			return errTrialChanged
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !r.Installed.GatewayAdmissionRunning {
+			r.Installed.GatewayAdmissionRunning = true
+			if err := t.trial.save(r); err != nil {
+				t.lostEpoch = r.Epoch
+				slog.Error("record installed ingress admission before opening", "err", err)
+				return err
+			}
+		}
+		t.admittedEpoch, t.admittedGeneration = epoch, generation
+		return nil
+	})
+}
+
+func (t *InstalledIngressTrial) CloseAppAdmission(ctx context.Context, epoch string) error {
+	return t.trial.txn(ctx, func(_ context.Context, r *ingressTrialRecord) error {
+		if r.Epoch != epoch || r.Phase != ingressTrialConfirmed || r.Installed == nil || t.admittedEpoch != epoch || t.checkAppAdmission(r) != nil || r.Installed.Handoff != "" || r.Installed.Rotation != nil {
+			return nil
+		}
+		r.Installed.GatewayAdmissionRunning = false
+		if err := t.trial.save(r); err != nil {
+			return err
+		}
+		t.admittedEpoch, t.admittedGeneration = "", ""
+		return nil
 	})
 }
 
@@ -806,7 +956,40 @@ func (t *InstalledIngressTrial) ConfirmApp(ctx context.Context, v InstalledIngre
 	if err != nil {
 		return err
 	}
-	return t.trial.confirm(ctx, v.Epoch, generation, &IngressPublisher{host: v.Plan.Host, key: v.key}, roots, direct)
+	if direct == nil {
+		return errors.New("installed ingress confirmation requires direct route evidence")
+	}
+	var task string
+	if err := t.trial.txn(ctx, func(ctx context.Context, r *ingressTrialRecord) error {
+		if r.Epoch != v.Epoch || r.Phase != ingressTrialPending || r.Installed == nil || r.Installed.App == nil || r.Installed.Draining {
+			return errTrialPhase
+		}
+		var err error
+		task, err = t.trial.candidate(ctx, r)
+		if err != nil {
+			return err
+		}
+		// Save the exact witness before confirmation can enable admission.
+		r.Installed.GatewayTask = task
+		return t.trial.save(r)
+	}); err != nil {
+		return err
+	}
+	return t.trial.confirm(ctx, v.Epoch, generation, &IngressPublisher{host: v.Plan.Host, key: v.key}, roots, func(ctx context.Context) error {
+		if err := direct(ctx); err != nil {
+			return err
+		}
+		return t.trial.txn(ctx, func(ctx context.Context, r *ingressTrialRecord) error {
+			if r.Epoch != v.Epoch || r.Phase != ingressTrialPending || r.Installed == nil || r.Installed.GatewayTask != task {
+				return errTrialChanged
+			}
+			current, err := t.trial.candidate(ctx, r)
+			if err != nil || current != task {
+				return errors.Join(errTrialChanged, err)
+			}
+			return nil
+		})
+	})
 }
 
 func (t *InstalledIngressTrial) QuiesceApp(ctx context.Context, v InstalledIngressView, stop func(context.Context) error) error {
@@ -891,7 +1074,7 @@ func installedReturnedSpec(s swarm.Service, r *ingressTrialRecord) bool {
 	return s.Version.Index > r.Version && reflect.DeepEqual(s.Spec, restored)
 }
 
-func (t *InstalledIngressTrial) Release(ctx context.Context, epoch string) error {
+func (t *InstalledIngressTrial) Release(ctx context.Context, epoch string, verifyDirect func(context.Context) error) error {
 	return t.trial.txn(ctx, func(ctx context.Context, r *ingressTrialRecord) error {
 		if r.Epoch != epoch || r.Phase != ingressTrialReturned || r.Installed == nil {
 			return errTrialPhase
@@ -903,8 +1086,24 @@ func (t *InstalledIngressTrial) Release(ctx context.Context, epoch string) error
 		if err != nil || !installedReturnedSpec(s, r) {
 			return errTrialChanged
 		}
-		if _, err := t.trial.serving(ctx, s, r.Node, r.Address); err != nil {
+		task, err := t.trial.serving(ctx, s, r.Node, r.Address)
+		if err != nil {
 			return err
+		}
+		if r.Installed.App != nil && r.Installed.ACME == nil {
+			if verifyDirect == nil {
+				return errors.New("releasing fixed ingress requires direct HTTPS evidence")
+			}
+			if err := verifyDirect(ctx); err != nil {
+				return err
+			}
+			after, err := t.trial.current(ctx, r)
+			if err != nil || !installedReturnedSpec(after, r) {
+				return errTrialChanged
+			}
+			if current, err := t.trial.serving(ctx, after, r.Node, r.Address); err != nil || current != task {
+				return errTrialChanged
+			}
 		}
 		r.Installed.Released = true
 		return t.trial.save(r)

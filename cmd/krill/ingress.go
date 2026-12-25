@@ -351,8 +351,9 @@ func returnInstalledIngress(ctx context.Context, api *client.Client, trial *trae
 		} else if err := stopIngressUnit(ctx, false); err != nil {
 			return err
 		}
-		if err := trial.Release(ctx, view.Epoch); err != nil {
-			return err
+		verify := func(ctx context.Context) error { return sameIngressLeaf(ctx, view.Plan) }
+		if err := awaitIngress(ctx, func(ctx context.Context) error { return trial.Release(ctx, view.Epoch, verify) }); err != nil {
+			return fmt.Errorf("legacy gateway return is unverified; ingress ownership retained: %w", err)
 		}
 	}
 	if _, err := ingressSystemctl(ctx, "start", ingressUnit); err != nil {
@@ -366,8 +367,10 @@ func returnInstalledIngress(ctx context.Context, api *client.Client, trial *trae
 		fmt.Printf("gateway=legacy epoch=%s service=%s admission=closed direct_tls=%s\n", view.Epoch, view.Plan.Baseline.Service, direct)
 		return nil
 	}
-	if err := awaitIngress(ctx, func(ctx context.Context) error { return sameIngressLeaf(ctx, view.Plan) }); err != nil {
-		return fmt.Errorf("legacy gateway returned, but direct route readiness is unverified: %w", err)
+	if view.Plan.App == nil {
+		if err := awaitIngress(ctx, func(ctx context.Context) error { return sameIngressLeaf(ctx, view.Plan) }); err != nil {
+			return fmt.Errorf("legacy gateway returned, but direct route readiness is unverified: %w", err)
+		}
 	}
 	fmt.Printf("gateway=legacy epoch=%s service=%s admission=closed\n", view.Epoch, view.Plan.Baseline.Service)
 	return nil

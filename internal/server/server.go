@@ -333,8 +333,7 @@ func requestLocale(r *http.Request) string {
 	return i18n.DefaultLocale
 }
 
-// Router assembles the chi router.
-func (s *Server) Router() http.Handler {
+func (s *Server) newRouter() *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(requestLogger)
@@ -351,6 +350,10 @@ func (s *Server) Router() http.Handler {
 		})
 	})
 
+	return r
+}
+
+func (s *Server) mountLogin(r chi.Router) {
 	static, err := embeddedStatic()
 	if err != nil {
 		// The assets are embedded in the binary: this cannot fail at run time.
@@ -365,6 +368,20 @@ func (s *Server) Router() http.Handler {
 	// POST so csrfGuard + SameSite cover it: a GET /logout is vulnerable to a
 	// cross-site top-level navigation terminating the victim's session.
 	r.Post("/logout", s.logout)
+}
+
+func (s *Server) panelSession(r chi.Router) {
+	r.Use(auth.RequireAuth(s.auth))
+	r.Use(s.requirePasswordChange)
+	r.Use(auth.WithInstanceAdmin(s.auth))
+	r.Use(s.withUpdateBadge)
+	r.Use(s.flashMiddleware)
+}
+
+// Router assembles the chi router.
+func (s *Server) Router() http.Handler {
+	r := s.newRouter()
+	s.mountLogin(r)
 
 	// The gateway's poll for the panel's routes, authenticated by the provider
 	// token rather than a session.
@@ -433,11 +450,7 @@ func (s *Server) Router() http.Handler {
 	}
 
 	r.Group(func(r chi.Router) {
-		r.Use(auth.RequireAuth(s.auth))
-		r.Use(s.requirePasswordChange)
-		r.Use(auth.WithInstanceAdmin(s.auth))
-		r.Use(s.withUpdateBadge)
-		r.Use(s.flashMiddleware)
+		s.panelSession(r)
 
 		r.Get("/account/password", s.accountPasswordPage)
 		r.Post("/account/password", s.accountPasswordSubmit)

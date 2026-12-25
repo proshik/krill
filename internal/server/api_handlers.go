@@ -186,10 +186,35 @@ func (s *Server) apiListApps(w http.ResponseWriter, r *http.Request) {
 // paired with the wrong HTTP method — 404s exactly like a route that was
 // never registered; there is nothing here to disclose either way.
 func (s *Server) apiAppRouter(w http.ResponseWriter, r *http.Request) {
+	s.dispatchAPIApp(w, r, false)
+}
+
+func (s *Server) apiInstalledIngressAppRouter(w http.ResponseWriter, r *http.Request) {
+	s.dispatchAPIApp(w, r, true)
+}
+
+func (s *Server) dispatchAPIApp(w http.ResponseWriter, r *http.Request, installedIngress bool) {
 	rest := chi.URLParam(r, "*")
 	ref, verb := SplitAppRef(rest)
 	if r.Method != http.MethodPost && postOnlyVerbs[verb] {
 		ref, verb = strings.TrimRight(rest, "/"), ""
+	}
+
+	if installedIngress {
+		allowed := false
+		switch r.Method {
+		case http.MethodGet:
+			switch verb {
+			case "", "logs", "env", "deployments", "config":
+				allowed = true
+			}
+		case http.MethodPost:
+			allowed = verb == "env" || verb == "deploy"
+		}
+		if !allowed {
+			installedIngressAPIDenied(w, r)
+			return
+		}
 	}
 
 	switch {

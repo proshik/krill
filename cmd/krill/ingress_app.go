@@ -578,7 +578,17 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 	local, cancel := context.WithCancel(ctx)
 	handoff := &fixedIngressHandoff{ctx: local, api: api, pool: pool, trial: t, view: v, publisher: pub,
 		prep: prep, worker: worker, authority: authority, credential: app.GatewayCert, slots: make(map[*fixedIngressSlot]struct{})}
-	defer func() { cancel(); handoff.close() }()
+	defer func() {
+		cancel()
+		handoff.close()
+		if ctx.Err() != nil {
+			shutdown, stop := context.WithTimeout(context.Background(), 3*time.Second)
+			defer stop()
+			if err := t.CloseAppAdmission(shutdown, v.Epoch); err != nil {
+				slog.Error("record clean installed ingress shutdown", "err", err)
+			}
+		}
+	}()
 	if v.Deploy == nil {
 		got, err := verifyFixedIngressTask(boot, api, prep, worker, domain, org, plan.Baseline)
 		if err != nil || got != b {
@@ -615,7 +625,10 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 	defer ln.Close()
 	ingressClient := &link.IngressClientConfig{Host: plan.Host,
 		Observe: func(ctx context.Context, addr, host string) (string, string, error) {
-			return t.ObserveApp(ctx, v.Epoch, addr, host, pub)
+			return t.ObserveApp(ctx, v.Epoch, addr, host, pub, handoff.steadyHelper)
+		},
+		BeforeOpen: func(ctx context.Context, task, generation string) error {
+			return t.OpenAppAdmission(ctx, v.Epoch, task, generation, pub)
 		},
 		ObserveDrain: func(ctx context.Context, addr, host string) (string, string, error) {
 			return t.ObserveAppDrain(ctx, v.Epoch, addr, host, pub)
@@ -677,7 +690,7 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 	defer func() { cancel(); <-admission; linkSvc.Close(); <-egressDone }()
 	var deployAPI *krillapi.Service
 	if cfg.AgentAPIEnabled {
-		deployAPI = krillapi.NewService(db.New(pool), nil, nil)
+		deployAPI = krillapi.NewService(db.New(pool), engine, nil)
 		deployAPI.SetStopping(local)
 		deployAPI.SetIngressDeploy(handoff.enqueue)
 	}
@@ -686,13 +699,14 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 		return errors.New("sealed panel provider URL is invalid")
 	}
 	upstream.Path = ""
+	// A server-wide write deadline would cut off bounded API waits and MCP streams.
 	srv := &http.Server{Handler: server.InstalledIngressHTTP(pool, pub, &server.ClientIngressBackends{
 		Fixed: &b, Host: plan.Host, DomainID: domain.ID, PanelUpstream: upstream.String(),
-		PanelView: ingressMaintenanceHandler(nil, nil, ""), Link: linkSvc,
+		Config: cfg, Engine: engine, Link: linkSvc,
 		ResolveLegacy: func(ctx context.Context, routes []server.IngressLegacyApp) ([]traefik.HTTPApp, error) {
 			return fixedLegacyApps(ctx, api, plan.Baseline.Service, b.ServiceID, routes)
 		},
-	}, tokens, deployAPI), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	}, tokens, deployAPI), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	stop := context.AfterFunc(local, func() { _ = srv.Close() })
 	defer stop()
 	if v.Deploy != nil {

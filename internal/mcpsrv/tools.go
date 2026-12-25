@@ -160,7 +160,9 @@ var toolRegistrations = []toolRegistration{
 	{toolRebuild, registerRebuild},
 	{toolReload, registerReload},
 	{toolStop, registerStop},
-	{toolSetEnv, registerSetEnv},
+	{toolSetEnv, func(srv *mcp.Server, svc *api.Service) {
+		registerSetEnv(srv, svc, "The change is saved but NOT applied to the running container: call krill_deploy afterwards for it to take effect.")
+	}},
 	{toolCreateDatabase, registerCreateDatabase},
 	{toolCreateApp, registerCreateApp},
 	{toolAddDomain, registerAddDomain},
@@ -513,10 +515,10 @@ func registerStop(srv *mcp.Server, svc *api.Service) {
 	})
 }
 
-func registerSetEnv(srv *mcp.Server, svc *api.Service) {
+func registerSetEnv(srv *mcp.Server, svc *api.Service, applyNote string) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        toolSetEnv,
-		Description: "Set (or add) one environment variable's value, or remove it, without touching any other line of the app's env file. The change is saved but NOT applied to the running container: call krill_deploy afterwards for it to take effect. Values must be a single line.",
+		Description: "Set (or add) one environment variable's value, or remove it, without touching any other line of the app's env file. " + applyNote + " Values must be a single line.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in setEnvArgs) (*mcp.CallToolResult, any, error) {
 		ctx, id, errRes := callerIdentity(ctx, req)
 		if errRes != nil {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"mime"
 	"net/http"
 
 	"github.com/proshik/krill/internal/auth"
@@ -22,8 +23,23 @@ func (s *Server) loginCookieWarning(r *http.Request) bool {
 }
 
 func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
-	email := r.FormValue("email")
-	password := r.FormValue("password")
+	formType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || formType != "application/x-www-form-urlencoded" {
+		http.Error(w, "unsupported login form type", http.StatusUnsupportedMediaType)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) {
+			http.Error(w, "login form too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "invalid login form", http.StatusBadRequest)
+		}
+		return
+	}
+	email := r.PostForm.Get("email")
+	password := r.PostForm.Get("password")
 	token, err := s.auth.Authenticate(r.Context(), email, password)
 	if err != nil {
 		// Telling a user their password is wrong when the database is down
