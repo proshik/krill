@@ -63,6 +63,9 @@ var apiVerbs = map[string]bool{
 	"domain-status": true,
 	"link":          true,
 	"egress":        true,
+
+	"apply-settings": true,
+	"rollback":       true,
 }
 
 // refShapedVerbs were added after apps could take those names, so they are
@@ -82,7 +85,7 @@ func wellFormedRef(ref string) bool {
 // postOnlyVerbs are verbs only POST routes use. On any other method they are
 // not peeled off, so an app literally named "domains" or "db-links" keeps its
 // path-form status route (they were added after apps could take those names).
-var postOnlyVerbs = map[string]bool{"domains": true, "db-links": true}
+var postOnlyVerbs = map[string]bool{"domains": true, "db-links": true, "apply-settings": true, "rollback": true}
 
 // SplitAppRef splits the wildcard remainder of an /api/v1/apps/* request into
 // an application reference and an optional trailing verb.
@@ -208,6 +211,10 @@ func (s *Server) apiAppRouter(w http.ResponseWriter, r *http.Request) {
 		s.apiSetAppEgress(w, r, ref)
 	case r.Method == http.MethodPost && verb == "deploy":
 		s.apiDeploy(w, r, ref)
+	case r.Method == http.MethodPost && verb == "apply-settings":
+		s.apiApplySettings(w, r, ref)
+	case r.Method == http.MethodPost && verb == "rollback":
+		s.apiRollback(w, r, ref)
 	case r.Method == http.MethodPost && verb == "rebuild":
 		s.apiRebuild(w, r, ref)
 	case r.Method == http.MethodPost && verb == "reload":

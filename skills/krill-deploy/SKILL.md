@@ -5,7 +5,7 @@ description: Use when shipping an application to Krill or working out why one th
 
 # Deploying and diagnosing apps on Krill
 
-For apps and databases, sixteen tools **read and operate what already exists**; four more, for a token issued at **provision** level, **create** a logical database, an image app, a domain or a database link. Nothing deletes or changes an existing organization, project, environment, app, database, domain or volume, and there is no shell into a container. Krill Link also has a separate [runbook](#manage-krill-link). If a tool is missing on the connected instance, use the UI with the user rather than looking for a workaround.
+For apps and databases, the operational tools **read and operate what already exists**; four more, for a token issued at **provision** level, **create** a logical database, an image app, a domain or a database link. There is no resource deletion or shell into a container. Krill Link also has a separate [runbook](#manage-krill-link). If a tool is missing on the connected instance, use the UI with the user rather than looking for a workaround.
 
 | Tool | Level | What it does |
 |---|---|---|
@@ -21,6 +21,8 @@ For apps and databases, sixteen tools **read and operate what already exists**; 
 | `krill_domain_status` | read | Per domain: DNS answer, whether it points at the gateway, and the certificate the gateway serves (`trusted`, `default_cert`, `days_left`) |
 | `krill_deploy` | write | Queue a deploy; optional `tag` retags an `image` app first |
 | `krill_rebuild` | write | `--no-cache` build, `dockerfile` apps only |
+| `krill_apply_settings` | write | Apply saved settings on the running pinned image, without building or pulling a tag |
+| `krill_rollback` | write | Roll out one confirmed deployment by `source_deployment_id`, restoring its runtime and env, not data |
 | `krill_reload` | write | Restart the running tasks in place — same image, no build, no pull. A stopped app is deployed instead (`action: "deploy"` + a deployment id to poll) |
 | `krill_stop` | write | Scale to zero replicas, cancelling a deploy that has not applied yet (a tag it carried stays the app's tag); `krill_deploy` brings it back |
 | `krill_set_env` | write | Set, add or remove one variable, leaving the rest of the file untouched |
@@ -50,7 +52,15 @@ An app is addressed as `project/environment/app` or by numeric id — `krill_lis
    Still nothing is inconclusive, not a failure, when the last read ended with a "log read incomplete" line or the wait said `incomplete`: say so and fall back on the status. A generic line can also come from the **previous** release's task during a rollout (`started_at` is when the deploy was queued): treat it as supporting evidence, and prove the new release with a line only it prints (its version) or with the status — replicas `n/n`, `failed_since_deploy` 0, `health` healthy.
 6. On `error`, read the `log_tail` the same call returned, name the cause, and stop (rule 2).
 
-`krill_set_env` writes the variable but does **not** restart anything: the app keeps running the old value until the next deploy. If the change is meant to take effect, deploy after it — and say that you are about to.
+`krill_set_env` writes the variable but does **not** restart anything: the app keeps running the old value until the next deploy. If the change should take effect on the current image, use Apply settings when eligible.
+
+## Apply saved settings or roll back
+
+1. Verify the installation and `can_write` first. Get explicit confirmation in production (rule 4). Both operations are unavailable while installed Link ingress owns the gateway; do not try another route or return ingress just to make them work.
+2. Read `krill_deployments` for the app. Pass the first entry's `id` as `expected_latest_deployment_id`, including if that attempt failed (`0` for empty history). This is **not** the target of a rollback.
+3. For **Apply settings**, check `krill_app_config` for pending changes, then call `krill_apply_settings` with `app` and the expected ID. It needs a running app with a settled, pinned image and unchanged source/build settings. A configured predeploy command still runs; Swarm may download the same digest on a node that lacks it. Report `nothing_to_apply`, `app_stopped`, `apply_target_moved` or `apply_needs_deploy` as returned; do not switch to `deploy` or start the app on your own.
+4. For **Rollback**, call `krill_rollback` with `app`, the expected ID and the exact `source_deployment_id` from that app's history, looking for `rollback_eligible: true`. It needs a confirmed snapshot for a pinned image; the server still checks that the snapshot and runtime are usable. A successful rollout restores the historical runtime and env (without showing values) and skips predeploy; routes, infrastructure, volume contents and database data/schema are not restored. Check compatibility before asking to roll back an app whose data or schema has changed.
+5. Wait on the returned **new** `deployment_id` as above. If the submission response is lost, inspect history; any resubmission of that same request must keep the same expected ID. `deployment_head_changed` means inspect the newer attempt, not update the ID and submit again. A different expected ID is a new write decision.
 
 ## Set up a new app
 
@@ -73,7 +83,7 @@ Two things this branch does not change. **Rule 4 still applies** — building an
 
 Use the `krill-cli` command line when the krill MCP server is not connected, when more than one Krill installation is in play, or when the user names a particular one. `krill-cli` keeps one stored login (context) per installation, so it reaches any of them from the shell; `krill-cli context` lists them. On this path:
 
-- **Always pass `-c CONTEXT` and `--json`**, on every call: without `-c` the CLI acts on the stored current context (or the one `krill.yaml` pins), which may be another installation, and the human output is not a contract. With `--json` the read commands, `deployment --watch`, `rebuild` and `backups run` print only JSON on stdout; `deploy`, `stop`, `reload` and `env set|rm` print a progress or confirmation line instead — rely on their exit code.
+- **Always pass `-c CONTEXT` and `--json`**, on every call: without `-c` the CLI acts on the stored current context (or the one `krill.yaml` pins), which may be another installation, and the human output is not a contract. With `--json` the read commands, `deployment --watch`, `rebuild`, `apply-settings`, `rollback` and `backups run` print only JSON on stdout; `deploy`, `stop`, `reload` and `env set|rm` print a progress or confirmation line instead — rely on their exit code.
 - **Leave `KRILL_TOKEN` and `KRILL_SERVER` out of the environment** (`env -u KRILL_TOKEN -u KRILL_SERVER krill-cli …` when they are set): `KRILL_SERVER` overrides the server of the context `-c` names — the stored token would go there — and `KRILL_TOKEN` replaces its credential, possibly with another organization's.
 - **Before every write, run `krill-cli -c CONTEXT --json whoami`** and check `instance.url`, the organization (`org_name`, `org_id`) and `can_write` against what the user means — the same check as with several MCP servers above. Address apps by `project/environment/app`, not by id, and name the app in every write (`--app` for `deploy`) rather than relying on `krill.yaml`. A missing `instance` means a Krill older than these commands: `config`, `domains`, `backups` and the log window and wait options exit `2` there.
 - **Never put a token on the command line** — not as an argument, not in a `KRILL_TOKEN=…` prefix you type. If a context is missing or its token is rejected (exit `6`), ask the user to run `krill-cli login --server URL --name NAME` themselves; it reads the token from stdin.
@@ -92,6 +102,8 @@ Use the `krill-cli` command line when the krill MCP server is not connected, whe
 | `krill_domain_status` | `domains APP` |
 | `krill_deploy` | `image` apps only: `deploy --app APP` builds locally (see above); an existing tag without a build: `deploy --app APP --skip-build --skip-push --tag TAG`, in the app's repository. Always pass `--app`: without it the app comes from `krill.yaml`, which may name another app on that installation. A normal (cached) build of a `dockerfile` app has no CLI command — use MCP or REST |
 | `krill_rebuild` | `rebuild APP [--watch]` — the **no-cache** build, `dockerfile` apps only |
+| `krill_apply_settings` | `apply-settings APP --expected-latest-deployment-id ID` |
+| `krill_rollback` | `rollback APP DEPLOYMENT_ID --expected-latest-deployment-id ID` — `DEPLOYMENT_ID` is the historical target; follow the new ID with `deployment ID --watch` |
 | `krill_reload` | `reload APP`. It does not print the deployment a stopped app gets instead of a restart; find it with `deployments APP --limit 1` and watch that |
 | `krill_stop` | `stop APP` |
 | `krill_set_env` | `env set KEY=VALUE APP`, `env rm KEY APP` |
@@ -102,10 +114,10 @@ Read the exit code, not the prose:
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `0` | done; the line was seen; the backup run succeeded | go on with the runbook |
+| `0` | command succeeded; `apply-settings` and `rollback` only queued a deployment | follow the returned deployment ID for either release action |
 | `1` | the deployment or this backup run failed (or an unexpected error) | read the log tail it printed and stop — rule 2 |
 | `2` | arguments, a missing app, or a Krill too old for the command (the message says "Update Krill") | fix the call; for "too old", tell the user and fall back to what the old server has — do not guess the answer |
-| `3` | another deploy (with `--no-wait-for-lock`) or a backup of it is already running | wait for that one; do not resend |
+| `3` | write conflict: work in flight, a newer deployment attempt, or a release-action refusal | inspect the error code and deployment history; do not resend with a fresh ID |
 | `4` | stopped waiting, outcome unknown: a watch ran out of time, `logs --wait-for` did not see the line, a later backup run overwrote the result | check with `status` / the three-step log read / `backups`; never report success or failure from this code alone |
 | `5` | deployed, but the service is not running its replicas | diagnose branch |
 | `6` | the token was rejected or lacks the level | ask the user — rule 4, `login` |
@@ -178,7 +190,7 @@ Finish with a hypothesis and the evidence for it: which deployment, which log li
 
 **3. Never invent an environment variable's value.** The tools return names, not values, deliberately: everything you read reaches the model provider. You cannot see what `DATABASE_PASSWORD` is, so you cannot restore it, and a plausible-looking value written over a real one breaks the app quietly. Report a missing or suspect variable; set one only with a value the user gave you.
 
-**4. Production changes ask first.** Get explicit confirmation before deploying, rebuilding, stopping, reloading or saving an app's Link egress selection in a production environment. Separately: a read-level token cannot write at all, and rights are re-resolved on every call from the token's level and its owner's current role — so check `krill_whoami` (`can_write`) before a write instead of discovering it from a rejection.
+**4. Production changes ask first.** Get explicit confirmation before deploying, rebuilding, applying settings, rolling back, stopping, reloading or saving an app's Link egress selection in a production environment. Separately: a read-level token cannot write at all, and rights are re-resolved on every call from the token's level and its owner's current role — so check `krill_whoami` (`can_write`) before a write instead of discovering it from a rejection.
 
 ## Errors
 

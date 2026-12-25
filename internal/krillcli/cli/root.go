@@ -176,6 +176,8 @@ this tool only deploys ones that already exist.`,
 		newStopCmd(),
 		newReloadCmd(),
 		newRebuildCmd(),
+		newApplySettingsCmd(),
+		newRollbackCmd(),
 		newVersionCmd(),
 	)
 	return root

@@ -107,6 +107,44 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 	return i, err
 }
 
+const deploymentBelongsToApp = `-- name: DeploymentBelongsToApp :one
+SELECT EXISTS (SELECT 1 FROM deployments WHERE id = $1 AND application_id = $2)
+`
+
+type DeploymentBelongsToAppParams struct {
+	ID            int64 `json:"id"`
+	ApplicationID int64 `json:"application_id"`
+}
+
+func (q *Queries) DeploymentBelongsToApp(ctx context.Context, arg DeploymentBelongsToAppParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deploymentBelongsToApp, arg.ID, arg.ApplicationID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const deploymentHeadMatches = `-- name: DeploymentHeadMatches :one
+SELECT EXISTS (SELECT 1 WHERE
+    ($1::bigint = 0 OR EXISTS (
+        SELECT 1 FROM deployments head WHERE head.application_id = $2::bigint AND head.id = $1
+    )) AND NOT EXISTS (
+        SELECT 1 FROM deployments newer WHERE newer.application_id = $2::bigint AND newer.id > $1
+    )
+) AS matches
+`
+
+type DeploymentHeadMatchesParams struct {
+	ExpectedID int64 `json:"expected_id"`
+	AppID      int64 `json:"app_id"`
+}
+
+func (q *Queries) DeploymentHeadMatches(ctx context.Context, arg DeploymentHeadMatchesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deploymentHeadMatches, arg.ExpectedID, arg.AppID)
+	var matches bool
+	err := row.Scan(&matches)
+	return matches, err
+}
+
 const failOrphanedDeployments = `-- name: FailOrphanedDeployments :execrows
 UPDATE deployments
 SET status = 'error',
@@ -240,6 +278,50 @@ func (q *Queries) GetDeploymentVersion(ctx context.Context, id int64) (string, e
 	var version string
 	err := row.Scan(&version)
 	return version, err
+}
+
+const listAgentDeploymentSummaries = `-- name: ListAgentDeploymentSummaries :many
+SELECT d.id, d.status, d.trigger, d.image_tag, d.started_at, d.finished_at,
+EXISTS (SELECT 1 FROM deployment_releases r WHERE r.deployment_id=d.id AND r.confirmed AND d.status='done') AS rollback_eligible
+FROM deployments d WHERE d.application_id = $1 ORDER BY d.id DESC LIMIT 50
+`
+
+type ListAgentDeploymentSummariesRow struct {
+	ID               int64              `json:"id"`
+	Status           string             `json:"status"`
+	Trigger          string             `json:"trigger"`
+	ImageTag         string             `json:"image_tag"`
+	StartedAt        time.Time          `json:"started_at"`
+	FinishedAt       pgtype.Timestamptz `json:"finished_at"`
+	RollbackEligible bool               `json:"rollback_eligible"`
+}
+
+func (q *Queries) ListAgentDeploymentSummaries(ctx context.Context, applicationID int64) ([]ListAgentDeploymentSummariesRow, error) {
+	rows, err := q.db.Query(ctx, listAgentDeploymentSummaries, applicationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAgentDeploymentSummariesRow
+	for rows.Next() {
+		var i ListAgentDeploymentSummariesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.Trigger,
+			&i.ImageTag,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.RollbackEligible,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listDeployedApplicationIDs = `-- name: ListDeployedApplicationIDs :many

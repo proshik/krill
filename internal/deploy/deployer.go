@@ -159,6 +159,7 @@ type job struct {
 	trigger          string
 	skipPredeploy    bool
 	rollbackID       int64
+	expectedLatest   *int64
 	rollbackExpected *RuntimeSettings
 	noCache          bool // force docker build --no-cache (Rebuild)
 	system           bool // EnqueueSystem: the network migration moving the app
@@ -463,6 +464,28 @@ func (d *Deployer) EnqueueSystem(ctx context.Context, appID int64) int64 {
 // queueFull reports whether the shared job queue has no room left.
 func (d *Deployer) queueFull() bool { return d.queue.full() }
 
+var ErrDeploymentHeadChanged = errors.New("the latest deployment attempt does not match; inspect deployment history before starting another")
+
+func (d *Deployer) checkDeploymentHead(ctx context.Context, appID int64, expected *int64) error {
+	if expected == nil {
+		return nil
+	}
+	store, ok := d.store.(interface {
+		DeploymentHeadMatches(context.Context, int64, int64) (bool, error)
+	})
+	if !ok {
+		return errors.New("deployment history is unavailable")
+	}
+	matches, err := store.DeploymentHeadMatches(ctx, appID, *expected)
+	if err != nil {
+		return fmt.Errorf("check latest deployment: %w", err)
+	}
+	if !matches {
+		return ErrDeploymentHeadChanged
+	}
+	return nil
+}
+
 func (d *Deployer) enqueue(appID int64, trigger string, opts job) (int64, error) {
 	select {
 	case <-d.done:
@@ -471,6 +494,9 @@ func (d *Deployer) enqueue(appID int64, trigger string, opts job) (int64, error)
 	}
 	d.admitMu.Lock()
 	defer d.admitMu.Unlock()
+	if err := d.checkDeploymentHead(context.Background(), appID, opts.expectedLatest); err != nil {
+		return 0, err
+	}
 	if opts.applyImage != "" && d.appStops[appID] > 0 {
 		return 0, ErrApplyStopped
 	}
@@ -510,6 +536,9 @@ func (d *Deployer) enqueue(appID int64, trigger string, opts job) (int64, error)
 	if d.queueFull() {
 		slog.Warn("deploy rejected, the queue is full", "app", appID)
 		return 0, ErrQueueFull
+	}
+	if d.stopping() {
+		return 0, ErrDeployerStopped
 	}
 	return d.submit(appID, trigger, opts)
 }
@@ -887,7 +916,8 @@ func (d *Deployer) run(ctx context.Context, j job) {
 			if err := d.enterApply(deployID); err != nil {
 				return err
 			}
-			return d.applyApp(ctx, app, deployID, imageTag, j.trigger == TriggerManual)
+			prepareIngress := j.trigger == TriggerManual || j.applyImage != "" || j.rollbackID != 0
+			return d.applyApp(ctx, app, deployID, imageTag, prepareIngress)
 		}()
 	}
 
@@ -1247,7 +1277,7 @@ func EgressNetwork(appID int64) string {
 	return EgressNetworkPrefix + strconv.FormatInt(appID, 10)
 }
 
-func (d *Deployer) applyApp(ctx context.Context, app App, deployID int64, image string, manual bool) (err error) {
+func (d *Deployer) applyApp(ctx context.Context, app App, deployID int64, image string, prepareIngress bool) (err error) {
 	spec := d.buildSpec(app, image)
 	var labels map[string]string
 	if d.ingress != nil {
@@ -1259,7 +1289,7 @@ func (d *Deployer) applyApp(ctx context.Context, app App, deployID int64, image 
 		if finish != nil {
 			defer func() { finish(err == nil) }()
 		}
-	} else if manual && d.ingressPrepare != nil {
+	} else if prepareIngress && d.ingressPrepare != nil {
 		labels, err = d.ingressPrepare(ctx, app.OrgID, app.ID, deployID, app.Port, spec)
 		if err != nil {
 			return fmt.Errorf("prepare ingress task revision: %w", err)
