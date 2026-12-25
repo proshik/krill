@@ -15,9 +15,12 @@ const (
 	CodeAlreadyPaired Code = "already_paired"
 	// CodeUnavailable: the request was refused for now (a full deploy queue,
 	// the organization's deploy limit, a shutdown) and can be retried as is.
-	CodeUnavailable Code = "unavailable"
-	CodeInternal    Code = "internal"
+	CodeUnavailable          Code = "unavailable"
+	CodeInternal             Code = "internal"
+	CodeIngressGatewayLocked Code = "ingress_gateway_locked"
 )
+
+const IngressGatewayLockedMessage = "this operation is locked while ingress owns the gateway; use krill ingress return"
 
 // Error is the single error shape both adapters map from.
 type Error struct {

@@ -615,7 +615,11 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 	defer ln.Close()
 	ingressClient := &link.IngressClientConfig{Host: plan.Host,
 		Observe: func(ctx context.Context, addr, host string) (string, string, error) {
-			return t.ObserveApp(ctx, v.Epoch, addr, host, pub)
+			handoff.mu.Lock()
+			// An expiring helper lease has its own fenced recovery; it is not a gateway change.
+			holdOnProofLoss := handoff.active != nil && time.Until(handoff.active.until) > 2*time.Second
+			handoff.mu.Unlock()
+			return t.ObserveApp(ctx, v.Epoch, addr, host, pub, holdOnProofLoss)
 		},
 		ObserveDrain: func(ctx context.Context, addr, host string) (string, string, error) {
 			return t.ObserveAppDrain(ctx, v.Epoch, addr, host, pub)
@@ -677,7 +681,7 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 	defer func() { cancel(); <-admission; linkSvc.Close(); <-egressDone }()
 	var deployAPI *krillapi.Service
 	if cfg.AgentAPIEnabled {
-		deployAPI = krillapi.NewService(db.New(pool), nil, nil)
+		deployAPI = krillapi.NewService(db.New(pool), engine, nil)
 		deployAPI.SetStopping(local)
 		deployAPI.SetIngressDeploy(handoff.enqueue)
 	}
@@ -686,13 +690,14 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 		return errors.New("sealed panel provider URL is invalid")
 	}
 	upstream.Path = ""
+	// A server-wide write deadline would cut off bounded API waits and MCP streams.
 	srv := &http.Server{Handler: server.InstalledIngressHTTP(pool, pub, &server.ClientIngressBackends{
 		Fixed: &b, Host: plan.Host, DomainID: domain.ID, PanelUpstream: upstream.String(),
-		PanelView: ingressMaintenanceHandler(nil, nil, ""), Link: linkSvc,
+		Config: cfg, Engine: engine, Link: linkSvc,
 		ResolveLegacy: func(ctx context.Context, routes []server.IngressLegacyApp) ([]traefik.HTTPApp, error) {
 			return fixedLegacyApps(ctx, api, plan.Baseline.Service, b.ServiceID, routes)
 		},
-	}, tokens, deployAPI), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	}, tokens, deployAPI), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	stop := context.AfterFunc(local, func() { _ = srv.Close() })
 	defer stop()
 	if v.Deploy != nil {

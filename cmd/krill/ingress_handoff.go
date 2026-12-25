@@ -388,6 +388,9 @@ func (h *fixedIngressHandoff) enqueue(ctx context.Context, app db.Application, t
 	if err != nil || view.Epoch != h.view.Epoch || view.Plan.App == nil || view.Phase != traefik.InstalledIngressConfirmed || view.Draining || view.Handoff != "" {
 		return 0, api.Conflict("Deploy requires a settled, confirmed installed ingress route")
 	}
+	if _, _, err := h.trial.ObserveApp(ctx, view.Epoch, view.Plan.App.Address, view.Plan.Host, h.publisher, false); err != nil {
+		return 0, api.Conflict("Deploy requires a live confirmation of the installed ingress gateway")
+	}
 	b := view.Plan.App.Binding
 	if app.ID != b.AppID || app.SourceType != "image" || app.Image == "" || tag == "" || tag == app.Tag {
 		return 0, api.Invalid("fixed ingress Deploy requires an explicit, different local tag of the selected image application")
@@ -457,8 +460,9 @@ func (h *fixedIngressHandoff) enqueue(ctx context.Context, app db.Application, t
 	h.mu.Unlock()
 	journalAttempted := false
 	savePlan := func() error {
-		journalAttempted = true
-		return h.trial.SaveAppHandoff(ctx, view, nil, j)
+		var err error
+		journalAttempted, err = h.trial.BeginAppHandoff(ctx, view, j)
+		return err
 	}
 	err = withFixedDeployFence(ctx, h.pool, app.ID, func(tx pgx.Tx) error {
 		q := db.New(tx)

@@ -8,14 +8,18 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/proshik/krill/internal/api"
+	"github.com/proshik/krill/internal/auth"
+	"github.com/proshik/krill/internal/config"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/deploy"
 	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/link"
+	"github.com/proshik/krill/internal/mcpsrv"
 	"github.com/proshik/krill/internal/org"
 	"github.com/proshik/krill/internal/panel"
 	"github.com/proshik/krill/internal/traefik"
@@ -36,7 +40,8 @@ type ClientIngressBackends struct {
 	Host                            string
 	DomainID                        int64
 	PanelUpstream                   string
-	PanelView                       http.Handler
+	Config                          config.Config
+	Engine                          docker.Engine
 	Link                            *link.Service
 	ResolveLegacy                   func(context.Context, []IngressLegacyApp) ([]traefik.HTTPApp, error)
 }
@@ -48,72 +53,125 @@ type IngressLegacyApp struct {
 }
 
 func InstalledIngressHTTP(pool *pgxpool.Pool, publisher *traefik.IngressSnapshotPublisher, backends *ClientIngressBackends, tokens panel.Tokens, svc *api.Service) http.Handler {
-	s := &Server{q: db.New(pool), link: backends.Link}
+	q := db.New(pool)
+	s := New(backends.Config, auth.NewService(q), org.NewService(q), q, nil, backends.Engine, nil, nil)
+	s.link = backends.Link
 	s.panel.tokens = tokens
 	s.panel.upstream = backends.PanelUpstream
 	s.panel.ingress = &clientIngressProvider{pool, publisher, backends}
-	routes := chi.NewRouter()
+	routes := s.newRouter()
 	routes.Get(traefik.InstalledIngressProviderPath, s.gatewayConfig)
 	routes.Get(link.EgressConfigPath, s.egressConfig)
 	legacy := &Server{q: s.q}
 	legacy.panel.tokens, legacy.panel.upstream = tokens, backends.PanelUpstream
 	routes.Get(panel.ProviderPath, legacy.gatewayConfig)
-	if backends.PanelView != nil {
-		panelRead := func(w http.ResponseWriter, r *http.Request) {
-			row, err := s.panelRow(r.Context())
-			if err != nil {
-				logFrom(r).Error("installed ingress panel settings read failed", "err", err)
-				http.Error(w, "internal error", http.StatusInternalServerError)
-				return
-			}
-			if row.State == panel.StateOff || !s.viaGateway(r) || panel.RequestHost(r) != row.Host {
-				http.NotFound(w, r)
-				return
-			}
-			if r.URL.Path == "/" {
-				http.Redirect(w, r, "/login", http.StatusSeeOther)
-				return
-			}
-			backends.PanelView.ServeHTTP(w, r)
-		}
-		for _, path := range []string{"/", "/login", "/static/*"} {
-			routes.Get(path, panelRead)
-			routes.Head(path, panelRead)
+
+	if svc != nil {
+		s.apiSvc, s.apiAuth = svc, api.NewAuthenticator(q, s.org)
+		s.apiLimiter = newTokenLimiter(apiTokenRateLimit, apiTokenRateWindow)
+		svc.SetInstanceURL(s.baseURL)
+		svc.SetMetricsInterval(s.cfg.MetricsInterval)
+		svc.SetResourceDefaults(s.cfg.DefaultMemoryLimit, s.cfg.DefaultCPULimit)
+		mcp := mcpsrv.NewInstalledIngress(svc, s.cfg.MCPSessionTimeout).Handler()
+		routes.With(s.RequireAPIToken).Handle("/mcp", mcp)
+		routes.With(s.RequireAPIToken).Handle("/mcp/*", mcp)
+		routes.Route("/api/v1", func(r chi.Router) {
+			r.Use(s.RequireAPIToken)
+			r.Get("/whoami", s.apiWhoami)
+			r.Get("/apps", s.apiListApps)
+			r.Get("/apps/", s.apiListApps)
+			r.Get("/deployments/{deployID}", s.apiDeploymentStatus)
+			r.Handle("/apps/*", http.HandlerFunc(s.apiInstalledIngressAppRouter))
+			r.Handle("/*", http.HandlerFunc(installedIngressAPIDenied))
+		})
+	} else {
+		for _, path := range []string{"/api/v1", "/api/v1/*", "/mcp", "/mcp/*"} {
+			routes.Handle(path, http.NotFoundHandler())
 		}
 	}
+	routes.Mount("/", s.installedIngressPanel())
+	return routes
+}
+
+func installedIngressAPIDenied(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		http.NotFound(w, r)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusLocked)
+		writeAPIJSON(w, map[string]string{
+			"code": string(api.CodeIngressGatewayLocked), "message": api.IngressGatewayLockedMessage,
+			"request_id": middleware.GetReqID(r.Context()),
+		})
+	}
+}
+
+func (s *Server) installedIngressPanel() chi.Router {
+	r := chi.NewRouter()
+	r.Use(s.requireInstalledPanelHost, middleware.GetHead)
+	s.mountLogin(r)
 	locked := func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			http.NotFound(w, r)
+		default:
+			http.Error(w, api.IngressGatewayLockedMessage, http.StatusLocked)
+		}
+	}
+	r.NotFound(locked)
+	r.MethodNotAllowed(locked)
+	r.Group(func(r chi.Router) {
+		s.panelSession(r)
+		r.Get("/", s.home)
+		r.Get("/orgs", s.listOrgs)
+		r.Get("/orgs/switcher", s.orgSwitcher)
+		r.Post("/lang", s.setLanguage)
+		r.Get("/account/password", s.accountPasswordPage)
+		r.Post("/account/password", s.accountPasswordSubmit)
+		r.Route("/orgs/{orgID}", func(r chi.Router) {
+			r.Use(auth.RequireOrgMember(s.org))
+			r.Get("/", s.orgDashboard)
+			r.Get("/search", s.orgSearch)
+			r.Get("/settings", s.settingsOverview)
+			r.Get("/account/password", s.orgAccountPasswordPage)
+			r.Post("/account/password", s.orgAccountPasswordSubmit)
+			r.With(auth.RequireInstanceAdmin()).Get("/panel-domain", s.panelDomainPage)
+			r.Get("/projects/{projID}", s.projectPage)
+			r.Get("/projects/{projID}/environments/{envID}", s.projectPage)
+			r.Get("/projects/{projID}/environments/{envID}/statuses", s.envStatuses)
+			r.Route("/projects/{projID}/environments/{envID}/apps/{appID}", func(r chi.Router) {
+				r.Get("/", s.appDetail)
+				r.Get("/status", s.appStatus)
+				r.Get("/logs", s.appLogs)
+				r.Get("/deployments-list", s.listDeployments)
+				r.Get("/deployments/{deployID}", s.deploymentLogPage)
+				r.Get("/deployments/{deployID}/logs", s.deploymentLogWS)
+				r.With(auth.RequireRole(auth.RoleAdmin)).Post("/env", s.saveEnv)
+			})
+		})
+	})
+	return r
+}
+
+func (s *Server) requireInstalledPanelHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.viaGateway(r) {
 			http.NotFound(w, r)
 			return
 		}
-		http.Error(w, "this control-plane write is locked while ingress owns the gateway; use krill ingress return", http.StatusLocked)
-	}
-	routes.NotFound(locked)
-	routes.MethodNotAllowed(locked)
-	if svc != nil {
-		s.apiSvc, s.apiAuth = svc, api.NewAuthenticator(s.q, org.NewService(s.q))
-		s.apiLimiter = newTokenLimiter(apiTokenRateLimit, apiTokenRateWindow)
-		deployOnly := s.RequireAPIToken(http.HandlerFunc(s.apiAppRouter))
-		routes.Post("/api/v1/apps/*", func(w http.ResponseWriter, r *http.Request) {
-			if _, verb := SplitAppRef(chi.URLParam(r, "*")); verb != "deploy" {
-				locked(w, r)
-				return
-			}
-			deployOnly.ServeHTTP(w, r)
-		})
-		routes.With(s.RequireAPIToken).Get("/api/v1/deployments/{deployID}", func(w http.ResponseWriter, r *http.Request) {
-			if wait, err := queryInt(r.URL.Query().Get("wait"), "wait"); err == nil && wait > 0 {
-				deadline := time.Now().Add(time.Duration(min(wait, 120))*time.Second + 5*time.Second)
-				if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil {
-					logFrom(r).Error("installed ingress deployment status deadline failed", "err", err)
-					http.Error(w, "internal error", http.StatusInternalServerError)
-					return
-				}
-			}
-			s.apiDeploymentStatus(w, r)
-		})
-	}
-	return routes
+		row, err := s.panelRow(r.Context())
+		if err != nil {
+			logFrom(r).Error("installed ingress panel settings read failed", "err", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if row.State == panel.StateOff || panel.RequestHost(r) != row.Host {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // SetClientIngressPublisher is explicit internal wiring for a candidate. It is

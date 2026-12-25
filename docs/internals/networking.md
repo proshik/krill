@@ -439,8 +439,14 @@ every supported legacy route. Neighboring apps keep the same route rules and
 label match and a service VIP on its gateway-attached organization overlay.
 Unknown routing labels, unsupported graphs, or another service publishing
 `:80`/`:443` fail preflight. Unrouted services such as managed PostgreSQL are
-not rolled out. The HTTPS panel retains its trusted route and maintenance
-login view; its normal write surface stays locked until return. Only the
+not rolled out. The HTTPS panel keeps its trusted route and uses the normal
+login, cookie sessions, CSRF checks and organization roles. The installed
+router only exposes selected panel pages (organization, project, environment,
+application and account) and safe writes such as saving an environment draft.
+It does not start the ordinary gateway reconciler or deploy worker. Changes to
+the panel domain, app routing and other gateway-affecting controls are locked
+before their handlers run. The panel's existing domain must be configured;
+the installed runtime does not open a new direct panel entry point. The
 stock token-guarded egress provider and Link egress service stay running for
 existing outbound selections. They reconnect after the Krill process switch;
 open outbound connections do not survive the process restart. No worker
@@ -489,8 +495,11 @@ helper is checked against the installed binary before startup.
    changing app settings or disabling opt-in. The journal first closes admission;
    restoration needs the client unit stopped and no running owned helper on
    the verified manager. Unknown quiescence leaves the guard in place. The
-   legacy gateway then returns on the same service/volume, `via_relay` is
-   cleared, and stock Krill resumes; the relay reservation is not removed.
+   legacy gateway then returns on the same service/volume and `via_relay` is
+   cleared. With a pinned leaf, Krill verifies the original direct HTTPS
+   response on that restored gateway task before releasing ownership. A failed
+   check leaves the hold in place; repeat `return` after restoring the route.
+   Stock Krill resumes only after release; the relay reservation is not removed.
    If the org grant is already gone, remove `KRILL_LINK_INGRESS_PREPARE_HOST`
    from `/etc/krill/krill.env` before `return`; do not stop the maintenance
    process yourself. Otherwise the stock process will fail its preparation
@@ -573,19 +582,28 @@ accepted. Before manually replacing or rolling back Krill, complete
 `krill ingress return` with the current binary and verify the intended DNS and stock
 route certificate. Replacing the binary first can remove the safe return path.
 
-A compatible restart from a settled confirmed journal re-verifies the sealed
-canonical app incarnation, creates a new helper epoch, and reacquires proof before admitting
-traffic. The app candidate polls the provider every 500 ms, within the
-2-second readiness lifetime; the ordinary gateway's 5-second interval would
-leave gaps in admission. The pending watchdog does not restore a confirmed journal.
+A compatible Krill process restart from a settled confirmed journal re-verifies
+its sealed app incarnation, creates a new helper epoch and reacquires the live
+proof of the **same confirmed gateway task** before admitting traffic. A new
+Swarm gateway task cannot inherit the old task's confirmation, even with an
+identical service spec. The old ownership hold remains: use `krill ingress
+return`, then start and confirm a new trial. An older journal without a
+recorded confirmed app gateway task also cannot admit. Losing the signed
+route or TLS proof while the confirmed task and its active helper are settled
+records a hold in the journal: subsequent proof cannot open admission again.
+This does not change the fenced handoff, ordinary helper lease recovery or
+certificate renewal on the confirmed task.
+The app candidate polls the provider every 500 ms, within the 2-second readiness
+lifetime; the ordinary gateway's 5-second interval would leave gaps in
+admission. The pending watchdog does not restore a confirmed journal.
 
-While fixed ingress owns the gateway, the existing bearer-authenticated Deploy
-and deployment status endpoints stay available if the agent API is enabled.
-The only write is `POST /api/v1/apps/<id>/deploy` with `{"tag":"<local-tag>"}` on
-the selected image app; it uses the existing token, write role and ownership
-checks. The ordinary panel write surface is unavailable; other control writes return
-423. The overlapping-replica Deploy requires a settled StartFirst replica
-pinned to the verified manager, one org network, and no live mounts (including
+The [installed-ingress API allowlist](agent-api.md#agent-api-in-installed-fixed-ingress-krl-052)
+includes status, logs, safe config and draft env edits. Special Deploy stays
+REST-only: `POST /api/v1/apps/<id>/deploy` with `{"tag":"<local-tag>"}` on the
+selected image app. It uses the existing token, write role and ownership
+checks and requires a fresh gateway proof. The overlapping-replica Deploy
+requires a settled StartFirst replica pinned to the verified manager, one org
+network, and no live mounts (including
 implicit image volumes), published ports, Swarm configs or Swarm secrets. The
 stock placement label is accepted only if it names that manager alone; both
 replacement specs add the verified node-ID constraint without changing the

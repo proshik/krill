@@ -26,6 +26,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
@@ -54,10 +55,46 @@ type Server struct {
 // closes it (see the SessionTimeout comment in New's options literal below);
 // 0 means "never close an idle session", the SDK's zero-value behavior.
 func New(svc *api.Service, stateBackups *api.StateBackups, sessionTimeout time.Duration) *Server {
+	return newServer(sessionTimeout, func(srv *mcp.Server) {
+		registerTools(srv, svc)
+		registerStateBackupTools(srv, stateBackups)
+	})
+}
+
+func NewInstalledIngress(svc *api.Service, sessionTimeout time.Duration) *Server {
+	allowed := func(name string) bool {
+		switch name {
+		case toolWhoami, toolListApps, toolAppStatus, toolAppLogs, toolListEnv,
+			toolDeployments, toolDeploymentStatus, toolAppConfig, toolSetEnv:
+			return true
+		}
+		return false
+	}
+	return newServer(sessionTimeout, func(srv *mcp.Server) {
+		for _, tool := range toolRegistrations {
+			if allowed(tool.name) {
+				tool.register(srv, svc)
+			}
+		}
+		srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil && strings.HasPrefix(call.Params.Name, "krill_") && !allowed(call.Params.Name) {
+					ctx, _, denied := callerIdentity(ctx, call)
+					if denied != nil {
+						return denied, nil
+					}
+					return toolError(ctx, &api.Error{Code: api.CodeIngressGatewayLocked, Message: api.IngressGatewayLockedMessage}), nil
+				}
+				return next(ctx, method, req)
+			}
+		})
+	})
+}
+
+func newServer(sessionTimeout time.Duration, register func(*mcp.Server)) *Server {
 	impl := &mcp.Implementation{Name: "krill", Version: serverVersion}
 	srv := mcp.NewServer(impl, nil)
-	registerTools(srv, svc)
-	registerStateBackupTools(srv, stateBackups)
+	register(srv)
 
 	s := &Server{mcpServer: srv}
 	// getServer always returns the same *mcp.Server regardless of the
