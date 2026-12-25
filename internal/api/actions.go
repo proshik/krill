@@ -288,7 +288,8 @@ func editEnvLine(text, key, value string, remove bool) (string, error) {
 // The edit is persisted only — the running container keeps the OLD value
 // until the app is deployed again (env vars are baked into the Swarm service
 // spec at deploy time). Callers that need the change live must follow with
-// Deploy. This deliberately does NOT redeploy on its own: a write that
+// stock Deploy. Fixed-ingress Deploy preserves the running environment. This
+// deliberately does NOT redeploy on its own: a write that
 // silently restarts a production service would be the worse surprise, and it
 // would make setting three variables cost three rolling updates.
 func (s *Service) SetEnv(ctx context.Context, id Identity, ref, key, value string, remove bool) error {

@@ -578,7 +578,17 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 	local, cancel := context.WithCancel(ctx)
 	handoff := &fixedIngressHandoff{ctx: local, api: api, pool: pool, trial: t, view: v, publisher: pub,
 		prep: prep, worker: worker, authority: authority, credential: app.GatewayCert, slots: make(map[*fixedIngressSlot]struct{})}
-	defer func() { cancel(); handoff.close() }()
+	defer func() {
+		cancel()
+		handoff.close()
+		if ctx.Err() != nil {
+			shutdown, stop := context.WithTimeout(context.Background(), 3*time.Second)
+			defer stop()
+			if err := t.CloseAppAdmission(shutdown, v.Epoch); err != nil {
+				slog.Error("record clean installed ingress shutdown", "err", err)
+			}
+		}
+	}()
 	if v.Deploy == nil {
 		got, err := verifyFixedIngressTask(boot, api, prep, worker, domain, org, plan.Baseline)
 		if err != nil || got != b {
@@ -615,11 +625,10 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 	defer ln.Close()
 	ingressClient := &link.IngressClientConfig{Host: plan.Host,
 		Observe: func(ctx context.Context, addr, host string) (string, string, error) {
-			handoff.mu.Lock()
-			// An expiring helper lease has its own fenced recovery; it is not a gateway change.
-			holdOnProofLoss := handoff.active != nil && time.Until(handoff.active.until) > 2*time.Second
-			handoff.mu.Unlock()
-			return t.ObserveApp(ctx, v.Epoch, addr, host, pub, holdOnProofLoss)
+			return t.ObserveApp(ctx, v.Epoch, addr, host, pub, handoff.steadyHelper)
+		},
+		BeforeOpen: func(ctx context.Context, task, generation string) error {
+			return t.OpenAppAdmission(ctx, v.Epoch, task, generation, pub)
 		},
 		ObserveDrain: func(ctx context.Context, addr, host string) (string, string, error) {
 			return t.ObserveAppDrain(ctx, v.Epoch, addr, host, pub)

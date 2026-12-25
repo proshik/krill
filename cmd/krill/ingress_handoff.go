@@ -371,6 +371,12 @@ func (h *fixedIngressHandoff) close() {
 	}
 }
 
+func (h *fixedIngressHandoff) steadyHelper() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ctx.Err() == nil && h.active != nil && time.Until(h.active.until) > 2*time.Second
+}
+
 func (h *fixedIngressHandoff) enqueue(ctx context.Context, app db.Application, tag string) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -388,7 +394,7 @@ func (h *fixedIngressHandoff) enqueue(ctx context.Context, app db.Application, t
 	if err != nil || view.Epoch != h.view.Epoch || view.Plan.App == nil || view.Phase != traefik.InstalledIngressConfirmed || view.Draining || view.Handoff != "" {
 		return 0, api.Conflict("Deploy requires a settled, confirmed installed ingress route")
 	}
-	if _, _, err := h.trial.ObserveApp(ctx, view.Epoch, view.Plan.App.Address, view.Plan.Host, h.publisher, false); err != nil {
+	if _, _, err := h.trial.ObserveApp(ctx, view.Epoch, view.Plan.App.Address, view.Plan.Host, h.publisher, h.steadyHelper); err != nil {
 		return 0, api.Conflict("Deploy requires a live confirmation of the installed ingress gateway")
 	}
 	b := view.Plan.App.Binding
@@ -461,7 +467,10 @@ func (h *fixedIngressHandoff) enqueue(ctx context.Context, app db.Application, t
 	journalAttempted := false
 	savePlan := func() error {
 		var err error
-		journalAttempted, err = h.trial.BeginAppHandoff(ctx, view, j)
+		journalAttempted, err = h.trial.BeginAppHandoff(ctx, view, j, h.publisher, h.steadyHelper)
+		if err != nil && !journalAttempted {
+			return api.Conflict("Deploy requires a live confirmation of the installed ingress gateway")
+		}
 		return err
 	}
 	err = withFixedDeployFence(ctx, h.pool, app.ID, func(tx pgx.Tx) error {
@@ -521,6 +530,10 @@ func (h *fixedIngressHandoff) enqueue(ctx context.Context, app db.Application, t
 		}
 		if err != nil || state != "running" {
 			h.jobs.Done()
+			var refusal *api.Error
+			if !journalAttempted && errors.As(err, &refusal) {
+				return 0, refusal
+			}
 			if journalAttempted && err != nil {
 				slog.Error("fixed ingress deploy acceptance outcome unverified", "deployment", j.ID, "err", err)
 			}

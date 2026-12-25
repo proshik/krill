@@ -10,6 +10,7 @@ import (
 	"github.com/proshik/krill/internal/auth"
 	"github.com/proshik/krill/internal/observability"
 	"github.com/proshik/krill/internal/panel"
+	"github.com/proshik/krill/internal/traefik"
 )
 
 // requestLogger emits one structured slog line per HTTP request (method, path,
@@ -37,7 +38,7 @@ func requestLogger(next http.Handler) http.Handler {
 				attrs = append(attrs, "user_id", uid)
 			}
 			level := slog.LevelInfo
-			if (r.URL.Path == panel.ProviderPath || r.URL.Path == observability.AppsProviderPath) && status < 400 {
+			if (r.URL.Path == panel.ProviderPath || r.URL.Path == observability.AppsProviderPath || r.URL.Path == traefik.InstalledIngressProviderPath) && status < 400 {
 				// The gateway polls this every few seconds, forever.
 				level = slog.LevelDebug
 			}

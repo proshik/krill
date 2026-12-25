@@ -72,7 +72,9 @@ func NewInstalledIngress(svc *api.Service, sessionTimeout time.Duration) *Server
 	}
 	return newServer(sessionTimeout, func(srv *mcp.Server) {
 		for _, tool := range toolRegistrations {
-			if allowed(tool.name) {
+			if tool.name == toolSetEnv {
+				registerSetEnv(srv, svc, "The change is only a draft. Fixed-ingress Deploy preserves the running environment; apply the draft in stock Krill after a verified return.")
+			} else if allowed(tool.name) {
 				tool.register(srv, svc)
 			}
 		}

@@ -98,8 +98,11 @@ Ingress is a separate stage (KRL-005).
 With `KRILL_AGENT_API_ENABLED=true`, both transports use the usual bearer
 middleware, live membership checks and organization scoping. The MCP session
 is still bound to the initializing token and checks its owner's current role
-on every request. Only these operations are enabled while ingress owns the
-client gateway:
+on every request. Before activating ingress, issue an organization token of the
+needed access level in **Settings → API tokens** and keep it in the agent's
+secret store. Token issuance and revocation in the UI require a verified return
+to stock Krill. Only these operations are enabled while ingress owns the client
+gateway:
 
 | MCP tool | REST route (`/api/v1` prefix) |
 |---|---|
@@ -115,7 +118,9 @@ client gateway:
 | — | `POST /apps/{app}/deploy` (existing fixed-ingress Deploy only) |
 
 Saving env changes the draft only; it does not restart the app or rewrite the
-route. Env reads return names and sources, not values. Other REST writes are
+route. Fixed-ingress Deploy preserves the running environment; apply the draft
+in stock Krill after return. Env reads return names and sources, not values.
+Other REST writes are
 rejected after bearer authentication with HTTP 423 and code
 `ingress_gateway_locked`, before dispatch to a service. Disabled MCP tools
 are not advertised; calls to unavailable Krill tools return an `isError`

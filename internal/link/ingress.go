@@ -36,6 +36,7 @@ var ErrIngressClosed = errors.New("no live ingress admission")
 type IngressClientConfig struct {
 	Host         string
 	Observe      func(context.Context, string, string) (task, generation string, err error)
+	BeforeOpen   func(ctx context.Context, task, generation string) error
 	ObserveDrain func(context.Context, string, string) (task, generation string, err error)
 	ValidateACME func(context.Context, string, string) (task string, err error)
 }
@@ -406,6 +407,14 @@ func (s *Service) ConfirmIngress(ctx context.Context) error {
 	}
 	if draining {
 		return ErrIngressClosed
+	}
+	if err == nil && g.cfg.BeforeOpen != nil {
+		ctx, cancel := context.WithTimeout(ctx, ingressObservationLimit)
+		err = g.cfg.BeforeOpen(ctx, proof.task, proof.generation)
+		cancel()
+		if err != nil {
+			g.invalidateLocked()
+		}
 	}
 	if err == nil {
 		g.pin = proof
