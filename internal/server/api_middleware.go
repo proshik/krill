@@ -161,8 +161,12 @@ func writeAPIError(w http.ResponseWriter, r *http.Request, err error) {
 			status = http.StatusForbidden
 		case api.CodeInvalid:
 			status = http.StatusBadRequest
-		case api.CodeConflict, api.CodeAlreadyPaired:
+		case api.CodeConflict, api.CodeAlreadyPaired, api.CodeNothingToApply, api.CodeApplyTargetMoved,
+			api.CodeApplyNeedsDeploy, api.CodeAppStopped, api.CodeDeploymentHeadChanged,
+			api.CodeReleaseUnavailable, api.CodeReleaseDrift:
 			status = http.StatusConflict
+		case api.CodeIngressLocked:
+			status = http.StatusLocked
 		case api.CodeUnavailable:
 			status = http.StatusServiceUnavailable
 			w.Header().Set("Retry-After", "30")

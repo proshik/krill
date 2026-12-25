@@ -154,6 +154,17 @@ func (s *DBStore) ConfirmRelease(ctx context.Context, appID, deployID int64, exp
 }
 
 func (d *Deployer) EnqueueRollback(ctx context.Context, appID, sourceID int64) (int64, error) {
+	return d.enqueueRollback(ctx, appID, sourceID, TriggerManual, nil)
+}
+
+func (d *Deployer) EnqueueRollbackIfLatest(ctx context.Context, appID, sourceID, latestID int64) (int64, error) {
+	return d.enqueueRollback(ctx, appID, sourceID, TriggerAPI, &latestID)
+}
+
+func (d *Deployer) enqueueRollback(ctx context.Context, appID, sourceID int64, trigger string, latestID *int64) (int64, error) {
+	if err := d.checkDeploymentHead(ctx, appID, latestID); err != nil {
+		return 0, err
+	}
 	st, ok := d.store.(releaseStore)
 	if !ok || !secret.Enabled() {
 		return 0, ErrReleaseUnavailable
@@ -167,7 +178,7 @@ func (d *Deployer) EnqueueRollback(ctx context.Context, appID, sourceID int64) (
 		return 0, ErrReleaseDrift
 	}
 	expected := current.Runtime
-	id, qerr := d.enqueue(appID, TriggerManual, job{rollbackID: sourceID, skipPredeploy: true, rollbackExpected: &expected})
+	id, qerr := d.enqueue(appID, trigger, job{rollbackID: sourceID, skipPredeploy: true, rollbackExpected: &expected, expectedLatest: latestID})
 	if id == 0 {
 		if qerr != nil {
 			return 0, qerr

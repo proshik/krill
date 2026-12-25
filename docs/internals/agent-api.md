@@ -25,6 +25,40 @@ twelve agent-facing operations over apps that **already exist** (plus four creat
 - **Routes:** `config` and `domain-status` are `refShapedVerbs`: peeled off only after a well-formed reference (a numeric id or three segments), so an existing app named `config` keeps `GET …/proj/env/config`. See `docs/superpowers/specs/2026-11-26-agent-api-harness-gaps.md` (local).
 - **krill-cli parity (2026-11-26):** the CLI (`internal/krillcli`) reaches every diagnostic operation — `whoami`, `status` (tasks, health, usage; one extra deployment read for `settling` while the last deploy runs), `config`, `domains`, `logs --since/--until/--contains/--wait-for`, `backups [run --wait]` — and waits on deployments with `?wait=` (`deployflow.await`: 120 s per request — the log is saved only when a deployment ends, so a shorter window shows nothing sooner; long calls run on `client.long`, which has no 30 s `Client.Timeout`, bounded by wait + 30 s; the watch's requests and pauses run on a context ending at `--timeout` + 5 s, and a proxy's 502/504 is lost contact, exit 4; after a 504 on a held request the watch polls without `?wait=`). **An older server is detected, never guessed at:** an answer to `?wait=` back in under half the asked wait while `running` gets the old poll pause before the next request (an old server ignores the parameter and would otherwise be asked again at once, past 60/min); `config`/`domain-status` are sent only for well-formed refs, so a 400 "`<ref>/config` is neither a numeric id nor…" can only mean an older server (`client.refShaped`); a plain-text router 404 on `/backups` means an older server only once `whoami` works — otherwise the agent API is off (`client.routeMissing`); `--wait-for` is preceded by the same `whoami` probe (an older server's ordinary read can fail with a 500 before any shape shows) and an array answer is still an older server; the `/backups` probe returns whoami's own error unless it is the router 404 too, and a whoami that reports an instance means the route is blocked in between, not an old server; `--since/--until/--contains`, which an older server silently ignores, are preceded by a `whoami` probe (`instance.version` came in the same release). Each gives `client.OldServerError` → exit 2. `TestKrillCLIClientAgainstTheServer` (`internal/server`) drives the client against the real current handlers; the drift test now also compares nested objects.
 
+## Apply settings and rollback (KRL-058)
+
+`POST /api/v1/apps/{app}/apply-settings` / `krill_apply_settings` and
+`POST /api/v1/apps/{app}/rollback` / `krill_rollback` are app writes. They share
+`requireWrite` and `resolveApp`; rollback also checks that the selected
+`source_deployment_id` belongs to that app. A missing or foreign target is
+`404`, including a deployment of another app in the same organization.
+Neither operation is allowed while installed Link ingress owns the gateway.
+
+Both require `expected_latest_deployment_id`: the first ID from deployment
+history (ordered by descending ID, including failed attempts), or `0` when
+history is empty. Retrying the same request cannot queue another rollout once
+an attempt was recorded, even if it failed or Krill restarted. The precondition
+is checked before preparation and again under the deployer's admission lock.
+A stale request gets `409 deployment_head_changed`: inspect history; do not
+refresh the precondition automatically. CLI uses `apply-settings APP` or
+`rollback APP DEPLOYMENT_ID` with `--expected-latest-deployment-id ID`.
+
+The response is `{deployment_id,status}` with `status: "running"` on admission;
+rollback adds `source_deployment_id` and `scope`, not snapshot values.
+History includes `rollback_eligible: true` for confirmed snapshots; admission
+still checks key availability, image and compatibility. Follow
+with the existing deployment status operation. Apply uses the live pinned
+image (no tag resolution or build, but Swarm can pull that digest); rollback
+uses the chosen confirmed historical snapshot. See [Deploys](deploy.md) for
+what is restored. Apply conflicts have codes `nothing_to_apply`,
+`apply_target_moved`, `apply_needs_deploy`, `app_stopped`. `nothing_to_apply`
+also covers releases without comparable applied settings. Unavailable or
+incompatible rollback snapshots report `release_unavailable` or `release_drift`.
+Ordinary queue refusals retain `409 conflict` (app in flight) and
+`503 unavailable` with `Retry-After` (org limit, queue full, or shutdown).
+If shutdown interrupted submission after a row was created, that attempt still
+consumes the precondition; inspect history before initiating a new write.
+
 ## Krill Link (KRL-004, stage 1)
 
 `operator` is a fourth token level, not a second token type. It keeps the

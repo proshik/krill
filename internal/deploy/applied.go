@@ -517,6 +517,17 @@ func (d *Deployer) finishApplySkipped(deployID, appID int64, imageTag, msg strin
 // and with ErrNothingToApply or ErrApplyNeedsDeploy when it does not fit. The
 // worker checks the source again before it deploys.
 func (d *Deployer) EnqueueApplySettings(ctx context.Context, appID int64, trigger string) (int64, error) {
+	return d.enqueueApplySettings(ctx, appID, trigger, nil)
+}
+
+func (d *Deployer) EnqueueApplySettingsIfLatest(ctx context.Context, appID, latestID int64) (int64, error) {
+	return d.enqueueApplySettings(ctx, appID, TriggerAPI, &latestID)
+}
+
+func (d *Deployer) enqueueApplySettings(ctx context.Context, appID int64, trigger string, latestID *int64) (int64, error) {
+	if err := d.checkDeploymentHead(ctx, appID, latestID); err != nil {
+		return 0, err
+	}
 	cs, ok := d.store.(configStore)
 	if !ok {
 		return 0, ErrNothingToApply
@@ -525,6 +536,13 @@ func (d *Deployer) EnqueueApplySettings(ctx context.Context, appID int64, trigge
 		return 0, fmt.Errorf("check deployments in progress: %w", err)
 	} else if n > 0 {
 		return 0, ErrDeployInFlight
+	}
+	live, err := d.engine.ServiceProgress(ctx, docker.ServiceName(appID), nil)
+	if err != nil {
+		return 0, fmt.Errorf("read the app's service: %w", err)
+	}
+	if !live.Found || (!live.Global && live.Desired == 0) {
+		return 0, ErrApplyStopped
 	}
 	latest, err := cs.LatestApplied(ctx, []int64{appID})
 	if err != nil {
@@ -541,17 +559,10 @@ func (d *Deployer) EnqueueApplySettings(ctx context.Context, appID int64, trigge
 	if !p.CanApply {
 		return 0, ErrApplyNeedsDeploy
 	}
-	live, err := d.engine.ServiceProgress(ctx, docker.ServiceName(appID), nil)
-	if err != nil {
-		return 0, fmt.Errorf("read the app's service: %w", err)
-	}
-	switch err := checkApplyTarget(live, l.ImageTag); {
-	case errors.Is(err, errStoppedMeanwhile):
-		return 0, ErrApplyStopped
-	case err != nil:
+	if err := checkApplyTarget(live, l.ImageTag); err != nil {
 		return 0, err
 	}
-	return d.enqueue(appID, trigger, job{applyImage: l.ImageTag, applyFrom: l.DeploymentID, applySource: l.Config.Sections[SectionSource]})
+	return d.enqueue(appID, trigger, job{applyImage: l.ImageTag, applyFrom: l.DeploymentID, applySource: l.Config.Sections[SectionSource], expectedLatest: latestID})
 }
 
 // validateApplyImage checks, for a locally built image (a sha256: image ID,

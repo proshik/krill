@@ -126,12 +126,13 @@ type LogLine struct {
 // actually deployed, which for an image app is usually a digest-pinned
 // reference rather than the tag that was asked for.
 type Deployment struct {
-	ID        int64  `json:"id"`
-	Status    string `json:"status"`
-	Trigger   string `json:"trigger"`
-	ImageTag  string `json:"image_tag,omitempty"`
-	StartedAt string `json:"started_at"`
-	EndedAt   string `json:"ended_at,omitempty"`
+	ID               int64  `json:"id"`
+	Status           string `json:"status"`
+	Trigger          string `json:"trigger"`
+	ImageTag         string `json:"image_tag,omitempty"`
+	StartedAt        string `json:"started_at"`
+	EndedAt          string `json:"ended_at,omitempty"`
+	RollbackEligible bool   `json:"rollback_eligible,omitempty"`
 }
 
 // DeploymentDetail is Deployment plus the tail of its log.

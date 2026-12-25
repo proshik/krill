@@ -26,7 +26,7 @@ const (
 // defaultDeployListLimit and maxDeployListLimit bound ListDeployments the same
 // way: a caller with no opinion about how much history it wants gets a short,
 // useful window; a caller asking for everything is still capped, matching the
-// 50-row LIMIT already baked into ListDeploymentSummariesByApplication's SQL.
+// 50-row LIMIT already baked into ListAgentDeploymentSummaries's SQL.
 const (
 	defaultDeployListLimit = 20
 	maxDeployListLimit     = 50
@@ -63,15 +63,16 @@ func clampDeployListLimit(n int) int {
 
 // DeploymentSummary is the list-view shape of one deployment: everything
 // except the log, which can reach ~256 KB — ListDeployments intentionally
-// queries around it (ListDeploymentSummariesByApplication). Use
+// queries around it (ListAgentDeploymentSummaries). Use
 // DeploymentStatus for the single-deployment detail/log view.
 type DeploymentSummary struct {
-	ID        int64  `json:"id"`
-	Status    string `json:"status"`  // running | done | error
-	Trigger   string `json:"trigger"` // manual | webhook | schedule | api | system
-	ImageTag  string `json:"image_tag,omitempty"`
-	StartedAt string `json:"started_at"`
-	EndedAt   string `json:"ended_at,omitempty"`
+	ID               int64  `json:"id"`
+	Status           string `json:"status"`  // running | done | error
+	Trigger          string `json:"trigger"` // manual | webhook | schedule | api | system
+	ImageTag         string `json:"image_tag,omitempty"`
+	StartedAt        string `json:"started_at"`
+	EndedAt          string `json:"ended_at,omitempty"`
+	RollbackEligible bool   `json:"rollback_eligible,omitempty"`
 }
 
 // DeploymentDetail is one deployment's full status plus its bounded build log.
@@ -109,7 +110,7 @@ func formatOptionalTime(t pgtype.Timestamptz) string {
 
 // ListDeployments returns an application's deployment history, most recent
 // first, bounded to at most maxDeployListLimit rows regardless of what the
-// caller asks for. It deliberately queries ListDeploymentSummariesByApplication
+// caller asks for. It deliberately queries ListAgentDeploymentSummaries
 // rather than the log-carrying variant — a deploy log can reach ~256 KB, and a
 // history listing has no business paying for that on every row.
 func (s *Service) ListDeployments(ctx context.Context, id Identity, ref string, limit int) ([]DeploymentSummary, error) {
@@ -117,23 +118,24 @@ func (s *Service) ListDeployments(ctx context.Context, id Identity, ref string, 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.q.ListDeploymentSummariesByApplication(ctx, app.ID)
+	rows, err := s.q.ListAgentDeploymentSummaries(ctx, app.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list deployments: %w", err)
 	}
 	n := clampDeployListLimit(limit)
 	if len(rows) > n {
-		rows = rows[:n] // already ORDER BY started_at DESC — this keeps the most recent n
+		rows = rows[:n] // already ordered by descending deployment ID
 	}
 	out := make([]DeploymentSummary, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, DeploymentSummary{
-			ID:        r.ID,
-			Status:    r.Status,
-			Trigger:   r.Trigger,
-			ImageTag:  r.ImageTag,
-			StartedAt: r.StartedAt.Format(time.RFC3339),
-			EndedAt:   formatOptionalTime(r.FinishedAt),
+			ID:               r.ID,
+			Status:           r.Status,
+			Trigger:          r.Trigger,
+			ImageTag:         r.ImageTag,
+			StartedAt:        r.StartedAt.Format(time.RFC3339),
+			EndedAt:          formatOptionalTime(r.FinishedAt),
+			RollbackEligible: r.RollbackEligible,
 		})
 	}
 	return out, nil

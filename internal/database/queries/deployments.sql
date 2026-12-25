@@ -15,6 +15,23 @@ SELECT d.id, d.application_id, d.status, d.trigger, d.image_tag, d.error_message
 EXISTS (SELECT 1 FROM deployment_releases r WHERE r.deployment_id=d.id AND r.confirmed AND d.status='done') AS rollback_eligible
 FROM deployments d WHERE d.application_id = $1 ORDER BY d.started_at DESC LIMIT 50;
 
+-- name: ListAgentDeploymentSummaries :many
+SELECT d.id, d.status, d.trigger, d.image_tag, d.started_at, d.finished_at,
+EXISTS (SELECT 1 FROM deployment_releases r WHERE r.deployment_id=d.id AND r.confirmed AND d.status='done') AS rollback_eligible
+FROM deployments d WHERE d.application_id = $1 ORDER BY d.id DESC LIMIT 50;
+
+-- name: DeploymentBelongsToApp :one
+SELECT EXISTS (SELECT 1 FROM deployments WHERE id = $1 AND application_id = $2);
+
+-- name: DeploymentHeadMatches :one
+SELECT EXISTS (SELECT 1 WHERE
+    (sqlc.arg(expected_id)::bigint = 0 OR EXISTS (
+        SELECT 1 FROM deployments head WHERE head.application_id = sqlc.arg(app_id)::bigint AND head.id = sqlc.arg(expected_id)
+    )) AND NOT EXISTS (
+        SELECT 1 FROM deployments newer WHERE newer.application_id = sqlc.arg(app_id)::bigint AND newer.id > sqlc.arg(expected_id)
+    )
+) AS matches;
+
 -- name: FinishDeployment :exec
 UPDATE deployments
 SET status = $2, image_tag = $3, error_message = $4, log = $5, finished_at = now()

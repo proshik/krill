@@ -170,6 +170,8 @@ type Querier interface {
 	// Keeps KRILL_ADMIN_EMAIL authoritative: rotating it must hand the role over,
 	// not hand out a second one.
 	DemoteInstanceAdminsExcept(ctx context.Context, id int64) (int64, error)
+	DeploymentBelongsToApp(ctx context.Context, arg DeploymentBelongsToAppParams) (bool, error)
+	DeploymentHeadMatches(ctx context.Context, arg DeploymentHeadMatchesParams) (bool, error)
 	DeploymentNotifyInfo(ctx context.Context, id int64) (DeploymentNotifyInfoRow, error)
 	// Enabled channels with the daily digest on, across all organizations; used
 	// only by the internal digest scheduler, which scopes each digest to its org.
@@ -279,6 +281,7 @@ type Querier interface {
 	LinkPairingCodeLive(ctx context.Context, id int64) (bool, error)
 	ListAPITokensByPrefix(ctx context.Context, prefix string) ([]ApiToken, error)
 	ListAPITokensByUserAndOrg(ctx context.Context, arg ListAPITokensByUserAndOrgParams) ([]ApiToken, error)
+	ListAgentDeploymentSummaries(ctx context.Context, applicationID int64) ([]ListAgentDeploymentSummariesRow, error)
 	// What the organization-wide index (palette, used-by lists, nodes,
 	// monitoring links) needs of each app; never its env or build values.
 	ListAppIndexByEnvironmentIDs(ctx context.Context, dollar_1 []int64) ([]ListAppIndexByEnvironmentIDsRow, error)

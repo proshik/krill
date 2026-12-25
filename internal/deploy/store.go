@@ -40,6 +40,10 @@ func NewDBStore(q *db.Queries, pools ...*pgxpool.Pool) *DBStore {
 	return s
 }
 
+func (s *DBStore) DeploymentHeadMatches(ctx context.Context, appID, expectedID int64) (bool, error) {
+	return s.q.DeploymentHeadMatches(ctx, db.DeploymentHeadMatchesParams{AppID: appID, ExpectedID: expectedID})
+}
+
 // ErrCredentialHostMismatch guards against a credential being handed to a host
 // it was not registered for: git answers an askpass prompt for ANY host, so an
 // app pointed at attacker.example would otherwise hand over another admin's PAT.

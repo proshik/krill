@@ -155,6 +155,8 @@ var toolRegistrations = []toolRegistration{
 	{toolDeployments, registerDeployments},
 	{toolDeploymentStatus, registerDeploymentStatus},
 	{toolDeploy, registerDeploy},
+	{toolApplySettings, registerApplySettings},
+	{toolRollback, registerRollback},
 	{toolRebuild, registerRebuild},
 	{toolReload, registerReload},
 	{toolStop, registerStop},
