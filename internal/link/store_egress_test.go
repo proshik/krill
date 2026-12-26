@@ -395,6 +395,16 @@ INSERT INTO organizations(id,name,slug,owner_id) VALUES (1,'First','first',1),(2
 		t.Fatal(err)
 	}
 	checkWake(svc.egress.kick, true)
+	busy := errors.New("installed ingress busy")
+	svc.SetIngressGrantGuard(func() error { return busy })
+	if err := svc.SetGrant(ctx, 1, false); !errors.Is(err, busy) {
+		t.Fatalf("UI revoke during start: %v", err)
+	}
+	if err := svc.SetOrgGrants(ctx, nil, nil); !errors.Is(err, busy) {
+		t.Fatalf("API revoke during start: %v", err)
+	}
+	checkWake(svc.egress.kick, false)
+	svc.SetIngressGrantGuard(nil)
 	if err := svc.SetOrgGrants(ctx, []int64{1, 1}, func(context.Context) error { t.Error("no-op checked enablement"); return nil }); err != nil {
 		t.Fatal(err)
 	}

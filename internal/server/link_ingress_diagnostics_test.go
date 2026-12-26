@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -121,7 +122,15 @@ func TestLinkIngressDiagnosticsTransports(t *testing.T) {
 		}
 	}
 	stockCall := linkMCP(t, e, operator)
-	assertReport(e, stockCall, `{"role":"relay","relay":{"reservations_state":"known","reservations":[{"host":"app.example.test","peer":"fixture-peer"}]}}`)
+	for _, raw := range []string{`{"operation_id":"bad"}`, `{"operation_id":"00000000000000000000000000000001","operation_id":"00000000000000000000000000000002"}`, `{"operation_id":"00000000000000000000000000000001","path":"fixture-private"}`} {
+		if w := linkREST(e, operator, "POST", route+"/start", raw); w.Code != 400 || strings.Contains(w.Body.String(), "fixture-private") {
+			t.Errorf("invalid REST command: %d", w.Code)
+		}
+		if text, failed := stockCall("krill_link_ingress_start", raw); !failed || !strings.HasPrefix(text, "invalid:") || strings.Contains(text, "fixture-private") {
+			t.Errorf("invalid MCP command: %q", text)
+		}
+	}
+	assertReport(e, stockCall, fmt.Sprintf(`{"role":"relay","relay":{"reservations_state":"known","reservations":[{"host":"app.example.test","peer":"fixture-peer","peer_id":%d}],"peers":[{"name":"fixture-peer","peer_id":%d}]}}`, peer.ID, peer.ID))
 	if err := e.link.SetClient(ctx); err != nil {
 		t.Fatal(err)
 	}

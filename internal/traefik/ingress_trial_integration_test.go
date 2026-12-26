@@ -289,10 +289,17 @@ func TestIngressGatewayTrial(t *testing.T) {
 		t.Fatal("stock legacy writer overwrote the candidate")
 	}
 	assertUnchanged(cand.Version.Index)
-	if err := ctl.confirm(ctx, epoch, "wrong-generation", publisher, roots, func(ctx context.Context) error { return routes(ctx, "candidate") }); err == nil {
+	if err := ctl.confirm(ctx, epoch, "wrong-generation", publisher, roots, nil, func(ctx context.Context) error { return routes(ctx, "candidate") }); err == nil {
 		t.Fatal("confirmation accepted the wrong generation")
 	}
-	if err := ctl.confirm(ctx, epoch, gen, publisher, roots, func(ctx context.Context) error { return routes(ctx, "candidate") }); err != nil {
+	denied := errors.New("operator rights changed")
+	if err := ctl.confirm(ctx, epoch, gen, publisher, roots, func(context.Context, func() error) error { return denied }, func(ctx context.Context) error { return routes(ctx, "candidate") }); !errors.Is(err, denied) {
+		t.Fatalf("expected final authority refusal, got %v", err)
+	}
+	if err := phase(epoch, ingressTrialPending); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctl.confirm(ctx, epoch, gen, publisher, roots, nil, func(ctx context.Context) error { return routes(ctx, "candidate") }); err != nil {
 		t.Fatal(err)
 	}
 	watch.ok(t)
@@ -355,7 +362,7 @@ func TestIngressGatewayTrial(t *testing.T) {
 	if err := phase(secondEpoch, ingressTrialReturned); err != nil {
 		t.Fatal(err)
 	}
-	if err := ctl.confirm(ctx, secondEpoch, gen, publisher, roots, func(ctx context.Context) error { return routes(ctx, "candidate") }); !errors.Is(err, errTrialPhase) {
+	if err := ctl.confirm(ctx, secondEpoch, gen, publisher, roots, nil, func(ctx context.Context) error { return routes(ctx, "candidate") }); !errors.Is(err, errTrialPhase) {
 		t.Fatalf("expired trial could confirm: %v", err)
 	}
 	trialWait(t, ctx, "legacy app from Swarm alone", func(ctx context.Context) error {

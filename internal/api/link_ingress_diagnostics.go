@@ -18,6 +18,7 @@ type LinkIngressReport struct {
 type IngressRelayReport struct {
 	ReservationsState string                          `json:"reservations_state"`
 	Reservations      []link.IngressReservationStatus `json:"reservations"`
+	Peers             []link.IngressPeer              `json:"peers"`
 }
 
 type IngressClientReport struct {
@@ -56,7 +57,7 @@ func (s *Service) LinkIngressStatus(ctx context.Context, id Identity) (LinkIngre
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	role, reservations, err := s.link.IngressReservationsSnapshot(ctx)
+	role, reservations, peers, err := s.link.IngressReservationsSnapshot(ctx)
 	if err != nil {
 		slog.WarnContext(ctx, "cannot read Link ingress role and reservations")
 		return LinkIngressReport{Role: "unknown"}, nil
@@ -64,7 +65,7 @@ func (s *Service) LinkIngressStatus(ctx context.Context, id Identity) (LinkIngre
 	out := LinkIngressReport{Role: role}
 	switch role {
 	case link.RoleRelay:
-		out.Relay = &IngressRelayReport{ReservationsState: "known", Reservations: reservations}
+		out.Relay = &IngressRelayReport{ReservationsState: "known", Reservations: reservations, Peers: peers}
 	case link.RoleClient:
 		var client IngressClientReport
 		if s.ingressRead == nil {

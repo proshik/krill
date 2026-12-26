@@ -65,7 +65,8 @@ func NewInstalledIngress(svc *api.Service, sessionTimeout time.Duration) *Server
 	allowed := func(name string) bool {
 		switch name {
 		case toolWhoami, toolListApps, toolAppStatus, toolAppLogs, toolListEnv,
-			toolDeployments, toolDeploymentStatus, toolAppConfig, toolSetEnv, toolLinkIngressStatus:
+			toolDeployments, toolDeploymentStatus, toolAppConfig, toolSetEnv, toolLinkIngressStatus,
+			ingressPrefix + "operation", ingressPrefix + "start", ingressPrefix + "confirm", ingressPrefix + "return":
 			return true
 		}
 		return false

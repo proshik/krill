@@ -509,6 +509,104 @@ helper is checked against the installed binary before startup.
    check and may not reach the regular panel. After `return`, check the stock
    panel directly as well as legacy gateway status, DNS and direct TLS.
 
+**Remote lifecycle (KRL-057).** The [operator API](agent-api.md#link-ingress-lifecycle-krl-057)
+is an alternative to the local reservation and trial commands, not to installing
+recovery or preparing the app. Enable the agent API on each installation and
+keep a separate trusted management path and root recovery access. Do not rely
+on the gateway being switched to reach the control plane. The relay's
+`ChangeIngressHost` serializes with full list replacements and domain claims
+under the list and canonical host locks. It locks Link settings, checks the
+paired name and immutable peer ID under key share and locks the reservation
+before inserting or deleting one row. The transaction locks the current token,
+user and membership and rechecks expiry after the wait. A new reservation has
+no source IP filter. A matching reserve leaves its allowlist untouched; a
+different owner is never displaced.
+
+Use the installed units without overrides. The only accepted drop-in is the
+updater's root-owned `/etc/systemd/system/krill.service.d/10-krill-update.conf`
+containing exactly `[Unit]` and `StartLimitIntervalSec=0` on separate lines,
+including the final newline. Modified, additional, writable or symlinked
+overrides and any recovery unit drop-in fail preflight.
+
+On the client, `prepare` records a short-lived fingerprint of the already
+prepared replica, domain, stock gateway, helper identity, pairing and prior
+epoch. It neither creates trial keys nor starts the 75-second trial clock.
+`start` and `return` run in separately named transient systemd services outside
+`krill.service`. The installed executable takes only an internal verb and a
+server-generated dispatch ID. The worker claims the current unexpired submission
+once, within 30 seconds and for the original service invocation, under the same
+update and operator locks as local administration. It rechecks the token, live
+roles, installed units, executable and action prerequisites. Both stock gateway
+reconcilers and both start paths share a writer lock. Start rechecks the baseline
+under that lock before persisting Prepared and holds it through the switch;
+a queued reconciler rereads ownership after acquiring it. If the writer lock
+wait expires before a hold, the same buffered trigger retries after the normal
+cooldown, reading all organization networks again. A durable hold is not a
+reason to retry. A process lock cannot
+cancel a request already inside Docker. Before deploying the local stock gateway,
+Krill syncs `/var/lib/krill/ingress.stock-pending` and its parent directories.
+An unacknowledged write blocks both start paths. The next stock reconciliation
+bypasses the matching-label shortcut: only an acknowledged deployment clears
+this marker. Its newer Swarm version or replacement service ID prevents a late
+write against the old version. Do not remove the marker manually.
+
+On a stock installed client configured for preparation, both UI and API grant
+revocations check the operator lock without waiting and refuse a held journal.
+They do this under the Link settings row lock. After checking the helper image,
+start takes that row lock to drain an earlier edit and verifies the granted
+organization and app again before Prepared. No DB transaction spans service
+stop. Selection rechecks the pairing, application owner and grant under the
+host and settings locks before writing `via_relay`; clearing it for local
+recovery never needs a grant.
+
+The API worker arms independent recovery before stopping stock. Only the live
+fixed controller can confirm an API trial, against the same epoch, witnessed
+task and generation. After the final gateway checks, both confirmation and the
+return veto take short transactions locking the token, user and membership,
+check expiry against the database clock and hold those locks through the file
+writes. No network probe or systemd dispatch runs in that transaction.
+
+The root-private `operations` file beside the trial journal is sealed separately
+with the installation key and database host, port and name. Changing the
+management port, DB credentials or spelling out the default local Docker socket
+**after release** preserves history. Live epochs and prepared fingerprints still
+bind the exact configuration. Earlier receipts can be read with their original
+binding or, after release, with the authenticated journal and verified database
+provider; the next save uses the stable binding. For v2 the journal records the
+old port and advertised host, not the listen interface. If changing a custom
+interface too, first prepare on the original interface to migrate the file.
+Local emergency return does
+not require a readable receipt. Before replacing an API trial, local start must
+save its proven release in history. Keep both files if this fails.
+
+Receipts contain bounded results and actor IDs, never bearer values. Return
+persists its veto (file sync, rename and directory sync) under the transition
+lock **before** saving Draining.
+Admission and startup consult that veto even if an older trial record survives.
+Unknown ownership, unreadable records or an unresolved return do not authorize
+traffic. Management restart has its own bounded budget, independent of the
+restore request. If the worker dies, systemd runs `ingress-resume` as the
+transient unit's `ExecStopPost`. Preflight requires a finite effective
+`TimeoutStopSec` of at most four minutes for `krill.service` (normally 90 s).
+The hook has 270 s inside a 300 s systemd stop budget. It waits for the pending
+job without holding the operator lock, then locks and rechecks the current
+actor, dispatch, epoch and configuration. It can start `krill.service`, never
+cancel its stop, replay the transition or release the hold.
+Startup reads the journal: stock after release, otherwise only operation reads
+and explicit return on the original authenticated listener for a held return,
+a start interrupted before route selection or a pending trial restored by the
+watchdog. The same limited API is available when an otherwise valid confirmed
+API epoch cannot restore its exact application task outside handoff or rotation.
+Krill records proof loss before serving it and never adopts the replacement.
+Expiry alone never releases ownership. The watchdog restores without
+PostgreSQL or the receipt file; only API trials request management restart.
+The restricted listener has no Link client, publisher, helper, login or normal
+writes. If the listener, database or credentials are unavailable, use the local
+return procedure. Do not delete either file. After release, check stock readiness
+separately:
+a disabled panel legitimately returns an empty authenticated provider object;
+this is never sufficient for a candidate gateway.
+
 **Gateway client certificate rotation.** `krill ingress status` prints
 `gateway_client_not_after` and the canonical `gateway_client_sha256`.
 This credential authenticates Traefik to the helper; it is neither the helper's
@@ -612,7 +710,8 @@ admission. The pending watchdog does not restore a confirmed journal.
 
 The [installed-ingress API allowlist](agent-api.md#agent-api-in-installed-fixed-ingress-krl-052)
 includes status, logs, safe config and draft env edits, plus the operator-only
-[Link ingress report](agent-api.md#link-ingress-diagnostics-krl-056). The report
+[Link ingress report](agent-api.md#link-ingress-diagnostics-krl-056), operation
+reads, start replay, confirmation and return. The report
 projects the authenticated journal and existing live observations separately.
 `confirmed` in the journal means ownership, not current admission. An `open`
 report needs the same paired session across both reads, a still-ready publisher

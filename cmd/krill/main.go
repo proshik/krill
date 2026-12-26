@@ -57,6 +57,20 @@ func main() {
 		fmt.Println("krill", buildinfo.String())
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "ingress-resume" {
+		if len(os.Args) != 3 || resumeIngressTransition(os.Args[2]) != nil {
+			slog.Error("installed ingress management restart unverified")
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "ingress-transition" {
+		if len(os.Args) != 3 || runIngressTransition(os.Args[2]) != nil {
+			slog.Error("installed ingress transition refused or interrupted")
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "ingress" {
 		os.Exit(runIngress(os.Args[2:]))
 	}
@@ -275,7 +289,7 @@ func run() error {
 	gatewayReady := false
 	if orgNets, nerr := orgNetworks(ctx, q); nerr != nil {
 		slog.Warn("could not list organization networks; leaving the gateway as it is", "err", nerr)
-	} else if rerr := traefik.Reconcile(ctx, engine, cfg.Network, orgNets, acme, panelProvider); rerr != nil {
+	} else if rerr := reconcileStockGateway(ctx, engine, cfg.Network, orgNets, acme, panelProvider); rerr != nil {
 		slog.Warn("traefik reconcile failed (continuing)", "err", rerr)
 	} else {
 		gatewayReady = true
@@ -509,6 +523,9 @@ func run() error {
 		AdvertiseAddr: cfg.AdvertiseAddr, ListenAddr: cfg.ListenAddr,
 		LinkListenAddr: cfg.LinkListenAddr, Version: buildinfo.Version, IngressRelay: cfg.IngressRelay,
 	})
+	if cfg.IngressPrepareHost != "" && inIngressUnit(ingressUnit) {
+		linkSvc.SetIngressGrantGuard(checkIngressGrantRevocation)
+	}
 	if err := linkSvc.Start(ctx); err != nil {
 		slog.Error("krill link failed to start", "err", err)
 	}
@@ -731,7 +748,10 @@ func run() error {
 	// which unmounts both surfaces (RequireAPIToken 404s) — the whole agent
 	// surface is off on an install that doesn't want it.
 	if cfg.AgentAPIEnabled {
-		app.SetAPI(api.NewAuthenticator(q, orgSvc), api.NewService(q, engine, dep))
+		service := api.NewService(q, engine, dep)
+		controller := &ingressController{cfg: cfg, pool: pool, link: linkSvc, busy: busy.reason}
+		service.SetIngressLifecycle(controller.command)
+		app.SetAPI(api.NewAuthenticator(q, orgSvc), service)
 		// An API token is a bearer credential: whoever reads one off the wire can
 		// replay it until it is revoked. Over plain HTTP a single interception —
 		// any hop between the agent and this process — is enough, so say so at
@@ -965,6 +985,12 @@ const (
 // a single deploy after a quiet period.
 func startGatewayReconciler(ctx context.Context, engine docker.Engine, q *db.Queries, baseNetwork string, acme traefik.AcmeConfig, panelProvider traefik.PanelProvider) func() {
 	trigger := make(chan struct{}, 1)
+	enqueue := func() {
+		select {
+		case trigger <- struct{}{}:
+		default: // one pending reconcile is enough
+		}
+	}
 	go func() {
 		for {
 			select {
@@ -988,8 +1014,11 @@ func startGatewayReconciler(ctx context.Context, engine docker.Engine, q *db.Que
 				slog.Warn("gateway reconcile: could not list organization networks", "err", err)
 				continue
 			}
-			if err := traefik.Reconcile(ctx, engine, baseNetwork, nets, acme, panelProvider); err != nil {
+			if err := reconcileStockGateway(ctx, engine, baseNetwork, nets, acme, panelProvider); err != nil {
 				slog.Error("gateway reconcile failed", "err", err)
+				if errors.Is(err, errGatewayWriterBusy) && ctx.Err() == nil && traefik.ReadInstalledIngressDiagnostic(ingressStateDir).Block == "gateway_not_owned" {
+					enqueue()
+				}
 			}
 			// Hold the floor for the cooldown. Triggers that arrive meanwhile
 			// stay buffered and are served by the next pass, which reads the
@@ -1001,10 +1030,5 @@ func startGatewayReconciler(ctx context.Context, engine docker.Engine, q *db.Que
 			}
 		}
 	}()
-	return func() {
-		select {
-		case trigger <- struct{}{}:
-		default: // one pending reconcile is enough
-		}
-	}
+	return enqueue
 }

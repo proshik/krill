@@ -469,7 +469,10 @@ func (g *ingressGatewayTrial) candidate(ctx context.Context, r *ingressTrialReco
 	return task, nil
 }
 
-func (g *ingressGatewayTrial) confirm(ctx context.Context, epoch, generation string, publisher *IngressPublisher, roots *x509.CertPool, direct func(context.Context) error) error {
+// IngressCommit keeps the caller's authority locked across the durable decision.
+type IngressCommit func(context.Context, func() error) error
+
+func (g *ingressGatewayTrial) confirm(ctx context.Context, epoch, generation string, publisher *IngressPublisher, roots *x509.CertPool, commit IngressCommit, direct func(context.Context) error) error {
 	if publisher == nil || generation == "" || direct == nil {
 		return errors.New("ingress trial confirmation needs generation and direct route evidence")
 	}
@@ -516,8 +519,20 @@ func (g *ingressGatewayTrial) confirm(ctx context.Context, epoch, generation str
 		if err != nil || after != witness || !time.Now().Before(r.Deadline) {
 			return errTrialChanged
 		}
-		r.Phase = ingressTrialConfirmed
-		return g.save(r)
+		save := func() error {
+			if err := pending(r); err != nil {
+				return err
+			}
+			r.Phase = ingressTrialConfirmed
+			return g.save(r)
+		}
+		if commit != nil {
+			return commit(ctx, save)
+		}
+		if r.Installed != nil && r.Installed.OperationID != "" {
+			return errTrialPhase
+		}
+		return save()
 	})
 }
 

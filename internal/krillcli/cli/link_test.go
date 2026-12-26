@@ -7,6 +7,37 @@ import (
 	"testing"
 )
 
+func TestIngressLifecycleCLI(t *testing.T) {
+	const id = "00000000000000000000000000000001"
+	for _, tc := range []struct {
+		args       []string
+		path, body string
+	}{
+		{[]string{"reserve", "app.example.test", "peer", "--expected-peer-id", "9007199254740993"}, "reserve", `{"host":"app.example.test","peer":"peer","expected_peer_id":9007199254740993}`},
+		{[]string{"prepare", "--request-id", id, "--expected-head", "none"}, "prepare", `{"request_id":"` + id + `","expected_head":"none"}`},
+		{[]string{"return", id, "--attempt", "2"}, "return", `{"operation_id":"` + id + `","attempt":2}`},
+		{[]string{"operation", id}, "operations/" + id, ""},
+	} {
+		code, out, stderr, n := runCLI(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/link/ingress/"+tc.path {
+				t.Errorf("wrong path %s", r.URL.Path)
+			}
+			if tc.body != "" {
+				var got, want map[string]json.RawMessage
+				if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&got) != nil || json.Unmarshal([]byte(tc.body), &want) != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("wrong request %s %s", r.Method, got)
+				}
+			} else if r.Method != "GET" {
+				t.Errorf("operation: %s", r.Method)
+			}
+			writeJSON(w, 202, `{"state":"submitted"}`)
+		}, append([]string{"link", "ingress"}, tc.args...)...)
+		if code != 0 || out == "" || n != 1 {
+			t.Fatalf("%v: code=%d requests=%d %s", tc.args, code, n, stderr)
+		}
+	}
+}
+
 func TestLinkIngressStatusPrintsFullReportWithoutRetry(t *testing.T) {
 	for name, body := range map[string]string{
 		"client": `{"role":"client","client":{"domain":"app.example.test","gateway_phase":"confirmed","ownership_source":"journal","confirmation":{"source":"journal","freshness":"unknown"},"admission":{"state":"unknown","reason":"proof_stale"}}}`,

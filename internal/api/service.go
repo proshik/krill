@@ -18,12 +18,13 @@ import (
 // adapter (Task 9) both call through these same methods and map the results
 // (and the *Error values returned on failure) onto their own transport shape.
 type Service struct {
-	q             *db.Queries
-	engine        docker.Engine
-	dep           *deploy.Deployer
-	ingressDeploy func(context.Context, db.Application, string) (int64, error)
-	ingressRead   installedIngressReader
-	prov          Provisioner // creating operations; nil answers unavailable
+	q                *db.Queries
+	engine           docker.Engine
+	dep              *deploy.Deployer
+	ingressDeploy    func(context.Context, db.Application, string) (int64, error)
+	ingressRead      installedIngressReader
+	ingressLifecycle IngressLifecycle
+	prov             Provisioner // creating operations; nil answers unavailable
 
 	// Optional collaborators the server wires (SetAPI); each one missing
 	// leaves its field out of an answer or its operation unavailable.

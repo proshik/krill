@@ -15,6 +15,7 @@ import (
 )
 
 var (
+	ErrIngressOperator  = errors.New("ingress operator rights unavailable")
 	ErrIngressRelayOnly = errors.New("ingress reservations require the relay role")
 	ErrIngressDuplicate = errors.New("duplicate ingress host")
 	ErrIngressPeer      = errors.New("unknown ingress peer")
@@ -73,32 +74,8 @@ func (s *Store) ReplaceIngressHosts(ctx context.Context, hosts []IngressHost) er
 		if err := lockKeys(ctx, tx, slices.Compact(keys)); err != nil {
 			return err
 		}
-		// ReserveLinkHost takes its host lock before the settings row too.
-		settings, err := q.LockLinkSettings(ctx)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := checkIngressClaims(ctx, q, want); err != nil {
 			return err
-		}
-		if settings.Role != "relay" {
-			return ErrIngressRelayOnly
-		}
-		panelRow, err := q.GetPanelGateway(ctx)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		for _, host := range want {
-			switch {
-			case settings.LinkHost != nil && strings.EqualFold(*settings.LinkHost, host):
-				return &ConflictError{Key: KeyReservedLink}
-			case panelRow.State != "off" && strings.EqualFold(panelRow.Host, host):
-				return &ConflictError{Key: KeyReservedPanel}
-			}
-			n, err := q.CountLinkHostDomains(ctx, host)
-			if err != nil {
-				return err
-			}
-			if n > 0 {
-				return &ConflictError{Key: KeyHostTaken}
-			}
 		}
 		peers, err := q.LockLinkIngressPeers(ctx, names)
 		if err != nil {
@@ -121,6 +98,135 @@ func (s *Store) ReplaceIngressHosts(ctx context.Context, hosts []IngressHost) er
 			}
 		}
 		return q.DeleteLinkIngressHostsExcept(ctx, want)
+	})
+}
+
+// Take the settings row after the host locks, as ReserveLinkHost does.
+func checkIngressClaims(ctx context.Context, q *db.Queries, want []string) error {
+	settings, err := q.LockLinkSettings(ctx)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if settings.Role != "relay" {
+		return ErrIngressRelayOnly
+	}
+	panelRow, err := q.GetPanelGateway(ctx)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	for _, host := range want {
+		switch {
+		case settings.LinkHost != nil && strings.EqualFold(*settings.LinkHost, host):
+			return &ConflictError{Key: KeyReservedLink}
+		case panelRow.State != "off" && strings.EqualFold(panelRow.Host, host):
+			return &ConflictError{Key: KeyReservedPanel}
+		}
+		n, err := q.CountLinkHostDomains(ctx, host)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return &ConflictError{Key: KeyHostTaken}
+		}
+	}
+	return nil
+}
+
+func (s *Store) ChangeIngressHost(ctx context.Context, host, peer string, expected int64, reserve bool, authorize func(context.Context, db.DBTX) bool) (bool, error) {
+	host, err := panel.NormalizeHost(host)
+	if err != nil {
+		return false, err
+	}
+	var changed bool
+	err = s.inTx(ctx, func(tx pgx.Tx, q *db.Queries) error {
+		if err := lockKeys(ctx, tx, []string{ingressListLock, hostLockKey(host)}); err != nil {
+			return err
+		}
+		var want []string
+		if reserve {
+			want = []string{host}
+		}
+		if err := checkIngressClaims(ctx, q, want); err != nil {
+			return err
+		}
+		peers, err := q.LockLinkIngressPeers(ctx, []string{peer})
+		if err != nil {
+			return err
+		}
+		if len(peers) != 1 || peers[0].ID != expected {
+			return ErrIngressPeer
+		}
+		var owner int64
+		err = tx.QueryRow(ctx, `SELECT peer_id FROM link_ingress_hosts WHERE host=$1 FOR UPDATE`, host).Scan(&owner)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if !authorize(ctx, tx) {
+			return ErrIngressOperator
+		}
+		if err == nil && owner != expected {
+			return &ConflictError{Key: KeyReservedLink}
+		}
+		if reserve == (err == nil) {
+			return nil
+		}
+		stmt := `DELETE FROM link_ingress_hosts WHERE host=$1 AND peer_id=$2`
+		if reserve {
+			stmt = `INSERT INTO link_ingress_hosts(host,peer_id) VALUES ($1,$2)`
+		}
+		tag, err := tx.Exec(ctx, stmt, host, expected)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrIngressPeer
+		}
+		changed = true
+		return nil
+	})
+	return changed && err == nil, err
+}
+
+// Unlike a general host selection, installed ingress may never extend to a new sibling claim.
+func (s *Store) SetFixedIngress(ctx context.Context, host string, domainID, appID, orgID int64, enabled bool) error {
+	return s.inHostTx(ctx, host, func(q *db.Queries) error {
+		if enabled {
+			settings, err := q.LockLinkSettings(ctx)
+			if err != nil {
+				return err
+			}
+			app, err := q.GetLinkEgressAppPath(ctx, appID)
+			if err != nil {
+				return err
+			}
+			granted, err := q.LinkOrgGranted(ctx, orgID)
+			if err != nil {
+				return err
+			}
+			if !settings.PairedAt.Valid || app.OrgID != orgID || !granted {
+				return ErrViaRelayUnavailable
+			}
+		}
+		claims, err := q.ListDomainClaimsByHost(ctx, host)
+		if err != nil {
+			return err
+		}
+		if len(claims) != 1 || claims[0].ID != domainID || claims[0].ApplicationID != appID {
+			return ErrViaRelayUnavailable
+		}
+		if enabled {
+			d, err := q.GetDomain(ctx, domainID)
+			if err != nil {
+				return err
+			}
+			if !d.Tls || !d.Exposed || d.RedirectToPrimary || d.Paths != "" || d.AllowedIps != "" || d.BasicAuthUsers != "" || d.ViaRelay {
+				return ErrViaRelayUnavailable
+			}
+			if err := reservedErr(ctx, q, host); err != nil {
+				return err
+			}
+		}
+		return q.SetDomainViaRelayByHost(ctx, db.SetDomainViaRelayByHostParams{Host: host, ViaRelay: enabled})
 	})
 }
 

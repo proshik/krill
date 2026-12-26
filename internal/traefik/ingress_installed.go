@@ -51,6 +51,11 @@ type InstalledIngressApp struct {
 }
 
 type InstalledIngressPlan struct {
+	OperationID                          string `json:",omitempty"`
+	StartDispatch                        string `json:",omitempty"`
+	ManagementBinding                    string `json:",omitempty"`
+	PendingTask                          string `json:",omitempty"`
+	PendingGeneration                    string `json:",omitempty"`
 	Baseline                             LegacyIngressGateway
 	Host, LegacyURL, CandidateURL, Token string
 	Graph, Leaf                          [32]byte
@@ -271,7 +276,8 @@ func (v InstalledIngressView) GuardGraph(plain []byte) ([]byte, error) {
 }
 
 type InstalledIngressTrial struct {
-	trial *ingressGatewayTrial
+	trial      *ingressGatewayTrial
+	returnHeld func(operationID, epoch string) bool
 	// Accessed under the journal transition lock.
 	admittedEpoch, admittedGeneration, lostEpoch string
 	targetMu                                     sync.Mutex
@@ -534,7 +540,7 @@ func (r InstalledGatewayRotation) canonical() [32]byte {
 func (t *InstalledIngressTrial) BeginGatewayRotation(ctx context.Context, v InstalledIngressView, next [32]byte, until time.Time) error {
 	return t.trial.txn(ctx, func(ctx context.Context, r *ingressTrialRecord) error {
 		i := r.Installed
-		if !sameRotationBinding(r, v) || i.Rotation != nil || next == ([32]byte{}) || next == i.App.GatewayCert || !time.Now().Before(until) {
+		if !sameRotationBinding(r, v) || t.returnFenced(r) || i.Rotation != nil || next == ([32]byte{}) || next == i.App.GatewayCert || !time.Now().Before(until) {
 			return errTrialPhase
 		}
 		task, err := t.appGatewayTask(ctx, r)
@@ -740,7 +746,16 @@ func (t *InstalledIngressTrial) AppWitness(ctx context.Context, epoch string, gr
 
 var errAppProofLost = errors.New("installed ingress gateway proof is lost; use krill ingress return")
 
+func (t *InstalledIngressTrial) SetReturnFence(held func(string, string) bool) { t.returnHeld = held }
+
+func (t *InstalledIngressTrial) returnFenced(r *ingressTrialRecord) bool {
+	return r.Installed.OperationID != "" && (t.returnHeld == nil || t.returnHeld(r.Installed.OperationID, r.Epoch))
+}
+
 func (t *InstalledIngressTrial) checkAppAdmission(r *ingressTrialRecord) error {
+	if t.returnFenced(r) {
+		return errTrialPhase
+	}
 	if r.Installed.GatewayProofLost || t.lostEpoch == r.Epoch || (r.Installed.GatewayAdmissionRunning && t.admittedEpoch != r.Epoch) {
 		return errAppProofLost
 	}
@@ -985,7 +1000,7 @@ func (t *InstalledIngressTrial) WitnessAppHandoff(ctx context.Context, v Install
 	return err
 }
 
-func (t *InstalledIngressTrial) ConfirmApp(ctx context.Context, v InstalledIngressView, graph []byte, direct func(context.Context) error) error {
+func (t *InstalledIngressTrial) ConfirmApp(ctx context.Context, v InstalledIngressView, graph []byte, commit IngressCommit, direct func(context.Context) error) error {
 	generation, err := v.appGeneration(graph)
 	if err != nil {
 		return err
@@ -1007,13 +1022,16 @@ func (t *InstalledIngressTrial) ConfirmApp(ctx context.Context, v InstalledIngre
 		if err != nil {
 			return err
 		}
+		if i := r.Installed; i.OperationID != "" && (i.OperationID != v.Plan.OperationID || i.PendingTask != task || i.PendingGeneration != generation || t.returnFenced(r)) {
+			return errTrialChanged
+		}
 		// Save the exact witness before confirmation can enable admission.
 		r.Installed.GatewayTask = task
 		return t.trial.save(r)
 	}); err != nil {
 		return err
 	}
-	return t.trial.confirm(ctx, v.Epoch, generation, &IngressPublisher{host: v.Plan.Host, key: v.key}, roots, func(ctx context.Context) error {
+	return t.trial.confirm(ctx, v.Epoch, generation, &IngressPublisher{host: v.Plan.Host, key: v.key}, roots, commit, func(ctx context.Context) error {
 		if err := direct(ctx); err != nil {
 			return err
 		}

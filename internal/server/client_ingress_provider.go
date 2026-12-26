@@ -82,6 +82,7 @@ func InstalledIngressHTTP(pool *pgxpool.Pool, publisher *traefik.IngressSnapshot
 			r.Use(s.RequireAPIToken)
 			r.Get("/whoami", s.apiWhoami)
 			r.Get("/link/ingress", linkRead(s.apiSvc.LinkIngressStatus))
+			s.mountIngressCommands(r, "start", "confirm", "return")
 			r.Get("/apps", s.apiListApps)
 			r.Get("/apps/", s.apiListApps)
 			r.Get("/deployments/{deployID}", s.apiDeploymentStatus)
@@ -213,6 +214,18 @@ func (s *Server) clientIngressConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) clientIngressGraph(ctx context.Context) (map[string]any, error) {
+	return s.ingressGraph(ctx, false)
+}
+
+func CheckFixedIngressRoutes(ctx context.Context, pool *pgxpool.Pool, tokens panel.Tokens, backends *ClientIngressBackends) error {
+	s := &Server{}
+	s.panel.tokens, s.panel.upstream = tokens, backends.PanelUpstream
+	s.panel.ingress = &clientIngressProvider{pool: pool, backends: backends}
+	_, err := s.ingressGraph(ctx, true)
+	return err
+}
+
+func (s *Server) ingressGraph(ctx context.Context, preparing bool) (map[string]any, error) {
 	type scopedApp struct {
 		orgID, id int64
 		domains   []db.Domain
@@ -264,7 +277,7 @@ func (s *Server) clientIngressGraph(ctx context.Context) (map[string]any, error)
 			if !fixed || id == options.Fixed.AppID {
 				if fixed {
 					if item.orgID != options.Fixed.OrgID || len(item.domains) != 1 || item.domains[0].ID != options.DomainID ||
-						!item.domains[0].ViaRelay || !FixedIngressDomain(item.domains[0], options.Host) {
+						item.domains[0].ViaRelay == preparing || !FixedIngressDomain(item.domains[0], options.Host) {
 						return errors.New("installed ingress no longer owns the selected domain")
 					}
 					selected = true
@@ -305,6 +318,9 @@ func (s *Server) clientIngressGraph(ctx context.Context) (map[string]any, error)
 		if err != nil {
 			return nil, err
 		}
+	}
+	if preparing {
+		return nil, nil
 	}
 	for _, item := range input {
 		app := traefik.HTTPApp{Name: docker.ServiceName(item.id), Domains: deploy.TraefikDomains(item.domains)}

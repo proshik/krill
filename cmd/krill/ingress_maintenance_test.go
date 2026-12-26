@@ -25,6 +25,26 @@ import (
 	"github.com/proshik/krill/internal/traefik"
 )
 
+func TestIngressStockReadinessWithPanelOff(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(panel.ProviderHeader) != "fixture" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintln(w, `{}`)
+	}))
+	defer ts.Close()
+	if err := verifyStockProvider(t.Context(), ts.URL, "fixture", true); err != nil {
+		t.Fatal(err)
+	}
+	if verifyStockProvider(t.Context(), ts.URL, "wrong", true) == nil || verifyStockProvider(t.Context(), ts.URL, "fixture", false) == nil {
+		t.Fatal("empty response accepted for wrong credential or enabled panel")
+	}
+	if _, err := fetchIngressGraph(t.Context(), ts.URL, "fixture"); err == nil {
+		t.Fatal("empty candidate graph accepted")
+	}
+}
+
 func TestIngressPreparationRefusesNonLocalDockerBeforeStartup(t *testing.T) {
 	logger := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(logger) })

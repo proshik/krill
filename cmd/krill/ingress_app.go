@@ -55,7 +55,6 @@ func openIngressDB(ctx context.Context, cfg config.Config, plan traefik.Installe
 	if err != nil || upstream+panel.ProviderPath != plan.LegacyURL || !ingressUsesLocalDocker(cfg.DockerHost) || cfg.SecretKey == "" {
 		return nil, tokens, "", errors.New("ingress requires the running installation's local provider, Docker and encryption configuration")
 	}
-	secret.Init(cfg.SecretKey)
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return nil, tokens, "", errors.New("cannot open the installed ingress database")
@@ -438,7 +437,7 @@ func installedIngressACME(cfg config.Config) (*traefik.InstalledIngressACME, err
 	return traefik.NewInstalledIngressACME(cfg.IngressACMEDirectory, roots, cfg.IngressACMETestHours)
 }
 
-func readFixedIngressPlan(ctx context.Context, api *client.Client, cfg config.Config) (traefik.InstalledIngressPlan, error) {
+func inspectFixedIngressPlan(ctx context.Context, api *client.Client, cfg config.Config) (traefik.InstalledIngressPlan, error) {
 	plan, err := readLegacyIngressProvider(ctx, api)
 	if err != nil {
 		return plan, err
@@ -460,7 +459,7 @@ func readFixedIngressPlan(ctx context.Context, api *client.Client, cfg config.Co
 	if !localIngressHost(cfg.AdvertiseAddr) {
 		return plan, errors.New("fixed ingress requires a local advertised address")
 	}
-	binary, err := verifyIngressImage(ctx, api, cfg.IngressHelperImage)
+	binary, err := ingressImage(ctx, api, cfg.IngressHelperImage)
 	if err != nil {
 		return plan, err
 	}
@@ -474,12 +473,17 @@ func readFixedIngressPlan(ctx context.Context, api *client.Client, cfg config.Co
 			return plan, err
 		}
 	}
-	cert, err := newIngressAppCredential()
-	if err != nil {
-		return plan, err
-	}
-	plan.App = &traefik.InstalledIngressApp{Binding: b, DomainID: domain.ID, Binary: binary, ImageID: cfg.IngressHelperImage, GatewayCert: cert, Address: net.JoinHostPort(cfg.AdvertiseAddr, "443")}
+	plan.App = &traefik.InstalledIngressApp{Binding: b, DomainID: domain.ID, Binary: binary, ImageID: cfg.IngressHelperImage, Address: net.JoinHostPort(cfg.AdvertiseAddr, "443")}
 	return plan, nil
+}
+
+func completeFixedIngressPlan(ctx context.Context, api *client.Client, plan *traefik.InstalledIngressPlan) error {
+	binary, err := verifyIngressImage(ctx, api, plan.App.ImageID)
+	if err != nil || binary != plan.App.Binary {
+		return errors.New("cannot verify installed helper image")
+	}
+	plan.App.GatewayCert, err = newIngressAppCredential()
+	return err
 }
 
 func observeIngressApp(ctx context.Context, host string, roots *x509.CertPool) ([32]byte, error) {
@@ -517,8 +521,7 @@ func setIngressAppRoute(ctx context.Context, cfg config.Config, plan traefik.Ins
 			return errors.New("fixed ingress route changed before selection")
 		}
 	}
-	_, err = hostshare.NewStore(pool).SetViaRelay(ctx, plan.App.DomainID, enabled)
-	return err
+	return hostshare.NewStore(pool).SetFixedIngress(ctx, plan.Host, plan.App.DomainID, plan.App.Binding.AppID, plan.App.Binding.OrgID, enabled)
 }
 
 func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config.Config, t *traefik.InstalledIngressTrial, v traefik.InstalledIngressView) error {
@@ -574,6 +577,18 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 	if err != nil {
 		return err
 	}
+	if v.Deploy == nil {
+		got, err := verifyFixedIngressTask(boot, api, prep, worker, domain, org, plan.Baseline)
+		if err != nil || got != b {
+			if v.Phase == traefik.InstalledIngressConfirmed && plan.OperationID != "" && v.Rotation == nil && v.Handoff == "" {
+				if err := t.FenceUnavailableApp(boot, v.Epoch, plan.OperationID); err != nil {
+					return err
+				}
+				return errIngressTargetUnavailable
+			}
+			return errors.Join(errors.New("fixed ingress cannot restore the sealed application task"), err)
+		}
+	}
 	pub := t.AppPublisher(v, "", "")
 	local, cancel := context.WithCancel(ctx)
 	handoff := &fixedIngressHandoff{ctx: local, api: api, pool: pool, trial: t, view: v, publisher: pub,
@@ -590,10 +605,6 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 		}
 	}()
 	if v.Deploy == nil {
-		got, err := verifyFixedIngressTask(boot, api, prep, worker, domain, org, plan.Baseline)
-		if err != nil || got != b {
-			return errors.Join(errors.New("fixed ingress cannot restore the sealed application task"), err)
-		}
 		if v.Rotation != nil {
 			if err := handoff.recoverGatewayRotation(boot); err != nil {
 				return err
@@ -693,6 +704,8 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 		deployAPI = krillapi.NewService(db.New(pool), engine, nil)
 		deployAPI.SetStopping(local)
 		deployAPI.SetIngressDeploy(handoff.enqueue)
+		controller := &ingressController{cfg: cfg, pool: pool, link: linkSvc, trial: t, steady: handoff.steadyHelper}
+		deployAPI.SetIngressLifecycle(controller.command)
 	}
 	upstream, err := url.Parse(plan.LegacyURL)
 	if err != nil {
