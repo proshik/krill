@@ -22,6 +22,9 @@ type UpdatesView struct {
 	Supported      bool
 	UnsupportedKey string // "update.unsupported.<code>"
 	BusyKey        string // "update.busy.<reason>" when busy, else ""
+	InstallReason  string // localized, verified release text, never a command
+	InstallHint    string
+	InstallCommand string
 	StateLine      string // "update.state.<on|off|paused>": is Krill's state backed up first
 	Phase          string // installer status phase
 	PhaseActive    bool
@@ -119,13 +122,27 @@ templ Updates(org db.Organization, role string, v UpdatesView) {
 				<section class="sec" aria-labelledby="inst-h">
 					<h3 id="inst-h">{ i18n.Tf(ctx, "update.available", v.Latest) }</h3>
 					@updateBlockedReason(v)
-					if v.StateLine != "" {
-						@updateStateLine(org.ID, v.StateLine)
+					if v.CheckErr != "" {
+						<p class="hint">{ i18n.T(ctx, "update.check_again") }</p>
+					} else if v.InstallReason != "" {
+						<div class="callout callout--warn">
+							<div class="callout-body">
+								<p><b>{ i18n.T(ctx, "update.installer_required") }</b> { v.InstallReason }</p>
+								<p>{ v.InstallHint }</p>
+								if v.InstallCommand != "" {
+									<code>{ v.InstallCommand }</code>
+								}
+							</div>
+						</div>
+					} else {
+						if v.StateLine != "" {
+							@updateStateLine(org.ID, v.StateLine)
+						}
+						<form method="post" hx-boost="false" action={ templ.SafeURL(updatesPath(org.ID) + "/install") } data-confirm={ i18n.Tf(ctx, "update.confirm.install", v.Latest) } data-ok={ i18n.T(ctx, "update.install") } data-kind="primary" onsubmit="return krillConfirm(this)">
+							<input type="hidden" name="tag" value={ v.Latest }/>
+							<button type="submit" class="btn btn--primary" disabled?={ v.blocked() }>{ i18n.Tf(ctx, "update.install_to", v.Latest) }</button>
+						</form>
 					}
-					<form method="post" hx-boost="false" action={ templ.SafeURL(updatesPath(org.ID) + "/install") } data-confirm={ i18n.Tf(ctx, "update.confirm.install", v.Latest) } data-ok={ i18n.T(ctx, "update.install") } data-kind="primary" onsubmit="return krillConfirm(this)">
-						<input type="hidden" name="tag" value={ v.Latest }/>
-						<button type="submit" class="btn btn--primary" disabled?={ v.blocked() }>{ i18n.Tf(ctx, "update.install_to", v.Latest) }</button>
-					</form>
 				</section>
 			} else if v.Latest != "" {
 				<p class="hint">{ i18n.T(ctx, "update.up_to_date") }</p>

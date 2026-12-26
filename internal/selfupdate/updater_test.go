@@ -114,16 +114,18 @@ type harness struct {
 	bin, prev, pending      string
 	origBin                 os.FileInfo
 
-	mu            sync.Mutex
-	asset         []byte
-	checksums     string
-	contentLength string        // overrides the asset's Content-Length header when set
-	block         chan struct{} // when set, the checksums handler waits for it to close
-	stagedOut     string        // what the staged binary prints for --version
-	prevOut       string        // what <bin>.prev prints for --version
-	execCalls     int
-	stagedSeen    []byte      // content of the staged binary when it was smoke-tested
-	stagedMode    os.FileMode // its mode at that moment
+	mu                 sync.Mutex
+	asset              []byte
+	checksums          string
+	requirements       string
+	requirementsStatus int           // overrides the redirect to a release object
+	contentLength      string        // overrides the asset's Content-Length header when set
+	block              chan struct{} // when set, the checksums handler waits for it to close
+	stagedOut          string        // what the staged binary prints for --version
+	prevOut            string        // what <bin>.prev prints for --version
+	execCalls          int
+	stagedSeen         []byte      // content of the staged binary when it was smoke-tested
+	stagedMode         os.FileMode // its mode at that moment
 }
 
 func sha256Hex(b []byte) string {
@@ -162,6 +164,27 @@ func newHarness(t *testing.T) *harness {
 	// a client that stops following redirects fails every install.
 	prefix := "/" + testRepo + "/releases/download/" + testTag + "/"
 	mux := http.NewServeMux()
+	mux.Handle("/"+testRepo+"/releases/latest", redirectTo(http.StatusFound, "/"+testRepo+"/releases/tag/"+testTag))
+	mux.HandleFunc(prefix+"requirements.json", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.requirementsStatus != 0 {
+			w.Header().Set("Location", "/missing")
+			w.WriteHeader(h.requirementsStatus)
+			_, _ = w.Write([]byte(h.requirements))
+			return
+		}
+		if h.requirements == "" {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/objects/requirements.json", http.StatusFound)
+	})
+	mux.HandleFunc("/objects/requirements.json", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		_, _ = w.Write([]byte(h.requirements))
+	})
 	for _, name := range []string{"checksums.txt", "krill-linux-amd64"} {
 		mux.Handle(prefix+name, http.RedirectHandler("/objects/"+name+"?signature=abc", http.StatusFound))
 	}
@@ -189,6 +212,7 @@ func newHarness(t *testing.T) *harness {
 
 	h.checker = NewChecker(testRepo, 0, true)
 	h.checker.current = testCurrent
+	h.checker.baseURL = srv.URL
 	h.checker.state.Latest = Release{Tag: testTag, URL: srv.URL + "/" + testRepo + "/releases/tag/" + testTag}
 
 	h.runner = &fakeRunner{bin: h.bin, orig: h.origBin, pending: h.pending}
@@ -374,6 +398,168 @@ func writeFile(t *testing.T, path, content string) {
 }
 
 // --- Start: the install job -------------------------------------------------
+
+func (h *harness) markRelease(since string) {
+	h.set(func() {
+		h.requirements = `{"installer_since":"` + since + `","reason":"unit changed","reason_ru":"localized reason"}`
+		h.checksums += sha256Hex([]byte(h.requirements)) + "  requirements.json\n"
+	})
+}
+
+func TestInstallerBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name, since string
+		blocked     bool
+	}{
+		{"first marked release", testTag, true},
+		{"skipped mandatory release", "v0.1.2", true},
+		{"installer already ran", testCurrent, false},
+		{"above boundary", "v0.0.9", false},
+		{"legacy release", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			if tc.since != "" {
+				h.markRelease(tc.since)
+			}
+			if _, err := h.checker.Check(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			rel, available := h.checker.Available()
+			if !available || rel.Tag != testTag {
+				t.Fatalf("missing newer release: %+v", rel)
+			}
+			if tc.since != "" && (rel.Requirements.Reason != "unit changed" || rel.Requirements.ReasonRU != "localized reason") {
+				t.Fatalf("wrong decoded reasons: %+v", rel.Requirements)
+			}
+			err := h.u.Start(testTag)
+			h.u.wg.Wait()
+			st := h.u.Status()
+			t.Logf("running=%s target=%s since=%q Start=%v phase=%s", testCurrent, testTag, tc.since, err, st.Phase)
+			if !tc.blocked {
+				if err != nil || st.Phase != PhaseRestarting {
+					t.Fatalf("expected install, got %v, %+v", err, st)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInstallerRequired) || st.Phase != PhaseIdle {
+				t.Fatal("expected synchronous installer refusal")
+			}
+			assertMissing(t, filepath.Join(h.runDir, "krill-update.lock"))
+			h.assertUntouched(t)
+		})
+	}
+}
+
+func TestInstallRechecksRequirementsBeforeStaging(t *testing.T) {
+	h := newHarness(t)
+	h.markRelease(testTag)
+	stale := filepath.Join(h.binDir, ".krill-v0.1.1.tmp")
+	writeFile(t, stale, "untouched")
+	st := h.startAndWait(t)
+	assertFailed(t, st, "install.sh")
+	assertContent(t, stale, "untouched")
+	assertSameFile(t, h.bin, h.origBin)
+	assertCmds(t, h.runner.cmds())
+	if h.execCount() != 0 {
+		t.Fatal("ran the staged binary")
+	}
+	if got := h.checker.State().Latest.Requirements; got.InstallerSince != testTag || got.Reason != "unit changed" || got.ReasonRU != "localized reason" {
+		t.Errorf("page still has stale requirements: %+v", got)
+	}
+	if err := h.u.Start(testTag); !errors.Is(err, ErrInstallerRequired) {
+		t.Fatalf("retry = %v, want installer refusal without a second job", err)
+	}
+}
+
+func TestInstallInvalidatesFailedMetadata(t *testing.T) {
+	h := newHarness(t)
+	h.markRelease(testTag)
+	h.set(func() { h.requirements += " " })
+	assertFailed(t, h.startAndWait(t), "checksum")
+	if err := h.u.Start(testTag); !errors.Is(err, ErrCheckFailed) {
+		t.Fatalf("retry after bad metadata = %v, want ErrCheckFailed", err)
+	}
+	h.set(func() { h.requirements = strings.TrimSpace(h.requirements) })
+	if _, err := h.checker.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.u.Start(testTag); !errors.Is(err, ErrInstallerRequired) {
+		t.Fatalf("retry after successful refresh = %v", err)
+	}
+}
+
+func TestInstallRecheckPreservesNewerDiscovery(t *testing.T) {
+	for _, tag := range []string{testTag, "v0.3.0"} {
+		t.Run(tag, func(t *testing.T) {
+			h := newHarness(t)
+			h.markRelease(testTag)
+			_, newer := newTestChecker(redirectTo(http.StatusFound, "/owner/repo/releases/tag/"+tag))
+			defer newer.Close()
+			h.checker.baseURL = newer.URL
+			h.checker.now = func() time.Time { return testNow }
+			// The same-tag refresh can even have the same timestamp and payload.
+			if tag == testTag {
+				if _, err := h.checker.Check(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			block := make(chan struct{})
+			h.set(func() { h.block = block })
+			if err := h.u.Start(testTag); err != nil {
+				t.Fatal(err)
+			}
+			latest, err := h.checker.Check(t.Context())
+			close(block)
+			h.u.wg.Wait()
+			if err != nil || latest.Tag != tag {
+				t.Fatalf("newer discovery: %+v, %v", latest, err)
+			}
+			if st := h.checker.State(); st.Err != nil || st.Latest != latest {
+				t.Errorf("overwrote newer discovery: %+v", st)
+			}
+			if h.u.Status().Phase != PhaseFailed || h.execCount() != 0 {
+				t.Fatal("old job continued despite a new installer requirement")
+			}
+		})
+	}
+}
+
+func TestInstallMetadataDeadline(t *testing.T) {
+	h := newHarness(t)
+	h.u.jobTimeout = 4 * time.Second
+	h.u.metadataTimeout = 300 * time.Millisecond
+	stalled := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/owner/repo/releases/download/"+testTag+"/checksums.txt", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(h.checksums))
+	})
+	mux.HandleFunc("/owner/repo/releases/download/"+testTag+"/requirements.json", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("{"))
+		w.(http.Flusher).Flush()
+		close(stalled)
+		<-r.Context().Done()
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	h.u.baseURL = srv.URL
+	start := time.Now()
+	st := h.startAndWait(t)
+	select {
+	case <-stalled:
+	default:
+		t.Fatal("did not reach the stalled response body")
+	}
+	if !errors.Is(st.Err, context.DeadlineExceeded) || time.Since(start) >= h.u.jobTimeout {
+		t.Fatalf("stalled metadata used the job budget: %v after %s", st.Err, time.Since(start))
+	}
+	lock, err := lockHostUpdates(h.runDir)
+	if err != nil {
+		t.Fatalf("host lock not released: %v", err)
+	}
+	lock.Close()
+	h.assertUntouched(t)
+}
 
 func TestStart_Success(t *testing.T) {
 	h := newHarness(t)
@@ -851,6 +1037,9 @@ func TestConfirmStartup_ReportsBeforeStoppingTheTimer(t *testing.T) {
 			h.runner.onRun = func(cmd string) {
 				if cmd == stopTimerCmd {
 					_, ok := h.u.LastResult()
+					if h.u.InstallerState() != InstallerWait {
+						t.Error("installer guidance not paused while stopping the revert timer")
+					}
 					atStop = append(atStop, ok)
 				}
 			}
@@ -1894,7 +2083,7 @@ func TestConfirmStartup_ChecksLatestRightAway(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			hits := make(chan struct{}, 4)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(legacyRelease(func(w http.ResponseWriter, r *http.Request) {
 				hits <- struct{}{}
 				w.Header().Set("Location", "/"+testRepo+"/releases/tag/v0.3.0")
 				w.WriteHeader(http.StatusFound)

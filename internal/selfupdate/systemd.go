@@ -41,6 +41,52 @@ func (u *Updater) Supported() (bool, string) {
 	return true, ""
 }
 
+type InstallerState int
+
+const (
+	InstallerUnknown InstallerState = iota
+	InstallerWait
+	InstallerContainer
+	InstallerHost
+)
+
+// InstallerState is deliberately stricter than Supported. A custom systemd
+// service can swap binaries, but install.sh might create a second instance.
+func (u *Updater) InstallerState() InstallerState {
+	u.mu.Lock()
+	busy := u.claimed || u.status.Phase.Active()
+	u.mu.Unlock()
+	if busy || markerExists(u.markerPath(pendingMarkerName)) || markerExists(u.markerPath(rolledbackMarkerName)) || markerExists(u.markerPath(revertedMarkerName)) {
+		return InstallerWait
+	}
+	for _, path := range []string{".dockerenv", "run/.containerenv"} {
+		if _, err := fs.Lstat(u.hostFS, path); err == nil {
+			return InstallerContainer
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return InstallerUnknown
+		}
+	}
+	if ok, _ := u.underSystemd(); !ok || u.binPath != "/usr/local/bin/krill" {
+		return InstallerUnknown
+	}
+	// The updater's fallback unit name is not proof of a stock installation.
+	group, err := fs.ReadFile(u.hostFS, "proc/self/cgroup")
+	if err != nil || unitFromCgroup(string(group)) != "krill.service" {
+		return InstallerUnknown
+	}
+	const unitPath = "etc/systemd/system/krill.service"
+	for _, path := range []string{"etc/krill/krill.env", unitPath} {
+		if fi, err := fs.Lstat(u.hostFS, path); err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+			return InstallerUnknown
+		}
+	}
+	unit, err := fs.ReadFile(u.hostFS, unitPath)
+	if err != nil || !bytes.Contains(unit, []byte("\nEnvironmentFile=/etc/krill/krill.env\n")) || !bytes.Contains(unit, []byte("\nExecStart=/usr/local/bin/krill\n")) {
+		return InstallerUnknown
+	}
+	return InstallerHost
+}
+
 // underSystemd reports whether this is a Linux process started by systemd
 // (INVOCATION_ID set and parented to PID 1) running as root, with the reason
 // codes "os", "systemd" and "root". It is the part of Supported that does not

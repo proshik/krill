@@ -104,11 +104,28 @@ jobs:
             done
           done
 
-          # install.sh reads this file with `awk '$2==a'` over BARE asset
-          # names and fails closed when its entry is missing, so the server
-          # assets must keep both their names and their format here. Extra
-          # lines for the CLI tarballs are harmless to that lookup.
-          (cd dist && sha256sum krill-linux-* krill-cli_*.tar.gz > checksums.txt)
+      - name: Package release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: assets
+        run: |
+          # Keep bare names for install.sh's checksum lookup.
+          extra=()
+          marker=.github/requirements.json
+          if [[ -f "$marker" ]]; then
+            test "$(wc -c < "$marker")" -le 4096
+            since=$(jq -ers '
+              select(length == 1) | .[0] |
+              select(keys == ["installer_since", "reason", "reason_ru"]) |
+              select([.reason, .reason_ru] | all(type == "string" and test("\\S"))) |
+              .installer_since | select(test("^v(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}\\z"))
+            ' "$marker")
+            printf '%s\n' "$since" "$GITHUB_REF_NAME" | sort -V -C
+            install -m 0644 "$marker" dist/requirements.json
+            extra+=(requirements.json)
+            echo 'requirements=dist/requirements.json' >> "$GITHUB_OUTPUT"
+            echo "notice=Upgrading from before $since requires re-running install.sh." >> "$GITHUB_OUTPUT"
+          fi
+          (cd dist && sha256sum krill-linux-* krill-cli_*.tar.gz "${extra[@]}" > checksums.txt)
 
       # Only on a v*.*.* tag push. Skipped for workflow_dispatch (no tag).
       # Attaches the installer binaries + checksums so install.sh can fetch
@@ -121,8 +138,10 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: true
+          body: ${{ steps.assets.outputs.notice }}
           files: |
             dist/krill-linux-amd64
             dist/krill-linux-arm64
             dist/krill-cli_*.tar.gz
             dist/checksums.txt
+            ${{ steps.assets.outputs.requirements }}
