@@ -285,6 +285,7 @@ func (s *Server) SetAPI(a *api.Authenticator, svc *api.Service) {
 		svc.SetResourceDefaults(s.cfg.DefaultMemoryLimit, s.cfg.DefaultCPULimit)
 		svc.SetBackups(apiBackups{s: s})
 		svc.SetGateway(apiGateway{s: s})
+		svc.SetDomainSettings(s.domainSettings)
 		svc.SetLink(s.link, s.egressGate)
 		s.mcpHandler = mcpsrv.New(svc, &s.stateBackupAPI, s.cfg.MCPSessionTimeout).Handler()
 	}

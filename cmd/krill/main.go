@@ -132,6 +132,20 @@ func setupLogging(level, format string) {
 	slog.SetDefault(slog.New(h))
 }
 
+func newStockAPI(q *db.Queries, engine docker.Engine, dep *deploy.Deployer, installed bool, lockPath, stateDir string) *api.Service {
+	service := api.NewService(q, engine, dep)
+	if installed {
+		service.SetDomainWriteLock(func(ctx context.Context) (func(), error) {
+			lock, err := gatewayWriterLock(ctx, lockPath, stateDir)
+			if err != nil {
+				return nil, err
+			}
+			return func() { lock.Close() }, nil
+		})
+	}
+	return service
+}
+
 func run() error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -748,7 +762,7 @@ func run() error {
 	// which unmounts both surfaces (RequireAPIToken 404s) — the whole agent
 	// surface is off on an install that doesn't want it.
 	if cfg.AgentAPIEnabled {
-		service := api.NewService(q, engine, dep)
+		service := newStockAPI(q, engine, dep, inIngressUnit(ingressUnit), gatewayLockPath, ingressStateDir)
 		controller := &ingressController{cfg: cfg, pool: pool, link: linkSvc, busy: busy.reason}
 		service.SetIngressLifecycle(controller.command)
 		app.SetAPI(api.NewAuthenticator(q, orgSvc), service)

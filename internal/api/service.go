@@ -36,6 +36,8 @@ type Service struct {
 	backups         Backups
 	gateway         Gateway
 	domains         domainProbe
+	domainSettings  DomainSettingsBackend
+	domainWriteLock func(context.Context) (func(), error)
 	logWaits        chan struct{} // slots of the log waits running at once
 	link            *link.Service
 	egressGate      func(context.Context) error
@@ -114,6 +116,10 @@ func requireWrite(id Identity) error {
 // chain. A mismatch is reported as not_found, never forbidden: telling the
 // caller an app exists in someone else's org turns id enumeration into recon.
 func (s *Service) resolveApp(ctx context.Context, id Identity, ref string) (db.Application, error) {
+	return s.lookupApp(ctx, id, ref, false)
+}
+
+func (s *Service) lookupApp(ctx context.Context, id Identity, ref string, requireUnique bool) (db.Application, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return db.Application{}, Invalid("app is required: pass a numeric id or a project/environment/app path")
@@ -139,10 +145,20 @@ func (s *Service) resolveApp(ctx context.Context, id Identity, ref string) (db.A
 	if err != nil {
 		return db.Application{}, err
 	}
+	var match db.Application
 	for _, a := range apps {
 		if a.ProjectName == parts[0] && a.EnvName == parts[1] && a.App.Name == parts[2] {
-			return a.App, nil
+			if match.ID != 0 {
+				return db.Application{}, Invalid("ambiguous application path; use the numeric application id")
+			}
+			match = a.App
+			if !requireUnique {
+				break
+			}
 		}
+	}
+	if match.ID != 0 {
+		return match, nil
 	}
 	return db.Application{}, NotFound(fmt.Sprintf("no application %q in this organization", ref))
 }

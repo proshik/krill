@@ -1,17 +1,17 @@
 # Agent and CI API (REST + MCP)
 
-Krill exposes thirty operations for AI agents and CI pipelines over two surfaces backed by the
+Krill exposes operations for AI agents and CI pipelines over two surfaces backed by the
 same code: **REST/JSON at `/api/v1`** for scripts, and an **MCP server (streamable HTTP) at
 `/mcp`** for agents. Both use the same organization-scoped bearer tokens and the same tenancy
 checks.
 
-Sixteen **read and operate what already exists** — status (with Swarm tasks, container health and
+You can **read and operate what already exists** — status (with Swarm tasks, container health and
 memory/CPU), logs (with a time window, a substring filter and waiting for a line), saved settings,
-backups, a DNS and certificate check of an app's domains, deploy / rebuild / reload / stop,
-single-variable env edits and starting a configured backup. Four more **create** what moving an
+backups, domain settings, DNS and certificate checks, deploy / rebuild / reload / stop,
+single-variable env edits and starting a configured backup. Four operations **create** what moving an
 app onto Krill needs — a logical database, an image app, a domain, a database link — and only for
-a token with **provision** access. Ten more cover Krill Link: two app-scoped operations,
-and eight **instance-wide** operations for operator tokens. Link operators can remove peers,
+a token with **provision** access. Krill Link has app-scoped operations
+and **instance-wide** operations for operator tokens. Link operators can remove peers,
 unpair clients and narrow instance allowlists and grants. No API operation deletes an organization,
 project, environment, app, database, domain or volume, and there is no container shell. A backup
 started through the API applies its configured retention as a scheduled one does, which can delete
@@ -46,8 +46,8 @@ claude mcp add --transport http krill https://krill.example.com/mcp \
 
 | Level | Tools |
 |-------|-------|
-| read | `krill_whoami`, `krill_list_apps`, `krill_app_status`, `krill_app_logs`, `krill_deployments`, `krill_deployment_status`, `krill_list_env`, `krill_app_config`, `krill_list_backups`, `krill_domain_status`, `krill_app_link` (granted client org) |
-| write | `krill_deploy`, `krill_rebuild`, `krill_reload`, `krill_stop`, `krill_set_env`, `krill_backup_now`, `krill_app_set_egress` (granted client org; confirm production saves before calling) |
+| read | `krill_whoami`, `krill_list_apps`, `krill_app_status`, `krill_app_logs`, `krill_deployments`, `krill_deployment_status`, `krill_list_env`, `krill_app_config`, `krill_list_backups`, `krill_domain_status`, `krill_domain_settings`, `krill_app_link` (granted client org) |
+| write | `krill_deploy`, `krill_rebuild`, `krill_reload`, `krill_stop`, `krill_set_env`, `krill_set_domain`, `krill_backup_now`, `krill_app_set_egress` (granted client org; confirm production saves before calling) |
 | provision | `krill_create_database`, `krill_create_app`, `krill_add_domain`, `krill_link_database` |
 | operator | `krill_link_status`, `krill_link_set_role`, `krill_link_pairing_code`, `krill_link_pair`, `krill_link_remove_peer`, `krill_link_unpair`, `krill_link_set_destinations`, `krill_link_set_org_grants` |
 
@@ -97,6 +97,8 @@ command line.
 | `GET /api/v1/apps/{app}/deployments` | read | History, newest first. `?limit=` (default 20, max 50). |
 | `GET /api/v1/deployments/{id}` | read | One deployment and the last ~8 KB of its build log. `?wait=` (seconds, max 120) waits while it is still running and answers once it is done or failed, or when the time is up (plus at most a quarter second for the closing reads — give a client timeout of the wait plus a few seconds). `"settling": true` means the spec is applied and Swarm is still converging — still `running`, not done. |
 | `GET /api/v1/apps/{app}/config` | read | Saved settings, never a secret: source (image and tag, or git repository — scheme, host and path only, left out when it cannot be read safely —, branch, Dockerfile path, build args and secrets by name), resources (replicas, memory/CPU limits and whether they are the app's own or the instance default, restart policy, placement), healthcheck timing (not its command), ports, volumes, domains (paths, exposed, HTTPS, redirect, which protection kinds), links by variable, and `pending` — the settings sections saved but not applied yet. |
+| `GET /api/v1/apps/{app}/domain-settings?host=HOST` | read | [Saved settings](../internals/agent-api.md#existing-app-domains-krl-059) of one existing domain, its revision, the primary host and how many apps share this host. |
+| `PUT /api/v1/apps/{app}/domain-settings` | write | Set one boolean with `host`, `setting`, `value` and `expected_revision`. Check `label_sync` separately from `changed`. |
 | `GET /api/v1/apps/{app}/domain-status` | read | For each domain: what DNS resolves it to from the control plane, whether that is one of the addresses Krill knows for its gateway — `KRILL_ADVERTISE_ADDR` and the node its gateway task runs on (`points_at_gateway`; `gateway_known` is false when Krill knows none, and the addresses themselves are not listed — they are the nodes'). Behind NAT or a private network, the public address can be none of them, and for an HTTPS domain the certificate the gateway serves for it — issuer, validity, `days_left`, `trusted`, `default_cert` (Traefik's own self-signed certificate: none issued yet). |
 | `GET /api/v1/backups` | read | Every configured backup of the organization — `database` (pg_dump), `volume` and `bucket` — with target, destination, schedule, retention, `enabled`, `running`, last run (`last_run_at`, to the microsecond; `last_status`; `last_error` — a summary Krill writes of what went wrong, never the stored text, which can carry a credential: the full error is on the backup's page in the UI) and `last_success_at`. `?app=` (its volumes and the databases and buckets it is linked to) or `?environment=project/env`. |
 | `GET /api/v1/apps/{app}/env` | read | Variable **names** and their source (`literal` / `db-link` / `bucket-link`) — never values. |
@@ -119,8 +121,26 @@ name that Krill does not manage — it is never touched.
 The four creating routes are **idempotent** on a natural key — the name in the environment, the
 host on the app, the variable on the app. Repeating a request that already took effect returns
 the existing resource with `"created": false`; one that names an existing resource with other
-settings answers `409 conflict` and changes nothing. Changing or deleting a resource is done in
-the web UI.
+settings answers `409 conflict` and changes nothing. Use the web UI for deletion.
+
+**Editing an existing domain** requires write access, not a new provisioning request. Read
+`domain-settings` with the exact host from app config (including case), then send one change:
+
+```json
+{"host":"old.example.test","setting":"redirect_to_primary","value":true,"expected_revision":"<revision from the read>"}
+```
+
+`host_tls` affects every app sharing the host. `exposed` preserves paths and protection.
+`redirect_to_primary` redirects the whole host even when exposure is off. Selecting a new
+primary (`setting: "primary"`, `value: true`) retargets existing redirects. On conflict, reread
+and compare; never refresh the revision automatically. Fixed Link ingress excludes these routes.
+
+`changed` describes the saved setting, not live traffic. If `label_sync` is `failed`, the old
+route may still be public. Check the saved state and scope again. If they match the intended
+change, repeating the same value with the current revision reconciles labels without rewriting
+the setting. Even when `label_sync` is `requested`, verify traffic, including each shared app's
+paths after a TLS change. See the [revision and sync contract](../internals/agent-api.md#existing-app-domains-krl-059)
+and [operator recovery steps](../../skills/krill-deploy/SKILL.md#change-an-existing-app-domain).
 
 Deploys are **asynchronous**: `deploy` and `rebuild` return a `deployment_id` at once, and the
 caller waits with `GET /api/v1/deployments/{id}?wait=120` (repeat while it still says `running`)
@@ -195,8 +215,9 @@ under the earlier piece's time. Shorter lines are not affected. A fix is planned
 - Every write is logged with the token id and user id — never the token or an env value.
 - An app named like one of the route verbs (`logs`, `env`, `deployments`, `deploy`, `rebuild`,
   `reload`, `stop`) can only be addressed over REST by its numeric id; one named `domains` or
-  `db-links` only for the provisioning POSTs. One named `config` or `domain-status` keeps its
-  status route: those two words are verbs only after a full `project/environment/app` path or an id.
+  `db-links` only for the provisioning POSTs. An app named `config`, `domain-status` or
+  `domain-settings` keeps its status route: these words are verbs only after a full
+  `project/environment/app` path or an id.
 - Several installations: app ids repeat across them. Check `instance` in `whoami` before a write
   and address apps by path (`krill-cli -c NAME whoami` shows it per stored login). `instance.url` tells installations apart only when each has its own
   `KRILL_PUBLIC_URL` or panel domain; two that both say `http://localhost` cannot be told apart

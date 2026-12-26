@@ -71,6 +71,33 @@ Since the primary can now move, `deleteDomain` deletes with `DeleteNonPrimaryDom
 redirecting rows. Traefik drops routers of a service without running
 tasks (`allowEmptyServices=false`), so a stopped app's redirect 404s — documented, not changed.
 
+### Conditional domain settings
+
+The [domain settings API](agent-api.md#existing-app-domains-krl-059) and the
+four UI edits share `hostshare.Store.editDomain`. Like `Store.Add`, they take
+the application advisory lock, host lock and parent application row before
+any domain rows. Otherwise an insert's foreign-key check can wait on a primary
+move while holding a claim needed by a conditional edit. Only the advisory
+key folds case; lookup and mutation keep the exact stored host and row ID.
+The original domain must still belong to the app. Before the revision check,
+the API locks the union of the app and host domain rows in ID order: even an
+in-flight protection edit on the old primary must settle first. The revision
+binds the app and exact domain ID to the ordered row IDs and PostgreSQL
+`xmin` values of the app's domains and the claims on this host. A move of the
+primary, replacement under the same name,
+new TLS recipient, path or protection edit invalidates a prior read. This is a
+short-lived concurrency check, not a durable version across database restores.
+
+Reservations are checked under the host lock. API changes also refuse
+`via_relay` on the app or host. In the installed stock service the API holds
+`gatewayWriterLock` across the transaction and post-commit label sync, excluding
+both ingress start paths. In fixed mode neither adapter admits domain edits.
+`host_tls` reconciles every app on the host even if one sync fails. All four
+operations reconcile on a repeat with the current revision too, without a new
+SQL update. Each sync rereads routing under `AppRouting` and skips Swarm's
+`ServiceUpdate` when labels already match; it does not restart containers,
+wait for Traefik discovery or verify traffic.
+
 ## Raw TCP/UDP published ports
 
 `app_ports` table (migration 000025: `host_port`/`container_port`/`protocol`, `UNIQUE(host_port, protocol)`) → `deploy.App.Ports` → `spec.Ports` (host publish mode; the `internal/docker` layer already supported TCP/UDP via `PortSpec.UDP`). Admin-gated `addAppPort`/`deleteAppPort` validate range 1..65535 + protocol ∈ {tcp,udp} and conflict-check the host port against both `app_ports` AND managed-DB `external_port` (for TCP); tenant chain-check + IDOR. UI: "Published ports" on the Advanced tab. Applied on the next deploy. Deferred: ingress (swarm LB) mode, port ranges, auto-pick, firewall/UFW.

@@ -171,6 +171,8 @@ var toolRegistrations = []toolRegistration{
 	{toolListBackups, registerListBackups},
 	{toolBackupNow, registerBackupNow},
 	{toolDomainStatus, registerDomainStatus},
+	{toolDomainSettings, registerDomainSettings},
+	{toolSetDomain, registerSetDomain},
 	{"krill_link_status", registerLinkStatus},
 	{toolLinkIngressStatus, registerLinkIngressStatus},
 	ingressTool("reserve", "Reserve one relay hostname for the named peer and its exact ID from ingress status."),

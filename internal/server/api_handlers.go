@@ -64,15 +64,16 @@ var apiVerbs = map[string]bool{
 	"link":          true,
 	"egress":        true,
 
-	"apply-settings": true,
-	"rollback":       true,
+	"domain-settings": true,
+	"apply-settings":  true,
+	"rollback":        true,
 }
 
 // refShapedVerbs were added after apps could take those names, so they are
 // peeled off only when what precedes them is itself a well-formed reference
 // (a numeric id or a project/environment/app path): an app literally named
 // "config" keeps its path-form status route, acme/production/config.
-var refShapedVerbs = map[string]bool{"config": true, "domain-status": true, "link": true, "egress": true}
+var refShapedVerbs = map[string]bool{"config": true, "domain-status": true, "domain-settings": true, "link": true, "egress": true}
 
 // wellFormedRef reports a numeric id or a three-segment path.
 func wellFormedRef(ref string) bool {
@@ -228,6 +229,8 @@ func (s *Server) dispatchAPIApp(w http.ResponseWriter, r *http.Request, installe
 		s.apiListDeployments(w, r, ref)
 	case r.Method == http.MethodGet && verb == "config":
 		s.apiAppConfig(w, r, ref)
+	case (r.Method == http.MethodGet || r.Method == http.MethodPut) && verb == "domain-settings":
+		s.apiDomainSettings(w, r, ref)
 	case r.Method == http.MethodGet && verb == "domain-status":
 		s.apiDomainStatus(w, r, ref)
 	case r.Method == http.MethodGet && verb == "link":

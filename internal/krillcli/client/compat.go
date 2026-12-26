@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -19,12 +20,11 @@ type OldServerError struct {
 }
 
 func (e *OldServerError) Error() string {
-	return fmt.Sprintf("this Krill server does not support %s: it is older than the release that added the "+
-		"agent API diagnostics. Update Krill (Settings → Updates in the web UI) to use it", e.Op)
+	return fmt.Sprintf("this Krill server is older than the release that added %s. Update Krill (Settings → Updates in the web UI) to use it", e.Op)
 }
 
 // WellFormedRef reports a numeric id or a project/environment/app path — the
-// only references the server peels a trailing config or domain-status off.
+// only references the server peels a ref-shaped verb off.
 func WellFormedRef(ref string) bool {
 	if _, err := strconv.ParseInt(ref, 10, 64); err == nil {
 		return true
@@ -50,11 +50,11 @@ func WellFormedRef(ref string) bool {
 // three-segment path (400). A current one answers 404 not_found for a
 // missing app. Sending only well-formed references makes that 400 mean one
 // thing — an older server — and nothing else.
-func (c *Client) refShaped(ctx context.Context, ref, verb, op string, out any) error {
+func (c *Client) refShaped(ctx context.Context, ref, verb, op string, query url.Values, out any) error {
 	if !WellFormedRef(ref) {
 		return &UsageError{Err: fmt.Errorf("%q is not an app reference: use the numeric id or project/environment/app", ref)}
 	}
-	err := c.do(ctx, http.MethodGet, appPath(ref, verb), nil, out)
+	err := c.do(ctx, http.MethodGet, withQuery(appPath(ref, verb), query), nil, out)
 	var ae *APIError
 	if errors.As(err, &ae) && ae.HTTPStatus == http.StatusBadRequest &&
 		strings.Contains(ae.Message, "is neither a numeric id nor") &&
