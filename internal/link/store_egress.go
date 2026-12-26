@@ -171,6 +171,11 @@ func (s *Store) setGrant(ctx context.Context, orgID int64, on bool) (bool, error
 			n, err := q.GrantLinkOrg(ctx, orgID)
 			return n == 1, err
 		}
+		if s.checkGrantRevocation != nil {
+			if err := s.checkGrantRevocation(); err != nil {
+				return false, err
+			}
+		}
 		n, err := q.RevokeLinkOrg(ctx, orgID)
 		return n == 1, err
 	})
@@ -194,6 +199,11 @@ func (s *Store) replaceGrants(ctx context.Context, want []int64, allowAdd func(c
 		remove, add := linkSetDifference(have, want)
 		if len(add) != 0 {
 			if err := allowAdd(ctx); err != nil {
+				return false, err
+			}
+		}
+		if len(remove) != 0 && s.checkGrantRevocation != nil {
+			if err := s.checkGrantRevocation(); err != nil {
 				return false, err
 			}
 		}

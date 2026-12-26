@@ -14,6 +14,18 @@ func (c *Client) LinkIngressStatus(ctx context.Context) (json.RawMessage, error)
 	return out, err
 }
 
+func (c *Client) IngressOperation(ctx context.Context, id string) (json.RawMessage, error) {
+	var out json.RawMessage
+	err := c.do(ctx, http.MethodGet, "/api/v1/link/ingress/operations/"+url.PathEscape(id), nil, &out)
+	return out, err
+}
+
+func (c *Client) IngressCommand(ctx context.Context, verb string, body map[string]any) (json.RawMessage, error) {
+	var out json.RawMessage
+	err := c.do(ctx, http.MethodPost, "/api/v1/link/ingress/"+url.PathEscape(verb), body, &out)
+	return out, err
+}
+
 func (c *Client) LinkTraffic(ctx context.Context, peer string, serviceID *int64, destination *string) (json.RawMessage, error) {
 	query := url.Values{"peer": {peer}}
 	if serviceID != nil {

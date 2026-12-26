@@ -79,32 +79,45 @@ func ingressReservations(ctx context.Context, q *db.Queries) (map[string]ingress
 }
 
 type IngressReservationStatus struct {
-	Host string `json:"host"`
-	Peer string `json:"peer"`
+	Host   string `json:"host"`
+	Peer   string `json:"peer"`
+	PeerID int64  `json:"peer_id"`
 }
 
-func (s *Service) IngressReservationsSnapshot(ctx context.Context) (string, []IngressReservationStatus, error) {
-	rows, err := s.store.pool.Query(ctx, `SELECT s.role, h.host, p.name
+type IngressPeer struct {
+	Name   string `json:"name"`
+	PeerID int64  `json:"peer_id"`
+}
+
+func (s *Service) IngressReservationsSnapshot(ctx context.Context) (string, []IngressReservationStatus, []IngressPeer, error) {
+	rows, err := s.store.pool.Query(ctx, `SELECT s.role, h.host, p.name, p.id
 		FROM link_settings s
-		LEFT JOIN link_ingress_hosts h ON s.role = 'relay'
-		LEFT JOIN link_peers p ON p.id = h.peer_id
-		WHERE s.id ORDER BY h.host`)
+		LEFT JOIN link_peers p ON s.role = 'relay'
+		LEFT JOIN link_ingress_hosts h ON p.id = h.peer_id
+		WHERE s.id ORDER BY h.host, p.name`)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	defer rows.Close()
 	role := RoleOff
 	out := make([]IngressReservationStatus, 0)
+	peers := make([]IngressPeer, 0)
+	seen := make(map[int64]bool)
 	for rows.Next() {
 		var host, peer *string
-		if err := rows.Scan(&role, &host, &peer); err != nil {
-			return "", nil, err
+		var id *int64
+		if err := rows.Scan(&role, &host, &peer, &id); err != nil {
+			return "", nil, nil, err
+		}
+		if id != nil && !seen[*id] {
+			seen[*id] = true
+			peers = append(peers, IngressPeer{Name: *peer, PeerID: *id})
 		}
 		if host != nil {
-			out = append(out, IngressReservationStatus{Host: *host, Peer: *peer})
+			out = append(out, IngressReservationStatus{Host: *host, Peer: *peer, PeerID: *id})
 		}
 	}
-	return role, out, rows.Err()
+	return role, out, peers, rows.Err()
 }
 
 func (s *Store) clientIngressAllowed(ctx context.Context, host string) (bool, error) {
@@ -145,6 +158,24 @@ func (s *Store) clientIngressScope(ctx context.Context, host string) (map[int64]
 
 func (s *Store) ingressPreparationApp(ctx context.Context, host string) (org, app int64, err error) {
 	return ingressPreparationApp(ctx, s.pool, host)
+}
+
+// SetIngressGrantGuard installs a nonblocking check before Start. Grant writers
+// run it under the settings lock, which the ingress worker drains before Prepare.
+func (s *Service) SetIngressGrantGuard(check func() error) { s.store.checkGrantRevocation = check }
+
+func CheckIngressSelection(ctx context.Context, tx db.DBTX, host string, orgID, appID int64) error {
+	if _, err := db.New(tx).LockLinkSettings(ctx); err != nil {
+		return err
+	}
+	org, app, err := ingressPreparationApp(ctx, tx, host)
+	if err != nil {
+		return err
+	}
+	if org != orgID || app != appID {
+		return errors.New("ingress preparation target changed")
+	}
+	return nil
 }
 
 func ingressPreparationApp(ctx context.Context, q db.DBTX, host string) (org, app int64, err error) {

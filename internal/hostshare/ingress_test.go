@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	db "github.com/proshik/krill/internal/database/gen"
 )
@@ -17,6 +18,104 @@ func ingressPeer(t *testing.T, f fixture, name string) db.LinkPeer {
 		t.Fatal(err)
 	}
 	return p
+}
+
+func allowIngressOperator(context.Context, db.DBTX) bool { return true }
+
+func TestFixedIngressSelectionRequiresGrant(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	app := f.app(t, f.envID, "fixed")
+	d, err := f.store.Add(ctx, AddParams{AppID: app, Host: "fixed.example.test", TLS: true, Exposed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := f.q.GetLinkEgressAppPath(ctx, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.InitLinkSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.SetLinkRoleClient(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.pool.Exec(ctx, `UPDATE link_settings SET paired_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetFixedIngress(ctx, d.Host, d.ID, app, path.OrgID, true); !errors.Is(err, ErrViaRelayUnavailable) {
+		t.Fatal("selected application without an organization grant")
+	}
+	if got, err := f.q.GetDomain(ctx, d.ID); err != nil || got.ViaRelay {
+		t.Fatalf("ungranted route changed: %v", err)
+	}
+	if _, err := f.q.GrantLinkOrg(ctx, path.OrgID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetFixedIngress(ctx, d.Host, d.ID, app, path.OrgID, true); err != nil {
+		t.Fatalf("valid selection refused: %v", err)
+	}
+	if _, err := f.q.RevokeLinkOrg(ctx, path.OrgID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SetFixedIngress(ctx, d.Host, d.ID, app, path.OrgID, false); err != nil {
+		t.Fatalf("local return requires grant: %v", err)
+	}
+}
+
+func TestChangeIngressHost(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	f.relayOn(t, "link.example.test")
+	p, other := ingressPeer(t, f, "client"), ingressPeer(t, f, "other")
+	const host, neighbor = "hooks.example.test", "next.example.test"
+	if err := f.store.ReplaceIngressHosts(ctx, []IngressHost{{Host: neighbor, Peer: other.Name, AllowedIPs: []string{"192.0.2.0/24"}}}); err != nil {
+		t.Fatal(err)
+	}
+	change := func(h string, owner db.LinkPeer, reserve, wantChange, wantErr bool) {
+		t.Helper()
+		changed, err := f.store.ChangeIngressHost(ctx, h, owner.Name, owner.ID, reserve, allowIngressOperator)
+		if changed != wantChange || (err != nil) != wantErr {
+			t.Fatalf("%s: changed=%v err=%v", h, changed, err)
+		}
+	}
+	change("Link.Example.Test.", p, true, false, true)
+	change(neighbor, other, true, false, false)
+	change("Hooks.example.test.", p, true, true, false)
+	change(host, other, true, false, true)
+	change(host, other, false, false, true)
+	change(host, p, false, true, false)
+	change(host, p, false, false, false)
+	if _, err := f.q.DeleteLinkPeer(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	fresh := ingressPeer(t, f, p.Name)
+	change(host, p, true, false, true)
+	change(host, fresh, true, true, false)
+	change(host, p, false, false, true)
+	rows, err := f.q.ListRelayIngressReservations(ctx)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("reservations: %v %v", rows, err)
+	}
+	for _, r := range rows {
+		if r.Host == neighbor && (r.AllowedIps != "192.0.2.0/24" || r.PeerID != other.ID) || r.Host == host && r.PeerID != fresh.ID {
+			t.Fatalf("unexpected change: %+v", r)
+		}
+	}
+	start := make(chan struct{})
+	won := make(chan bool, 2)
+	for _, owner := range []db.LinkPeer{other, fresh} {
+		go func() {
+			<-start
+			changed, err := f.store.ChangeIngressHost(ctx, "race.example.test", owner.Name, owner.ID, true, allowIngressOperator)
+			won <- changed && err == nil
+		}()
+	}
+	close(start)
+	first, second := <-won, <-won
+	if first == second {
+		t.Fatal("expected one reservation winner")
+	}
 }
 
 func TestReplaceIngressHostsPersistsCanonicalPeerReservation(t *testing.T) {
@@ -95,6 +194,61 @@ func TestReplaceIngressHostsRefusesInvalidBatchAtomically(t *testing.T) {
 	}
 	if err := f.store.ReplaceIngressHosts(ctx, nil); !errors.Is(err, ErrIngressRelayOnly) {
 		t.Fatalf("client role was able to write a relay reservation: %v", err)
+	}
+}
+
+func TestChangeIngressHostRacesApplicationReservation(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	f.relayOn(t, "link.example.test")
+	peer := ingressPeer(t, f, "fixture-peer")
+	app := f.app(t, f.envID, "web")
+	const host = "hooks.example.test"
+	// Hold Add between its reservation check and INSERT. Only the shared
+	// hostname lock (not the ingress list lock) can keep reserve out now.
+	block, err := f.store.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer block.Rollback(t.Context())
+	if _, err := block.Exec(ctx, "LOCK TABLE domains IN SHARE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	waitLock := func(filter string) {
+		t.Helper()
+		for {
+			var waiting bool
+			if err := block.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE NOT granted AND `+filter+`)`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	added, reserved := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := f.store.Add(ctx, AddParams{AppID: app, Host: host})
+		added <- err
+	}()
+	waitLock(`relation='domains'::regclass AND mode='RowExclusiveLock'`)
+	go func() {
+		_, err := f.store.ChangeIngressHost(ctx, "Hooks.example.test.", peer.Name, peer.ID, true, allowIngressOperator)
+		reserved <- err
+	}()
+	waitLock(`locktype='advisory'`)
+	if err := block.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-added; err != nil {
+		t.Fatal(err)
+	}
+	wantConflict(t, <-reserved, KeyHostTaken)
+	var domains, reservations int
+	if err := f.store.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM domains WHERE host=$1),(SELECT count(*) FROM link_ingress_hosts WHERE host=$1)`, host).Scan(&domains, &reservations); err != nil || domains != 1 || reservations != 0 {
+		t.Fatalf("domain=%d reservation=%d err=%v", domains, reservations, err)
 	}
 }
 

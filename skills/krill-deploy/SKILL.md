@@ -204,6 +204,64 @@ journals, or confirm, renew or change ingress. Do not turn it into permission
 to take action. To conclude that a webhook reached the app, use separately
 authorized end-to-end evidence.
 
+## Manage installed Link ingress
+
+Use only on explicit operator instruction, with separate authorized contexts for
+relay and client. Verify the exact installation, host and peer first. Switching
+restarts the control plane. Require an independent, secure management path and
+local recovery access. Check the [installed prerequisites](../../docs/internals/networking.md#installed-fixed-application-ingress):
+paired Linux/systemd client, enabled recovery unit, matching local helper,
+allowed organization and one settled, manually prepared app replica. Only the
+exact stock updater drop-in on `krill.service` is supported, none on recovery.
+Do not install anything, deploy, change DNS, remove a pending-write marker or
+broaden access to work around a refusal.
+
+| MCP tool | `krill-cli link ingress` arguments |
+|---|---|
+| `krill_link_ingress_reserve` | `reserve HOST PEER --expected-peer-id N` |
+| `krill_link_ingress_release` | `release HOST PEER --expected-peer-id N` |
+| `krill_link_ingress_operation` | `operation current` or `operation ID` |
+| `krill_link_ingress_prepare` | `prepare --request-id RID --expected-head HEAD` |
+| `krill_link_ingress_start` | `start ID` |
+| `krill_link_ingress_confirm` | `confirm ID` |
+| `krill_link_ingress_return` | `return ID --attempt N` |
+
+1. On the relay use `host`, `peer` and the exact integer `expected_peer_id`
+   from `relay.peers`. **A new reservation has no source IP filter.** If IP
+   restrictions are required, stop: `reserve` cannot set them. A matching
+   reservation keeps its existing allowlist; never release and recreate it
+   as a retry. Never substitute local `krill ingress reserve`: it
+   replaces the whole list. Recheck the selected reservation and its neighbors.
+2. On the client read `operation_id: "current"`. Prepare with its `head` as
+   `expected_head` and a new random 32-character lowercase hex `request_id`.
+   Save both and the returned `operation_id`. Prepare checks the existing
+   deployment; it does not deploy or start a trial. Use the exact ID for start.
+   Keep the organization grant in place. If a concurrent grant change wins,
+   recheck the grant and the receipt before requesting a fresh preparation.
+   Do not change the management port until release. After a port change, read
+   the old receipt on the same installation and prepare afresh.
+3. After a disconnect or `accepted: true`, reconnect and read that operation,
+   not a new start. For a lost prepare reply match `request_id` or submit the
+   identical pair. Stop on a changed head or host. Confirm only with explicit
+   approval, a successful start, the expected `gateway_task`, pending status
+   and time left before `deadline`. Check live admission and actual delivery
+   separately. Do not try to clear `proof_lost` by confirming again.
+4. Return uses the same `operation_id` and `attempt: 1`. If interrupted, read
+   `returns` first. If start stopped before route selection, confirmation timed
+   out, Swarm replaced the confirmed app task before restart, or return was
+   interrupted, only operation and return may be available. A historical
+   `confirm` success never authorizes a replacement task. Allow a pending
+   systemd stop to finish before checking the same ID again.
+   The watchdog can restore the gateway without releasing it. Do not start
+   again; obtain explicit approval to return the same ID if it is still held.
+   Never increment `attempt` automatically; an explicit next attempt requires
+   the previous executor to be gone. If unreachable, use local operator recovery.
+   Check `released`, the return result, stock panel, `direct_tls` and actual
+   traffic. Return leaves DNS and relay reservations alone. Release the one
+   relay host only when separately requested.
+
+See [REST paths, payloads and retry rules](../../docs/internals/agent-api.md#link-ingress-lifecycle-krl-057).
+
 ## Diagnose a failure
 
 1. `krill_app_status` — is it `running`, `error`, `idle`? What do replicas say, and when was the last deployment? Read `tasks` the way you would read `docker service ps`: a task `failed` with an `error` and `exit_code` (137 is usually out of memory — compare `usage.mem_bytes` with `mem_limit_bytes`), `rejected` (the node refused it: an image that does not pull, a missing volume or constraint), `starting` that never turns `running` (its healthcheck fails — see `health`, `failing_streak`). `failed_since_deploy > 0` is a crash loop since the last deploy.

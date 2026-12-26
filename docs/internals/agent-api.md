@@ -142,6 +142,8 @@ gateway:
 |---|---|
 | `krill_whoami` | `GET /whoami` |
 | `krill_link_ingress_status` | `GET /link/ingress` (live operator only) |
+| `krill_link_ingress_operation` | `GET /link/ingress/operations/{id}` (live operator only) |
+| `krill_link_ingress_start`, `krill_link_ingress_confirm`, `krill_link_ingress_return` | `POST /link/ingress/{start,confirm,return}` (live operator only; start replay only) |
 | `krill_list_apps` | `GET /apps` |
 | `krill_app_status` | `GET /apps/{app}` |
 | `krill_app_logs` | `GET /apps/{app}/logs` |
@@ -177,8 +179,8 @@ continues to record `last_used_at`. REST does not cache the report. A successful
 read (including CLI exit 0) does not imply that traffic is admitted.
 
 - `role` selects the relay or client object; `off` has neither. The relay
-  lists saved `{host, peer}` reservations only, read together with the role
-  in one database snapshot. `reservations_state: "known"` with `[]` means no
+  lists saved `{host, peer, peer_id}` reservations and `peers` (`name`, `peer_id`,
+  including peers without hosts), read together with the role in one database snapshot. `reservations_state: "known"` with `[]` means no
   saved reservations. If that snapshot cannot be read, the entire report is
   `{"role":"unknown"}`. A reservation proves neither a connected peer nor a
   serving route.
@@ -211,6 +213,73 @@ read (including CLI exit 0) does not imply that traffic is admitted.
 The report does not check public DNS, public TLS, or webhook delivery. It
 returns no credentials, raw journal or runtime errors. It does not reserve or
 switch a gateway, confirm ingress, or extend admission.
+
+## Link ingress lifecycle (KRL-057)
+
+All seven operations require the same live operator as ingress status. These are
+instance-wide actions, not permissions granted by an app's Deploy token. Use the
+relay and client separately. REST paths below follow `/api/v1/link/ingress/`;
+MCP tools have prefix `krill_link_ingress_`, CLI commands `krill-cli link ingress`.
+POST bodies and MCP arguments are flat JSON objects (4 KiB maximum); every listed
+field is required, with no extras, duplicate keys or case variants. REST checks
+operator rights before reading a mutation body and limits that read to five
+seconds. This deadline does not apply to MCP streams.
+
+| REST | MCP suffix | Fields | CLI suffix |
+|---|---|---|---|
+| `POST reserve` | `reserve` | `host`, `peer`, `expected_peer_id` | `reserve HOST PEER --expected-peer-id N` |
+| `POST release` | `release` | `host`, `peer`, `expected_peer_id` | `release HOST PEER --expected-peer-id N` |
+| `GET operations/{id}` | `operation` | `operation_id` (REST path only) | `operation ID` or `operation current` |
+| `POST prepare` | `prepare` | `request_id`, `expected_head` | `prepare --request-id RID --expected-head HEAD` |
+| `POST start` | `start` | `operation_id` | `start ID` |
+| `POST confirm` | `confirm` | `operation_id` | `confirm ID` |
+| `POST return` | `return` | `operation_id`, `attempt` | `return ID --attempt N` |
+
+- Relay: copy the exact positive integer `peer_id` and name from status. The
+  response has the canonical `host` and `changed` (false for an existing match
+  or already absent release). A reused peer name with a new ID is a conflict.
+  **A new reservation has no source IP filter.** Once the other admission
+  checks pass, any valid source IP is eligible. Repeating `reserve` for the
+  same owner preserves the existing allowlist. There is no IP argument; do
+  not release and recreate a restricted reservation to update it. Relay
+  writes recheck and lock the token and both roles in the host transaction.
+- Client: `operations/current` gives `head` (`none` initially). Supply it to
+  prepare with a fresh random 32-digit lowercase hexadecimal `request_id`.
+  Repeating the same pair retrieves the retained result without extending
+  `expires_at` (10 minutes). A new prepare supersedes the previous ID only if
+  its head still matches, no start is unresolved and no trial holds the gateway.
+  Use the returned `operation_id` for mutations, never `current`. The client
+  chooses neither the host nor any process arguments, paths or endpoints.
+- `accepted: true` (HTTP 202) means submitted, not success. A disconnect or
+  HTTP 503 can also follow a durable write. Reconnect (initialize a new MCP
+  session), read the exact ID and compare `head`. For a lost prepare reply
+  compare `request_id` or repeat the same pair. Do not blindly retry mutations.
+  HTTP 200 can be a replay. HTTP 400 means invalid arguments, 403 insufficient
+  rights, 409 conflict, 404 unknown or evicted ID on the operation route.
+- Inspect `prepare`, `start`, `confirm` and `returns[]` separately. A step
+  carries `at`, `state` (`submitted`, `running`, `succeeded`, `failed`,
+  `interrupted` or `unknown`), optional `reason` and, for return, `attempt`.
+  Only a witnessed start with `gateway_task` can be confirmed before `deadline`.
+  A confirmation receipt is historical, not a live admission check. The client
+  retains the current and 16 preceding operations and up to 16 return attempts
+  per operation. A superseded or evicted ID cannot switch the gateway.
+  Once released, changing the management port on the same installation keeps
+  retained receipts readable; prepare again against the current configuration.
+  Confirm and return recheck the live token and roles after preflight, at the
+  admission decision. A refusal there does not confirm or start draining.
+- Return starts at integer `attempt: 1`. Read the latest attempt before an
+  explicit continuation; only the next number can replace a stopped executor
+  that can no longer claim its request. Never advance the number automatically.
+  `released: true` means the installed hold ended, not that stock readiness,
+  direct TLS (`direct_tls`), DNS or delivery succeeded. Check each separately.
+  If start stopped before selecting the route, a pending trial expired, the
+  confirmed application task cannot be restored, or return was interrupted
+  before release, a restarted client offers only
+  `operation` and `return` on the existing management listener, if available.
+  The watchdog restores the gateway on pending expiry, **not** the release.
+  Read the ID and explicitly return; do not start again. This mode does not
+  expose `status`, login, Deploy or a new fallback port. See the
+  [installed runbook](networking.md#installed-fixed-application-ingress).
 
 ## Link traffic (KRL-055)
 

@@ -79,6 +79,8 @@ func ingressMaintenanceHandler(legacy, guarded []byte, token string) http.Handle
 	})
 }
 
+var errIngressTargetUnavailable = errors.New("confirmed ingress application task unavailable")
+
 func ingressStartup(ctx context.Context) (bool, error) {
 	boot, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -119,22 +121,50 @@ func ingressStartup(ctx context.Context) (bool, error) {
 	if view.Released {
 		return false, unownedIngressGateway(boot, api)
 	}
-	if err := trial.CheckMaintenance(boot, view.Epoch); err != nil {
-		return true, err
-	}
 	cfg, err := config.Load()
 	if err != nil {
 		return true, errors.New("cannot load installed maintenance configuration")
 	}
+	secret.Init(cfg.SecretKey)
 	plan := view.Plan
+	if plan.OperationID != "" {
+		store := installedOperations(cfg)
+		trial.SetReturnFence(store.returnHeld)
+		if plan.ManagementBinding != managementBinding(cfg) {
+			return true, errors.New("installed ingress management binding changed")
+		}
+		if view.Draining || view.Phase == "returning" || view.Phase == traefik.InstalledIngressReturned || store.returnHeld(plan.OperationID, view.Epoch) {
+			return true, serveIngressReturn(ctx, boot, cfg, trial, view)
+		}
+		if view.Phase == "prepared" || view.Phase == "armed" {
+			// The worker arms recovery before stopping stock. Until selection
+			// commits, the fixed runtime cannot serve this epoch.
+			pool, _, _, err := openIngressDB(boot, cfg, plan)
+			if err != nil {
+				return true, err
+			}
+			_, _, selectedErr := fixedIngressDomain(boot, pool, plan.Host, true)
+			pool.Close()
+			if view.Phase == "prepared" || selectedErr != nil || !time.Now().Before(view.Due) {
+				return true, serveIngressReturn(ctx, boot, cfg, trial, view)
+			}
+		}
+	}
+	if err := trial.CheckMaintenance(boot, view.Epoch); err != nil {
+		return true, err
+	}
 	if plan.App != nil {
-		return true, serveFixedIngress(ctx, boot, api, cfg, trial, view)
+		err := serveFixedIngress(ctx, boot, api, cfg, trial, view)
+		if errors.Is(err, errIngressTargetUnavailable) {
+			// The fixed runtime has released operator.lock, so return can claim it.
+			return true, serveIngressReturn(ctx, boot, cfg, trial, view)
+		}
+		return true, err
 	}
 	upstream, err := panel.Upstream(cfg.AdvertiseAddr, cfg.ListenAddr)
 	if err != nil || upstream+panel.ProviderPath != plan.LegacyURL || !ingressUsesLocalDocker(cfg.DockerHost) {
 		return true, errors.New("installed ingress provider address or Docker configuration changed")
 	}
-	secret.Init(cfg.SecretKey)
 	plain, err := readMaintenancePanelGraph(boot, cfg.DatabaseURL, upstream, plan)
 	if err != nil {
 		return true, err
@@ -330,6 +360,29 @@ func localIngressHost(host string) bool {
 }
 
 func fetchIngressGraph(ctx context.Context, endpoint, token string) ([]byte, error) {
+	data, err := fetchProviderBody(ctx, endpoint, token)
+	if err != nil {
+		return nil, err
+	}
+	return canonicalIngressGraph(data)
+}
+
+func verifyStockProvider(ctx context.Context, endpoint, token string, panelOff bool) error {
+	data, err := fetchProviderBody(ctx, endpoint, token)
+	if err != nil {
+		return err
+	}
+	if panelOff {
+		if !bytes.Equal(bytes.TrimSpace(data), []byte(`{}`)) {
+			return errors.New("unexpected stock provider routes")
+		}
+		return nil
+	}
+	_, err = canonicalIngressGraph(data)
+	return err
+}
+
+func fetchProviderBody(ctx context.Context, endpoint, token string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -347,7 +400,7 @@ func fetchIngressGraph(ctx context.Context, endpoint, token string) ([]byte, err
 	if err != nil || res.StatusCode != http.StatusOK || len(data) > ingressMaxGraph {
 		return nil, errors.New("installed ingress provider did not return its authenticated graph")
 	}
-	return canonicalIngressGraph(data)
+	return data, nil
 }
 
 func canonicalIngressGraph(data []byte) ([]byte, error) {

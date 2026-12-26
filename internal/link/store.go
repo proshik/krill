@@ -36,9 +36,10 @@ var ErrNotPaired = errors.New("not paired with a relay")
 // Store reads and writes the link's rows. Private keys pass through
 // secret.Enc/Dec here and nowhere else.
 type Store struct {
-	pool    *pgxpool.Pool
-	q       *db.Queries
-	beginTx func(context.Context) (pgx.Tx, error)
+	pool                 *pgxpool.Pool
+	q                    *db.Queries
+	beginTx              func(context.Context) (pgx.Tx, error)
+	checkGrantRevocation func() error
 }
 
 // NewStore wraps the pool.

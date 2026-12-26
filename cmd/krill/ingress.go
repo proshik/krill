@@ -18,6 +18,7 @@ import (
 
 	"github.com/proshik/krill/internal/config"
 	"github.com/proshik/krill/internal/link"
+	"github.com/proshik/krill/internal/secret"
 	"github.com/proshik/krill/internal/selfupdate"
 	"github.com/proshik/krill/internal/traefik"
 )
@@ -58,6 +59,7 @@ func runIngress(args []string) int {
 		fmt.Fprintln(os.Stderr, "ingress requires a root-operated Linux/systemd host installation and an operator outside its units")
 		return 3
 	}
+	secret.Init(os.Getenv("KRILL_SECRET_KEY"))
 	if err := operateIngress(ctx, verb, args[1:]...); err != nil {
 		fmt.Fprintf(os.Stderr, "ingress %s: %v\n", verb, err)
 		return 3
@@ -101,6 +103,9 @@ func operateIngress(ctx context.Context, verb string, args ...string) error {
 		return err
 	}
 	if verb == "rotate-gateway-client" {
+		if cfg, configErr := config.Load(); configErr == nil {
+			trial.SetReturnFence(installedOperations(cfg).returnHeld)
+		}
 		return rotateInstalledGatewayClient(ctx, trial)
 	}
 	lock, err := trial.LockOperator()
@@ -113,16 +118,41 @@ func operateIngress(ctx context.Context, verb string, args ...string) error {
 		return err
 	}
 	if verb == "confirm" {
-		return confirmInstalledApp(ctx, trial, view)
+		if view.Plan.OperationID != "" {
+			return errors.New("use the bound API operation to confirm this trial")
+		}
+		return confirmInstalledApp(ctx, trial, view, nil)
 	}
 	if verb == "return" {
 		if view.Rotation != nil {
 			return errors.New("gateway client rotation is pending; wait for recovery before return")
 		}
-		return returnInstalledIngress(ctx, api, trial, view)
+		returnErr := returnInstalledIngress(ctx, api, trial, view)
+		if view.Plan.OperationID != "" {
+			// A damaged receipt must never prevent the local emergency return.
+			verify, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer done()
+			current, readErr := trial.View(verify)
+			cfg, cfgErr := config.Load()
+			if readErr != nil || cfgErr != nil || current.Epoch != view.Epoch || current.Released && installedOperations(cfg).rememberRelease(verify, cfg, current) != nil {
+				fmt.Fprintln(os.Stderr, "could not record local release in ingress history; keep the trial journal")
+			}
+		}
+		return returnErr
 	}
 	if view.Epoch != "" && !view.Released {
 		return errors.New("an installed ingress intent already owns the gateway; use status or return")
+	}
+	writer, err := gatewayStartLock(ctx, gatewayLockPath, ingressStateDir)
+	if err != nil {
+		return err
+	}
+	defer writer.Close()
+	if view.Plan.OperationID != "" {
+		cfg, err := config.Load()
+		if err != nil || installedOperations(cfg).rememberRelease(ctx, cfg, view) != nil {
+			return errors.New("cannot replace the released API journal before recording its release")
+		}
 	}
 	host := os.Getenv("KRILL_LINK_INGRESS_PREPARE_HOST")
 	if raw := os.Getenv("KRILL_LINK_INGRESS_ACME_LETS_ENCRYPT"); raw != "" && host == "" {
@@ -141,7 +171,10 @@ func operateIngress(ctx context.Context, verb string, args ...string) error {
 		if err != nil {
 			return errors.New("load the installed client environment before ingress start")
 		}
-		plan, err = readFixedIngressPlan(ctx, api, cfg)
+		plan, err = inspectFixedIngressPlan(ctx, api, cfg)
+		if err == nil {
+			err = completeFixedIngressPlan(ctx, api, &plan)
+		}
 	} else {
 		plan, err = readIngressBaseline(ctx, api)
 	}
@@ -216,7 +249,7 @@ func rotateInstalledGatewayClient(ctx context.Context, t *traefik.InstalledIngre
 	}
 }
 
-func confirmInstalledApp(ctx context.Context, trial *traefik.InstalledIngressTrial, view traefik.InstalledIngressView) error {
+func confirmInstalledApp(ctx context.Context, trial *traefik.InstalledIngressTrial, view traefik.InstalledIngressView, commit traefik.IngressCommit) error {
 	if view.Plan.App == nil || view.Phase != traefik.InstalledIngressPending || view.Draining {
 		return errors.New("confirmation requires a pending fixed application trial, not a panel-only or draining trial")
 	}
@@ -227,11 +260,20 @@ func confirmInstalledApp(ctx context.Context, trial *traefik.InstalledIngressTri
 	if err != nil {
 		return err
 	}
-	if err := trial.ConfirmApp(ctx, view, graph, func(ctx context.Context) error { return sameIngressLeaf(ctx, view.Plan) }); err != nil {
+	if err := trial.ConfirmApp(ctx, view, graph, commit, func(ctx context.Context) error { return sameIngressLeaf(ctx, view.Plan) }); err != nil {
 		return err
 	}
 	fmt.Printf("gateway=confirmed epoch=%s app_task=%s\n", view.Epoch, view.Plan.App.Binding.TaskID)
 	return nil
+}
+
+func armIngressRecovery(ctx context.Context, trial *traefik.InstalledIngressTrial, epoch string) error {
+	if _, err := ingressSystemctl(ctx, "start", ingressRecoveryUnit); err != nil {
+		return err
+	}
+	armed, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	return awaitIngress(armed, func(ctx context.Context) error { return trial.Armed(ctx, epoch) })
 }
 
 func startInstalledIngress(ctx context.Context, api *client.Client, trial *traefik.InstalledIngressTrial, epoch string, cfg config.Config) error {
@@ -294,13 +336,11 @@ func startInstalledIngress(ctx context.Context, api *client.Client, trial *traef
 	if err != nil {
 		return err
 	}
-	if _, err := ingressSystemctl(ctx, "start", ingressRecoveryUnit); err != nil {
-		return err
-	}
-	armed, cancel := context.WithTimeout(ctx, 8*time.Second)
-	err = awaitIngress(armed, func(ctx context.Context) error { return trial.Armed(ctx, epoch) })
-	cancel()
-	if err != nil {
+	if view.Plan.OperationID == "" {
+		if err := armIngressRecovery(ctx, trial, epoch); err != nil {
+			return err
+		}
+	} else if err := trial.Armed(ctx, epoch); err != nil {
 		return err
 	}
 	if err := trial.Apply(ctx, epoch, preflight); err != nil {
@@ -317,7 +357,11 @@ func startInstalledIngress(ctx context.Context, api *client.Client, trial *traef
 				return err
 			}
 			var observeErr error
-			task, _, observeErr = trial.AppWitness(ctx, epoch, graph)
+			var generation string
+			task, generation, observeErr = trial.AppWitness(ctx, epoch, graph)
+			if observeErr == nil && plan.OperationID != "" {
+				return trial.RecordPending(ctx, epoch, task, generation)
+			}
 			return observeErr
 		}
 		task, err = trial.Witness(ctx, epoch)
@@ -330,7 +374,7 @@ func startInstalledIngress(ctx context.Context, api *client.Client, trial *traef
 	return nil
 }
 
-func returnInstalledIngress(ctx context.Context, api *client.Client, trial *traefik.InstalledIngressTrial, view traefik.InstalledIngressView) error {
+func restoreInstalledIngress(ctx context.Context, api *client.Client, trial *traefik.InstalledIngressTrial, view traefik.InstalledIngressView) error {
 	if !view.Released && view.Plan.App != nil {
 		if err := trial.QuiesceApp(ctx, view, func(ctx context.Context) error { return stopIngressApp(ctx, api, *view.Plan.App) }); err != nil {
 			return err
@@ -355,6 +399,13 @@ func returnInstalledIngress(ctx context.Context, api *client.Client, trial *trae
 		if err := awaitIngress(ctx, func(ctx context.Context) error { return trial.Release(ctx, view.Epoch, verify) }); err != nil {
 			return fmt.Errorf("legacy gateway return is unverified; ingress ownership retained: %w", err)
 		}
+	}
+	return nil
+}
+
+func returnInstalledIngress(ctx context.Context, api *client.Client, trial *traefik.InstalledIngressTrial, view traefik.InstalledIngressView) error {
+	if err := restoreInstalledIngress(ctx, api, trial, view); err != nil {
+		return err
 	}
 	if _, err := ingressSystemctl(ctx, "start", ingressUnit); err != nil {
 		return err
@@ -425,6 +476,13 @@ func ingressStatus(ctx context.Context, api *client.Client) error {
 			return errors.Join(errors.New("installed ingress intent is unknown"), err)
 		}
 		if !view.Released {
+			if view.Plan.OperationID != "" {
+				cfg, err := config.Load()
+				if err != nil {
+					return errors.New("load the installed client environment to inspect the API trial")
+				}
+				trial.SetReturnFence(installedOperations(cfg).returnHeld)
+			}
 			if view.Plan.App != nil {
 				expires, err := ingressGatewayClientExpiry(view.Plan.App.GatewayCert)
 				if err != nil {
@@ -474,7 +532,7 @@ func ingressStatus(ctx context.Context, api *client.Client) error {
 	return nil
 }
 
-func runIngressRecovery(ctx context.Context) error {
+func runIngressRecovery(ctx context.Context) (result error) {
 	setup, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	if !installedIngressHost(setup) || !inIngressUnit(ingressRecoveryUnit) {
@@ -492,6 +550,11 @@ func runIngressRecovery(ctx context.Context) error {
 	view, err := trial.View(setup)
 	if err != nil {
 		return err
+	}
+	if view.Plan.OperationID != "" && !view.Released {
+		defer func(epoch string) {
+			result = errors.Join(result, resumeExpiredIngress(trial, epoch))
+		}(view.Epoch)
 	}
 	err = trial.Watch(ctx, view)
 	if !errors.Is(err, traefik.ErrInstalledIngressNotQuiesced) {
@@ -512,6 +575,30 @@ func runIngressRecovery(ctx context.Context) error {
 		return err
 	}
 	return trial.Return(ctx, view)
+}
+
+// An API watchdog can finish a previous process's restore on restart. Keep
+// the hold and bring back only the management path; local trials are unchanged.
+func resumeExpiredIngress(t *traefik.InstalledIngressTrial, epoch string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	v, err := t.View(ctx)
+	if err != nil || v.Epoch != epoch || v.Released || !v.Draining {
+		return err
+	}
+	lock, err := t.LockOperator()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	v, err = t.View(ctx)
+	if err != nil || v.Epoch != epoch || v.Released || !v.Draining || v.Plan.OperationID == "" {
+		return err
+	}
+	if err := verifyInstalledUnits(ctx); err != nil {
+		return err
+	}
+	return resumeIngressService(ctx)
 }
 
 func localIngressDocker() (*client.Client, error) {
