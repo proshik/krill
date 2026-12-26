@@ -41,7 +41,6 @@ Under prefers-reduced-motion nothing plays or advances on its own; the poster sh
       p.setAttribute('aria-labelledby', tabs[i].id);
       p.tabIndex = 0;
       p.hidden = i !== 0;
-      p.querySelectorAll('video').forEach(v => { v.loop = false; v.controls = false; });
     });
     // The take matching the active theme is the one CSS displays.
     const clip = i => [...panels[i].querySelectorAll('video')].find(v => getComputedStyle(v).display !== 'none');
@@ -50,10 +49,9 @@ Under prefers-reduced-motion nothing plays or advances on its own; the poster sh
       stopAll();
       const v = clip(current);
       if (!v) return;
-      if (calm.matches) { v.controls = true; return; }
-      v.controls = false;
-      v.loop = chosen;
-      if (inView) v.play().catch(() => {});
+      v.loop = chosen && !calm.matches;
+      // Native controls remain available if the browser blocks autoplay.
+      if (inView && !calm.matches) v.play().catch(() => {});
     };
     const select = (i, byUser) => {
       if (byUser) chosen = true;
@@ -65,9 +63,9 @@ Under prefers-reduced-motion nothing plays or advances on its own; the poster sh
         t.style.setProperty('--p', 0);
         panels[j].hidden = !on;
       });
-      const list = tabs[current].parentElement;
-      list.scrollTo({ left: tabs[current].offsetLeft - list.clientWidth / 2 + tabs[current].offsetWidth / 2, behavior: calm.matches ? 'auto' : 'smooth' });
-      root.querySelectorAll('video').forEach(v => { v.currentTime = 0; });
+      root.querySelectorAll('video').forEach(v => {
+        if (v.currentTime) v.currentTime = 0;
+      });
       play();
     };
     tabs.forEach((t, i) => {

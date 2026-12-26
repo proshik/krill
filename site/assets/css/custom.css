@@ -7,13 +7,7 @@
 
 /* Krill landing on top of Hextra's compiled styles. Hextra owns the chrome (navbar, footer,
    theme switch, code blocks); this file owns the home page's sections. The faces are Krill's
-   own, served from internal/web/static/fonts through a module mount. */
-
-@font-face { font-family: "Outfit"; font-style: normal; font-weight: 300 600; font-display: swap; src: url("../../fonts/outfit-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-@font-face { font-family: "Outfit"; font-style: normal; font-weight: 300 600; font-display: swap; src: url("../../fonts/outfit-latin-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
-@font-face { font-family: "Onest"; font-style: normal; font-weight: 300 600; font-display: swap; src: url("../../fonts/onest-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-@font-face { font-family: "Onest"; font-style: normal; font-weight: 300 600; font-display: swap; src: url("../../fonts/onest-latin-ext.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
-@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("../../fonts/jetbrains-mono-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+   own, loaded by custom/head-end.html from the fonts mount. */
 
 /* Tokens. Hextra derives its primary scale from --primary-*; the rest is the page's own. Hextra's
    theme switch sets color-scheme on <html>, which picks each light-dark() pair. */
@@ -28,16 +22,18 @@
   --font-body: "Onest", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --color-ink: light-dark(#16131f, #f1effa);
-  --color-ink-muted: light-dark(#5b5670, #a7a2bb);
-  --color-rule: light-dark(#e4e1ee, #2a2733);
-  --color-paper-2: light-dark(#f5f3fb, #17151e);
-  --color-frame: light-dark(rgb(22 19 31 / 0.08), rgb(241 239 250 / 0.1));
-  --color-accent: light-dark(hsl(262deg 83% 52%), hsl(262deg 83% 66%));
-  --color-accent-hover: light-dark(hsl(262deg 70% 44%), hsl(262deg 83% 74%));
-  --color-accent-ink: light-dark(#ffffff, #120f1a);
-  --color-focus: light-dark(hsl(262deg 83% 58%), hsl(262deg 90% 76%));
-  --color-selection: light-dark(hsl(262deg 83% 58% / 0.22), hsl(262deg 83% 66% / 0.3));
+  --color-paper: light-dark(#fff, #10121a);
+  --color-paper-2: light-dark(#eff1f7, #191d29);
+  --color-ink: light-dark(#121726, #fcfcff);
+  --color-lead: light-dark(#252d45, #e1e4f2);
+  --color-ink-muted: light-dark(#454e64, #bcc3da);
+  --color-rule: light-dark(#c6cede, #41485e);
+  --color-frame: light-dark(#8794ad, #697693);
+  --color-accent: light-dark(#5130c0, #bfadff);
+  --color-accent-hover: light-dark(#46269f, #d1c3ff);
+  --color-accent-ink: light-dark(#fff, #1b1237);
+  --color-focus: light-dark(#6b36d2, #d1bfff);
+  --color-selection: light-dark(#ede7ff, #403864);
 
   --text-display: clamp(2.5rem, 1.4rem + 3.6vw, 4.75rem);
   --text-section: clamp(2rem, 1.3rem + 2.2vw, 3.25rem);
@@ -53,15 +49,14 @@
   --space-lg: 1.5rem;
   --space-xl: 2.5rem;
   --space-2xl: 3.5rem;
-  --space-hero-top: clamp(1.5rem, 1rem + 3vw, 4.5rem);
-  --space-hero-shot: clamp(2.5rem, 1.5rem + 3vw, 4.5rem);
-  --space-band: clamp(2rem, 1rem + 4vw, 4.5rem);
-  --section-gap: clamp(5rem, 3rem + 6vw, 9rem);
+  --space-hero-top: clamp(1.5rem, 1rem + 2vw, 3rem);
+  --space-hero-shot: clamp(1.5rem, 1rem + 2vw, 3rem);
+  --space-band: clamp(1.25rem, 1rem + 3vw, 3.5rem);
+  --section-gap: clamp(4rem, 2rem + 5vw, 7rem);
   --gap-columns: 2rem;
   --flow-gap: 5rem;
-  --radius-shot: 0.875rem;
-  --radius-pill: 9999px;
-  --radius-band: 1.5rem;
+  --radius-shot: 0.75rem;
+  --radius-control: 0.5rem;
 }
 
 html,
@@ -69,12 +64,15 @@ body {
   overflow-x: clip;
 }
 html {
-  scrollbar-color: var(--color-rule) transparent;
+  scrollbar-color: var(--color-frame) transparent;
 }
 body {
   font-family: var(--font-body);
+  background: var(--color-paper);
+  color: var(--color-ink);
 }
 ::selection {
+  color: var(--color-ink);
   background: var(--color-selection);
 }
 code,
@@ -163,7 +161,11 @@ samp {
   outline: 1px solid var(--color-frame);
   outline-offset: -1px;
   background: var(--color-paper-2);
-  object-fit: cover;
+  object-fit: contain;
+}
+.krill-video__clip:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
 }
 .krill-video__clip--dark,
 .dark .krill-video__clip--light {
@@ -195,17 +197,18 @@ samp {
   white-space: nowrap;
 }
 .krill-hero__lead {
-  max-width: 34ch;
-  margin-top: var(--space-lg);
+  max-width: 46ch;
+  margin-top: var(--space-md);
   font-size: var(--text-lead);
+  font-weight: 500;
   line-height: 1.5;
-  color: var(--color-ink-muted);
+  color: var(--color-lead);
 }
 .krill-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-sm);
-  margin-top: var(--space-xl);
+  margin-top: var(--space-lg);
 }
 .krill-btn {
   display: inline-flex;
@@ -213,8 +216,8 @@ samp {
   gap: var(--space-xs);
   min-height: 3rem;
   padding: 0 var(--space-lg);
-  border-radius: var(--radius-pill);
-  font-weight: 500;
+  border-radius: var(--radius-control);
+  font-weight: 600;
   font-size: 1rem;
   line-height: 1;
   border: 1px solid transparent;
@@ -229,10 +232,12 @@ samp {
 }
 .krill-btn--secondary {
   color: var(--color-ink);
-  border-color: var(--color-rule);
+  background: var(--color-paper);
+  border-color: var(--color-frame);
 }
 .krill-btn--secondary:hover {
-  border-color: var(--color-ink-muted);
+  color: var(--color-accent);
+  border-color: currentColor;
 }
 .krill-btn:active {
   transform: translateY(1px);
@@ -293,7 +298,6 @@ samp {
 .krill-pillar__lead p {
   font-size: var(--text-lead);
   line-height: 1.5;
-  color: var(--color-ink-muted);
 }
 .krill-more {
   display: inline-block;
@@ -315,46 +319,45 @@ samp {
 
 /* Phases: a strip of tabs over one panel (stacked panels without script) */
 .krill-phases__tabs {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: var(--space-xs);
-  margin-top: var(--space-2xl);
+  margin-top: var(--space-xl);
   padding: var(--space-xs);
-  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-shot);
   background: var(--color-paper-2);
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 .krill-phases__tabs[hidden] {
   display: none;
 }
 .krill-phases__tab {
   position: relative;
-  flex: 1 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-xs);
   min-height: 2.75rem;
-  padding: 0 var(--space-lg);
+  padding: 0 var(--space-xs);
   overflow: hidden;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-control);
   font-family: var(--font-display);
-  font-size: 1rem;
-  font-weight: 500;
+  font-size: 1.0625rem;
+  font-weight: 600;
   color: var(--color-ink-muted);
   cursor: pointer;
-  transition: color 150ms ease-out, background-color 150ms ease-out;
 }
 .krill-phases__tab:hover {
-  color: var(--color-ink);
+  color: var(--color-accent);
+  background: var(--color-selection);
 }
 .krill-phases__tab[aria-selected="true"] {
-  color: var(--color-ink);
-  background: var(--color-selection);
+  color: var(--color-accent-ink);
+  background: var(--color-accent);
 }
 .krill-phases__tab:focus-visible {
   outline: 2px solid var(--color-focus);
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
 .krill-phases__tab > svg,
 .krill-phases__tab > span:not(.krill-phases__progress) {
@@ -365,7 +368,7 @@ samp {
   position: absolute;
   inset: auto 0 0 0;
   height: 3px;
-  background: var(--color-accent);
+  background: currentColor;
   transform: scaleX(var(--p, 0));
   transform-origin: left center;
   transition: transform 250ms linear;
@@ -414,9 +417,16 @@ samp {
 }
 .krill-phase__lead {
   margin-top: var(--space-md);
-  font-size: var(--text-md);
-  line-height: 1.6;
-  color: var(--color-ink-muted);
+  font-size: 1.125rem;
+  line-height: 1.55;
+}
+.krill-phase__lead,
+.krill-pillar__lead p,
+.krill-list__lead,
+.krill-faq__lead,
+.krill-start__lead {
+  font-weight: 500;
+  color: var(--color-lead);
 }
 .krill-details.krill-details--stack {
   grid-template-columns: minmax(0, 1fr);
@@ -472,7 +482,6 @@ samp {
   margin-top: var(--space-lg);
   font-size: var(--text-lead);
   line-height: 1.5;
-  color: var(--color-ink-muted);
 }
 
 /* How it works: boxes joined by arrows (left to right, or top to bottom on narrow screens) */
@@ -583,7 +592,6 @@ samp {
   margin-top: var(--space-md);
   font-size: var(--text-md);
   line-height: 1.55;
-  color: var(--color-ink-muted);
 }
 .krill-faq__head .krill-more {
   margin-top: var(--space-md);
@@ -654,14 +662,14 @@ samp {
   align-items: center;
   margin-bottom: var(--space-2xl);
   padding: var(--space-band);
-  border-radius: var(--radius-band);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-shot);
   background: var(--color-paper-2);
 }
 .krill-start__lead {
   margin-top: var(--space-md);
   font-size: var(--text-lead);
   line-height: 1.45;
-  color: var(--color-ink-muted);
 }
 .krill-start .krill-actions {
   margin-top: var(--space-lg);
@@ -679,6 +687,8 @@ samp {
 }
 /* The install command wraps instead of scrolling under the always-visible copy button. */
 .krill-start .hextra-code-block pre {
+  background: var(--color-paper);
+  color: var(--color-lead);
   padding-right: 3.25rem;
 }
 .krill-start .hextra-code-block pre code {
@@ -698,6 +708,7 @@ samp {
 
 /* Footer: the wordmark and tagline, two columns of links, the license line */
 .hextra-footer {
+  background: var(--color-paper-2);
   border-top: 1px solid var(--color-rule);
 }
 .krill-footer {
@@ -794,9 +805,8 @@ samp {
   .krill-phase__media {
     order: -1;
   }
-  .krill-phases__tab {
-    flex: 0 0 auto;
-    padding: 0 var(--space-md);
+  .krill-phases__tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .krill-flow__steps {
     grid-template-columns: minmax(0, 1fr);
@@ -844,6 +854,20 @@ samp {
   }
   .krill-figure + .krill-figure {
     border-top: 1px solid var(--color-rule);
+  }
+}
+
+@media (max-width: 30rem) {
+  .krill-phases__tab {
+    padding: 0;
+    font-size: 1rem;
+  }
+  .krill-phases__tab > svg {
+    display: none;
+  }
+  .krill-footer__cols {
+    flex-wrap: wrap;
+    gap: var(--space-lg);
   }
 }
 
