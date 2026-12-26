@@ -37,7 +37,8 @@ type CanvasCard struct {
 	// NotRunning is an app whose live status is not running, or that has a
 	// deploy queued or running: it shows no pending marker, and the status
 	// poll clears one shown before.
-	NotRunning bool
+	NotRunning   bool
+	DeployFailed bool // latest attempt, independent of live service health
 }
 
 // CanvasNode is one cluster node in the canvas node filter.
@@ -87,52 +88,13 @@ func planeStyle(c topology.Canvas) string {
 	return "--plane-w:" + strconv.Itoa(c.W) + "px;--plane-h:" + strconv.Itoa(c.H) + "px"
 }
 
-// ghostY places the new app's ghost card under the loose group's last card.
-func ghostY(g topology.CanvasGroup) int {
-	y := 64
-	for _, it := range g.Items {
-		if it.X < 200 && it.Y+topology.CanvasRow > y {
-			y = it.Y + topology.CanvasRow
-		}
-	}
-	return y
-}
-
-func ghostGroupStyle(g topology.CanvasGroup) string {
-	h := g.H
-	if gy := ghostY(g) + topology.CanvasRow + 8; gy > h {
-		h = gy
-	}
-	return "--x:" + strconv.Itoa(g.X) + "px;--y:" + strconv.Itoa(g.Y) + "px;--w:" + strconv.Itoa(g.W) + "px;--h:" + strconv.Itoa(h) + "px"
-}
-
-func looseGroup(c topology.Canvas) (topology.CanvasGroup, bool) {
-	for _, g := range c.Groups {
-		if g.Loose {
-			return g, true
-		}
-	}
-	return topology.CanvasGroup{}, false
-}
-
-// ghostOnlyStyle is the loose group drawn just to hold the ghost card when
-// the environment has nothing loose.
-func ghostOnlyStyle(c topology.Canvas) string {
-	x := 0
-	if len(c.Groups) > 0 {
-		x = 760
-	}
-	return "--x:" + strconv.Itoa(x) + "px;--y:0px;--w:336px;--h:" + strconv.Itoa(64+topology.CanvasRow+8) + "px"
-}
-
 func nodeCountLabel(n CanvasNode) string { return strconv.Itoa(n.Count) }
 
 func joinSpace(s []string) string { return strings.Join(s, " ") }
 
-// whereTitle names the nodes in a tooltip when the card shows only their
-// count.
+// whereTitle keeps full node names available on compact cards.
 func whereTitle(nodes []string) templ.Attributes {
-	if len(nodes) < 2 {
+	if len(nodes) == 0 {
 		return nil
 	}
 	return templ.Attributes{"title": joinComma(nodes)}
@@ -166,7 +128,7 @@ func AppState(ctx context.Context, status string) (string, string) {
 	case "deploying":
 		return "warn", i18n.T(ctx, "state.deploying")
 	case "error":
-		return "err", i18n.T(ctx, "state.deploy_failed")
+		return "err", i18n.T(ctx, "state.error")
 	case "not_deployed":
 		return "idle", i18n.T(ctx, "state.not_deployed")
 	default:

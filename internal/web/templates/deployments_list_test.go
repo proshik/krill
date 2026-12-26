@@ -10,6 +10,25 @@ import (
 	"github.com/proshik/krill/internal/secret"
 )
 
+func TestSignalsRunningAfterFailure(t *testing.T) {
+	deps := []db.ListDeploymentSummariesByApplicationRow{{ID: 2, Status: "error"}, {ID: 1, Status: "done"}}
+	r, f, a, history := splitDeployments(deps)
+	if r != nil || f == nil || f.ID != 2 || a == nil || a.ID != 1 || len(history) != 0 {
+		t.Fatal("latest failure must not be hidden by service health")
+	}
+}
+
+func TestSignalsCloneTakesPriorityOnRefresh(t *testing.T) {
+	v := CanvasView{Cloned: true, SettingsURL: "/settings", Failing: &CanvasFailing{Name: "web", Href: "/apps/1"}}
+	var buf bytes.Buffer
+	if err := CanvasRefresh(v).Render(t.Context(), &buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `href="/settings"`) || strings.Contains(buf.String(), `href="/apps/1"`) {
+		t.Fatal("a failure must not replace the clone notice")
+	}
+}
+
 // The card of the release that runs now offered "restore this release". Only
 // older eligible releases may be rolled back to.
 func TestDeploymentsListNoRollbackToActive(t *testing.T) {

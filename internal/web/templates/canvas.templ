@@ -26,7 +26,7 @@ templ canvasView(v CanvasView) {
 	<main class="canvas" aria-label={ v.Title } data-canvas>
 		<h1 class="visually-hidden">{ v.Title }</h1>
 		if v.StatusURL != "" {
-			<div hidden hx-get={ v.StatusURL } hx-trigger="every 10s" hx-swap="none"></div>
+			<div hidden data-canvas-poll hx-get={ v.StatusURL } hx-trigger="every 10s" hx-swap="none"></div>
 		}
 		if len(v.Nodes) > 0 {
 			<div class="float float--nodes" role="group" aria-label={ i18n.T(ctx, "canvas.nodes") }>
@@ -43,6 +43,7 @@ templ canvasView(v CanvasView) {
 			</div>
 		}
 		if v.Empty && !v.Ghost {
+			@canvasNotice(v, false)
 			<div class="canvas-empty">
 				<div class="empty-card">
 					<p class="empty-title">{ i18n.T(ctx, "canvas.empty_title") }</p>
@@ -59,33 +60,23 @@ templ canvasView(v CanvasView) {
 			<div class="plane" style={ templ.SafeCSS(planeStyle(v.Plane)) }>
 				<svg class="wires" aria-hidden="true"></svg>
 				for _, g := range v.Plane.Groups {
-					if g.Loose && v.Ghost {
-						<section class="grp grp--loose" style={ templ.SafeCSS(ghostGroupStyle(g)) }>
+					<section class={ "grp", templ.KV("grp--loose", g.Loose) } style={ templ.SafeCSS(groupStyle(g)) }>
+						if g.Loose {
 							<h2 class="grp-name grp-name--quiet">{ i18n.T(ctx, "canvas.not_in_system") }</h2>
-							for _, it := range g.Items {
-								@canvasCard(v, it.Key, it.X, it.Y)
-							}
-							@ghostCard(ghostY(g))
-						</section>
-					} else {
-						<section class={ "grp", templ.KV("grp--loose", g.Loose) } style={ templ.SafeCSS(groupStyle(g)) }>
-							if g.Loose {
-								<h2 class="grp-name grp-name--quiet">{ i18n.T(ctx, "canvas.not_in_system") }</h2>
-							} else {
-								<h2 class="grp-name">{ g.Name }</h2>
-							}
-							for _, it := range g.Items {
-								@canvasCard(v, it.Key, it.X, it.Y)
-							}
-						</section>
-					}
-				}
-				if _, ok := looseGroup(v.Plane); !ok && v.Ghost {
-					<section class="grp grp--loose" style={ templ.SafeCSS(ghostOnlyStyle(v.Plane)) }>
-						<h2 class="grp-name grp-name--quiet">{ i18n.T(ctx, "canvas.not_in_system") }</h2>
-						@ghostCard(64)
+						} else {
+							<h2 class="grp-name">{ g.Name }</h2>
+						}
+						for _, it := range g.Items {
+							@canvasCard(v, it.Key, it.X, it.Y)
+						}
 					</section>
 				}
+				<div class="canvas-slot" style={ templ.SafeCSS(canvasStyle(v.Plane.NextSlot())) }>
+					if v.Ghost {
+						@ghostCard()
+					}
+					@canvasNotice(v, false)
+				</div>
 			</div>
 			<div class="float float--zoom" role="group" aria-label={ i18n.T(ctx, "canvas.zoom") }>
 				<button type="button" class="pill pill--icon" data-zoom="out" aria-label={ i18n.T(ctx, "canvas.zoom_out") }>
@@ -100,26 +91,41 @@ templ canvasView(v CanvasView) {
 				</button>
 			</div>
 		}
+	</main>
+}
+
+// Keep both slots, even after recovery, so a later failure has an OOB target.
+templ canvasNotice(v CanvasView, oob bool) {
+	<div id="canvas-notice" { swapOOB(oob)... }>
 		if v.Cloned || v.ClonePending {
-			<a class="float float--toast float--clone" href={ templ.SafeURL(v.SettingsURL) } data-clone-notice>
+			<a class="incident incident--clone" href={ templ.SafeURL(v.SettingsURL) } data-clone-notice>
 				@ui.State("warn", i18n.T(ctx, "canvas.cloned"))
-				<span>
-					if v.ClonePending {
-						{ i18n.T(ctx, "clone.pending") }
-					} else {
-						{ i18n.T(ctx, "canvas.cloned_note") }
-					}
-				</span>
-				<span class="toast-go">{ i18n.T(ctx, "common.open") }</span>
+				if v.ClonePending {
+					<span>{ i18n.T(ctx, "clone.pending") }</span>
+				} else {
+					<span>{ i18n.T(ctx, "canvas.cloned_note") }</span>
+				}
+				<span class="incident-go">{ i18n.T(ctx, "common.open") }</span>
 			</a>
 		} else if v.Failing != nil {
-			<a class="float float--toast" href={ templ.SafeURL(v.Failing.Href) }>
-				@ui.State("err", v.Failing.Name)
-				<span>{ i18n.Tf(ctx, "canvas.failed_note", ago(ctx, v.Failing.When)) }</span>
-				<span class="toast-go">{ i18n.T(ctx, "common.open") }</span>
+			<a class="incident" href={ templ.SafeURL(v.Failing.Href) }>
+				@ui.State("err", i18n.Tf(ctx, "canvas.failed_note", v.Failing.Name))
+				<span class="when">{ ago(ctx, v.Failing.When) }</span>
+				<span class="incident-go">
+					{ i18n.T(ctx, "canvas.open_deployments") }
+					@ui.Icon("i-expand")
+				</span>
 			</a>
 		}
-	</main>
+	</div>
+}
+
+templ canvasFailure(c CanvasCard, oob bool) {
+	<span class="svc-issue" id={ "cf-" + c.ElemID } { swapOOB(oob)... }>
+		if c.DeployFailed {
+			@ui.State("err", i18n.T(ctx, "state.deploy_failed"))
+		}
+	</span>
 }
 
 templ canvasCard(v CanvasView, key string, x, y int) {
@@ -136,17 +142,22 @@ templ canvasCard(v CanvasView, key string, x, y int) {
 		>
 			<span class="svc-head">
 				@ui.KindGlyph(c.Glyph, ui.GlyphKind(c.Glyph))
-				<span class="svc-name">{ c.Name }</span>
+				<span class="svc-name" title={ c.Name }>{ c.Name }</span>
 				if c.App {
 					@canvasPending(c.ElemID, c.Pending, false)
+					@canvasFailure(c, false)
 				}
 				if c.Shared {
 					<span class="tag tag--small" title={ i18n.T(ctx, "canvas.shared_hint") }>{ i18n.T(ctx, "system.shared") }</span>
 				}
 			</span>
-			<span class={ "svc-sub", templ.KV("svc-sub--link", c.SubLink) }>{ c.Sub }</span>
+			<span title={ c.Sub } class={ "svc-sub", templ.KV("svc-sub--link", c.SubLink) }>{ c.Sub }</span>
 			<span class="svc-foot">
-				@ui.StateID(c.StateID, c.StateKind, c.StateText, false)
+				if c.StateID != "" {
+					@ui.StateID(c.StateID, c.StateKind, c.StateText, false)
+				} else {
+					@ui.State(c.StateKind, c.StateText)
+				}
 				@canvasWhere(c, false)
 			</span>
 		</a>
@@ -171,14 +182,14 @@ templ canvasPending(elemID string, pending bool, oob bool) {
 // its where--2/where--3 class draws the card as a stack: one edge behind it
 // for two nodes, two for three or more.
 templ canvasWhere(c CanvasCard, oob bool) {
-	<span class={ "where", templ.KV("where--2", len(c.Nodes) == 2), templ.KV("where--3", len(c.Nodes) > 2) } id={ "cw-" + c.ElemID } data-nodes={ joinSpace(c.NodeIDs) } { whereTitle(c.Nodes)... } { swapOOB(oob)... }>
+	<span class={ "where", templ.KV("where--2", len(c.Nodes) == 2), templ.KV("where--3", len(c.Nodes) > 2) } id={ "cw-" + c.ElemID } data-nodes={ joinSpace(c.NodeIDs) } { swapOOB(oob)... } { whereTitle(c.Nodes)... }>
 		if len(c.Nodes) > 1 {
 			@ui.Icon("i-node")
 			<span aria-hidden="true">{ i18n.Tn(ctx, "canvas.node_count", len(c.Nodes)) }</span>
 			<span class="visually-hidden">{ joinComma(c.Nodes) }</span>
 		} else if len(c.Nodes) > 0 {
 			@ui.Icon("i-node")
-			{ joinComma(c.Nodes) }
+			<span>{ joinComma(c.Nodes) }</span>
 		} else {
 			{ i18n.T(ctx, "canvas.not_running") }
 		}
@@ -193,11 +204,15 @@ templ canvasNodeCount(n CanvasNode, oob bool) {
 // CanvasRefresh is the canvas's status poll: every card's state badge and
 // placement, and the node chips' counts, from one snapshot.
 templ CanvasRefresh(v CanvasView) {
+	@canvasNotice(v, true)
 	for _, c := range v.Cards {
 		if c.StateID != "" {
 			@ui.StateID(c.StateID, c.StateKind, c.StateText, true)
 		}
 		@canvasWhere(c, true)
+		if c.App {
+			@canvasFailure(c, true)
+		}
 		// The poll does not look pending changes up (each costs a settings
 		// load); it only clears the marker of an app that stopped meanwhile.
 		if c.App && c.NotRunning {
@@ -209,11 +224,11 @@ templ CanvasRefresh(v CanvasView) {
 	}
 }
 
-templ ghostCard(y int) {
-	<div class="svc svc--ghost" id="s-ghost" style={ templ.SafeCSS(canvasStyle(24, y)) } aria-hidden="true">
+templ ghostCard() {
+	<div class="svc svc--ghost" id="s-ghost" aria-hidden="true">
 		<span class="svc-head">
 			@ui.KindGlyph("i-app", "app")
-			<span class="svc-name" data-ghost-name>{ i18n.T(ctx, "canvas.new_app") }</span>
+			<span class="svc-name" data-ghost-name data-empty={ i18n.T(ctx, "canvas.new_app") }>{ i18n.T(ctx, "canvas.new_app") }</span>
 		</span>
 		<span class="svc-sub">{ i18n.T(ctx, "canvas.new_app") }</span>
 		<span class="svc-foot"><span class="state state--idle">

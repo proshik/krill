@@ -9,11 +9,24 @@ SELECT * FROM deployments WHERE application_id = $1 ORDER BY started_at DESC LIM
 
 -- name: ListDeploymentSummariesByApplication :many
 -- Same rows as ListDeploymentsByApplication but without the (up to ~256KB) log
--- column — for the deploy-history list, which is polled every 2s and never
+-- column — for the deploy-history list, which is polled every 3s and never
 -- renders the log. Use GetDeployment for the single-deployment detail/log view.
 SELECT d.id, d.application_id, d.status, d.trigger, d.image_tag, d.error_message, d.started_at, d.finished_at, d.rollback_source_id,
 EXISTS (SELECT 1 FROM deployment_releases r WHERE r.deployment_id=d.id AND r.confirmed AND d.status='done') AS rollback_eligible
-FROM deployments d WHERE d.application_id = $1 ORDER BY d.started_at DESC LIMIT 50;
+FROM deployments d WHERE d.application_id = $1 ORDER BY d.started_at DESC, d.id DESC LIMIT 50;
+
+-- name: ListLatestDeploymentFailures :many
+-- Only a failed head matters: a newer retry or success clears the alert.
+SELECT a.id::bigint AS application_id, COALESCE(d.finished_at, d.started_at)::timestamptz AS failed_at
+FROM unnest(@ids::bigint[]) AS a(id)
+JOIN LATERAL (
+    SELECT dd.id, dd.status, dd.started_at, dd.finished_at FROM deployments dd
+    WHERE dd.application_id = a.id
+    ORDER BY dd.started_at DESC, dd.id DESC
+    LIMIT 1
+) d ON true
+WHERE d.status = 'error'
+ORDER BY failed_at DESC, d.id DESC;
 
 -- name: ListAgentDeploymentSummaries :many
 SELECT d.id, d.status, d.trigger, d.image_tag, d.started_at, d.finished_at,

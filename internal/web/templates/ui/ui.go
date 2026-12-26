@@ -40,10 +40,10 @@ const spriteSVG = `<svg class="sprite" aria-hidden="true"><defs>
 <symbol id="i-kv" viewBox="0 0 16 16"><path d="M9 2L4 9h4l-1 5 5-7H8l1-5z"/></symbol>
 <symbol id="i-bucket" viewBox="0 0 16 16"><path d="M2.5 5h11l-1.4 8a1 1 0 01-1 .8H4.9a1 1 0 01-1-.8L2.5 5z"/><path d="M4.5 5a3.5 2 0 017 0"/></symbol>
 <symbol id="i-node" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1.5"/><rect x="2.5" y="9" width="11" height="4.5" rx="1.5"/><path d="M5 4.75h.01M5 11.25h.01"/></symbol>
-<symbol id="s-ok" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></symbol>
-<symbol id="s-err" viewBox="0 0 10 10"><path d="M5 .8L9.2 5 5 9.2.8 5z"/></symbol>
-<symbol id="s-warn" viewBox="0 0 10 10"><path d="M5 1l4.4 8H.6z"/></symbol>
-<symbol id="s-idle" viewBox="0 0 10 10"><circle cx="5" cy="5" r="3.3" fill="none" stroke="currentColor" stroke-width="1.4"/></symbol>
+<symbol id="s-ok" viewBox="0 0 16 16"><path d="M2.5 8.5l3.5 3.4 7.5-8"/></symbol>
+<symbol id="s-err" viewBox="0 0 16 16"><path d="M8 1.5L15 14H1L8 1.5ZM8 6v3m0 2.4v.1"/></symbol>
+<symbol id="s-warn" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M8 4v4l2.5 1.5"/></symbol>
+<symbol id="s-idle" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5"/><path d="M6 6v4m4-4v4"/></symbol>
 <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 015 0v2"/></symbol>
 <symbol id="i-unlock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 014.8-1"/></symbol>
 <symbol id="i-trash" viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.2a1 1 0 001 .8h3.8a1 1 0 001-.8l.6-8.2"/></symbol>

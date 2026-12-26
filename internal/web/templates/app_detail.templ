@@ -204,11 +204,7 @@ templ AppDetail(c AppCtx, tab string) {
 				} else {
 					<span class="run-meta">{ i18n.T(ctx, "app.internal_no_domain") }</span>
 				}
-				if c.App.SourceType == "dockerfile" {
-					<code>{ trimScheme(c.App.GitUrl) + ", " + c.App.GitBranch }</code>
-				} else {
-					<code>{ c.App.Image + ":" + c.App.Tag }</code>
-				}
+				@appConfigured(c.App, false)
 			</p>
 			@appNav(c, tab)
 			switch tab {
@@ -250,6 +246,13 @@ templ appNav(c AppCtx, tab string) {
 			</a>
 		}
 	</nav>
+	if !c.admin() {
+		// A promotion can start sending the variables dot before a navigation
+		// loads the admin tabs. Keep its OOB target without exposing the tab.
+		<span hidden>
+			@tabDot(PendingView{}, "variables", false)
+		</span>
+	}
 }
 
 // tabDot is a tab's pending-changes dot; the slot is always there.
@@ -275,6 +278,17 @@ templ PendingMarker(p PendingView, oob bool) {
 	</span>
 }
 
+// The configured source can change independently of Swarm and the history.
+templ appConfigured(app db.Application, oob bool) {
+	<code id="app-configured" { swapOOB(oob)... }>
+		if app.SourceType == "dockerfile" {
+			{ i18n.Tf(ctx, "deploy.configured", trimScheme(app.GitUrl) + ", " + app.GitBranch) }
+		} else {
+			{ i18n.Tf(ctx, "deploy.configured", app.Image + ":" + app.Tag) }
+		}
+	</code>
+}
+
 // DeploymentsPoll is the deployments tab's poll response: the list, plus the
 // header marker, the tab dots and the canvas card marker (oob), which change
 // with it when a deploy applies the saved settings, and the head's state with
@@ -282,6 +296,7 @@ templ PendingMarker(p PendingView, oob bool) {
 // (both left as they are when Swarm did not answer).
 templ DeploymentsPoll(c AppCtx, deps []db.ListDeploymentSummariesByApplicationRow) {
 	@DeploymentsList(c, deps)
+	@appConfigured(c.App, true)
 	if c.RunsRead {
 		@AppStateBadge(c.headStatus(), "", c.Running, true)
 		@appRuns(c, true)
@@ -335,9 +350,8 @@ templ AppStateBadge(status, pollURL string, running int, oob bool) {
 
 templ deploymentsTab(c AppCtx) {
 	@appRuns(c, false)
-	// The app's action forms stay outside the polled part: a refresh must not
-	// replace a form whose confirmation is open. The buttons in the polled
-	// part reach them through form=.
+	// Keep the targets even for members: a later poll can reflect a promotion.
+	// Only admins get buttons, and the server checks each operation again.
 	<form id="deploy-again" method="post" action={ templ.SafeURL(c.base() + "/deploy") }></form>
 	<form id="apply-form" method="post" action={ templ.SafeURL(c.base() + "/apply-settings") }></form>
 	<form id="reload-form" method="post" action={ templ.SafeURL(c.base() + "/reload") }></form>
@@ -363,6 +377,7 @@ templ appRuns(c AppCtx, oob bool) {
 				for _, t := range sortedTasks(c.Tasks) {
 					<div class="run">
 						<span class="run-node">
+							@ui.Icon("i-node")
 							if n := c.NodeNames[t.NodeID]; n != "" {
 								{ n }
 							} else if t.NodeName != "" {
@@ -371,7 +386,6 @@ templ appRuns(c AppCtx, oob bool) {
 								{ i18n.T(ctx, "app.not_placed") }
 							}
 						</span>
-						<span class="run-meta"></span>
 						@ui.State(taskKind(t.State), taskLabel(ctx, t.State))
 					</div>
 				}
@@ -381,118 +395,129 @@ templ appRuns(c AppCtx, oob bool) {
 	</section>
 }
 
-// DeploymentsList is the polled part of the deployments tab: a failed
-// deploy, the active one with the app's controls, and the history.
+// An attempt can fail before an image is recorded. Never substitute the
+// configured image or the last successful build for a missing reference.
+templ deploymentImage(d db.ListDeploymentSummariesByApplicationRow) {
+	if d.ImageTag != "" {
+		<code title={ d.ImageTag }>{ shortImageRef(d.ImageTag) }</code>
+	} else {
+		<code>{ i18n.Tf(ctx, "deploy.log_title", d.ID) }</code>
+	}
+}
+
+// DeploymentsList shows recorded outcomes, not a guess about the live image.
 templ DeploymentsList(c AppCtx, deps []db.ListDeploymentSummariesByApplicationRow) {
 	<div id="deployments-list">
-		{{ running, failed, active, rest := splitDeployments(c.App.Status, deps) }}
-		if running != nil {
-			<section class="deploy" aria-label={ i18n.T(ctx, "deploy.running") }>
-				<div class="deploy-top">
-					<span class="tag">{ i18n.T(ctx, "deploy.running") }</span>
-					<code title={ running.ImageTag }>{ shortImageRef(running.ImageTag) }</code>
-					<span class="when">{ deployWhen(ctx, *running) }</span>
-				</div>
-				<p class="deploy-msg">{ i18n.T(ctx, "deploy.in_progress") }</p>
-				<div class="deploy-keys">
-					<a class="pill" href={ templ.SafeURL(c.base() + "/deployments/" + itoa(running.ID)) }>{ i18n.T(ctx, "deploy.view_log") }</a>
-				</div>
-			</section>
-		}
-		if failed != nil {
-			<section class="deploy deploy--failed" aria-label={ i18n.T(ctx, "deploy.failed") }>
-				<div class="deploy-top">
-					<span class="tag tag--failed">{ i18n.T(ctx, "deploy.failed") }</span>
-					<code title={ failed.ImageTag }>{ shortImageRef(failed.ImageTag) }</code>
-					<span class="when">{ deployWhen(ctx, *failed) }</span>
-				</div>
-				if failed.ErrorMessage != "" {
-					<p class="deploy-msg deploy-msg--err">{ failed.ErrorMessage }</p>
-				}
-				<div class="deploy-keys">
-					<a class="pill" href={ templ.SafeURL(c.base() + "/deployments/" + itoa(failed.ID)) }>{ i18n.T(ctx, "deploy.view_log") }</a>
-					if c.admin() {
-						<button type="submit" form="deploy-again" class="pill">{ i18n.T(ctx, "app.deploy_again") }</button>
-					}
-				</div>
-			</section>
-		}
-		<section class="deploy deploy--active" aria-label={ i18n.T(ctx, "deploy.active") }>
-			<div class="deploy-top">
-				if c.App.Status == "idle" && active != nil {
-					<span class="tag">{ i18n.T(ctx, "state.stopped") }</span>
-				} else if active != nil {
-					<span class="tag tag--active">{ deployTagLabel(ctx, active.Status) }</span>
+		{{ running, failed, success, rest := splitDeployments(deps) }}
+		<div class="deploy-summary">
+			<section class="release">
+				if success != nil {
+					<h3 class="tag--active">
+						@ui.Sig("ok")
+						{ i18n.T(ctx, "deploy.last_success") }
+					</h3>
+					@deploymentImage(*success)
+					<span class="when">{ deployWhen(ctx, *success) }</span>
+				} else if len(deps) == 0 {
+					<h3>{ i18n.T(ctx, "deploy.never") }</h3>
 				} else {
-					<span class="tag">{ i18n.T(ctx, "deploy.never") }</span>
+					<h3>{ i18n.T(ctx, "deploy.no_success") }</h3>
 				}
-				if active != nil {
-					<code title={ active.ImageTag }>{ shortImageRef(active.ImageTag) }</code>
-					<span class="when">{ deployWhen(ctx, *active) }</span>
+				if c.Pending.Any() {
+					<p class="deploy-msg deploy-msg--warn">{ i18n.Tf(ctx, "pending.changed", pendingNames(ctx, c.Pending.Changed)) }</p>
 				}
-			</div>
-			if active != nil && active.Status == "running" {
-				<p class="deploy-msg">{ i18n.T(ctx, "deploy.in_progress") }</p>
-			}
-			if active != nil && c.Pending.Any() {
-				<p class="deploy-msg deploy-msg--warn">{ i18n.Tf(ctx, "pending.changed", pendingNames(ctx, c.Pending.Changed)) }</p>
-			}
-			<div class="deploy-keys">
-				if active != nil {
-					// No rollback to the release that runs now; older eligible
-					// releases in the history below keep theirs. A stopped app
-					// keeps it: Start deploys the current settings again, so
-					// restoring is its only way back to this release's snapshot.
-					<a class="pill" href={ templ.SafeURL(c.base() + "/deployments/" + itoa(active.ID)) }>{ i18n.T(ctx, "deploy.view_log") }</a>
-					if c.App.Status == "idle" && active.RollbackEligible && secret.Enabled() && c.admin() {
-						<form method="post" action={ templ.SafeURL(c.base() + "/deployments/" + itoa(active.ID) + "/rollback") } hx-boost="false" data-confirm={ i18n.T(ctx, "confirm.rollback_app") } data-ok={ i18n.T(ctx, "deploy.rollback") } data-kind="primary" onsubmit="return krillConfirm(this)">
-							<button type="submit" class="pill">{ i18n.T(ctx, "deploy.restore_release") }</button>
-						</form>
+				<div class="deploy-keys">
+					if success != nil {
+						<a class="pill" href={ templ.SafeURL(c.base() + "/deployments/" + itoa(success.ID)) }>{ i18n.T(ctx, "deploy.release_log") }</a>
+						// Start uses today's settings, not the stopped release's snapshot.
+						if c.App.Status == "idle" && success.RollbackEligible && secret.Enabled() && c.admin() {
+							<form method="post" action={ templ.SafeURL(c.base() + "/deployments/" + itoa(success.ID) + "/rollback") } hx-boost="false" data-confirm={ i18n.T(ctx, "confirm.rollback_app") } data-ok={ i18n.T(ctx, "deploy.rollback") } data-kind="primary" onsubmit="return krillConfirm(this)">
+								<button type="submit" class="pill">{ i18n.T(ctx, "deploy.restore_release") }</button>
+							</form>
+						}
 					}
-				}
-				if active != nil {
-					<a class="pill" href={ templ.SafeURL(c.base() + "?tab=logs") }>{ i18n.T(ctx, "app.view_logs") }</a>
-				}
-				if c.admin() {
-					if c.App.Status == "idle" || c.App.Status == "not_deployed" {
-						if c.App.Status == "not_deployed" {
-							<button type="submit" form="deploy-again" class="pill" title={ i18n.T(ctx, "app.deploy_hint") }>{ i18n.T(ctx, "app.deploy_first") }</button>
+					if len(deps) > 0 {
+						<a class="pill" href={ templ.SafeURL(c.base() + "?tab=logs") }>{ i18n.T(ctx, "app.view_logs") }</a>
+					}
+					if c.admin() {
+						if c.App.Status == "idle" || c.App.Status == "not_deployed" {
+							if c.App.Status == "not_deployed" {
+								<button type="submit" form="deploy-again" class="pill" title={ i18n.T(ctx, "app.deploy_hint") }>{ i18n.T(ctx, "app.deploy_first") }</button>
+							} else {
+								<button type="submit" form="deploy-again" class="pill" title={ i18n.T(ctx, "app.deploy_hint") }>{ i18n.T(ctx, "app.start") }</button>
+							}
+							if c.App.SourceType == "dockerfile" {
+								<button type="submit" form="rebuild-form" class="pill" title={ i18n.T(ctx, "app.rebuild_hint") }>{ i18n.T(ctx, "app.rebuild") }</button>
+							}
 						} else {
-							<button type="submit" form="deploy-again" class="pill" title={ i18n.T(ctx, "app.deploy_hint") }>{ i18n.T(ctx, "app.start") }</button>
+							// Restart keeps the settings the containers run with, so it
+							// is never the highlighted action for saved changes: apply
+							// settings is, or deploy again when only a deploy can.
+							if c.Pending.CanApply {
+								<button type="submit" form="apply-form" class="pill pill--primary" title={ i18n.T(ctx, "app.apply_hint") }>{ i18n.T(ctx, "app.apply_settings") }</button>
+							}
+							<button type="submit" form="reload-form" class="pill" title={ i18n.T(ctx, "app.reload_hint") }>{ i18n.T(ctx, "app.reload") }</button>
+							if failed == nil {
+								<button type="submit" form="deploy-again" class={ "pill", templ.KV("pill--primary", c.Pending.Any() && !c.Pending.CanApply) } title={ i18n.T(ctx, "app.deploy_hint") }>{ i18n.T(ctx, "app.deploy_again") }</button>
+							}
+							if c.App.SourceType == "dockerfile" {
+								<button type="submit" form="rebuild-form" class="pill" title={ i18n.T(ctx, "app.rebuild_hint") }>{ i18n.T(ctx, "app.rebuild") }</button>
+							}
+							<button type="submit" form="stop-form" class="pill pill--danger" title={ i18n.T(ctx, "app.stop_hint") }>{ i18n.T(ctx, "app.stop") }</button>
 						}
-						if c.App.SourceType == "dockerfile" {
-							<button type="submit" form="rebuild-form" class="pill" title={ i18n.T(ctx, "app.rebuild_hint") }>{ i18n.T(ctx, "app.rebuild") }</button>
-						}
-					} else {
-						// Restart keeps the settings the containers run with, so it
-						// is never the highlighted action for saved changes: apply
-						// settings is, or deploy again when only a deploy can.
-						if c.Pending.CanApply {
-							<button type="submit" form="apply-form" class="pill pill--primary" title={ i18n.T(ctx, "app.apply_hint") }>{ i18n.T(ctx, "app.apply_settings") }</button>
-						}
-						<button type="submit" form="reload-form" class="pill" title={ i18n.T(ctx, "app.reload_hint") }>{ i18n.T(ctx, "app.reload") }</button>
-						<button type="submit" form="deploy-again" class={ "pill", templ.KV("pill--primary", c.Pending.Any() && !c.Pending.CanApply) } title={ i18n.T(ctx, "app.deploy_hint") }>{ i18n.T(ctx, "app.deploy_again") }</button>
-						if c.App.SourceType == "dockerfile" {
-							<button type="submit" form="rebuild-form" class="pill" title={ i18n.T(ctx, "app.rebuild_hint") }>{ i18n.T(ctx, "app.rebuild") }</button>
-						}
-						<button type="submit" form="stop-form" class="pill pill--danger" title={ i18n.T(ctx, "app.stop_hint") }>{ i18n.T(ctx, "app.stop") }</button>
 					}
-				}
-			</div>
-		</section>
+				</div>
+			</section>
+			if failed != nil {
+				<section class="release release--failed">
+					<h3>
+						@ui.Sig("err")
+						{ i18n.T(ctx, "deploy.latest_failed") }
+					</h3>
+					@deploymentImage(*failed)
+					if failed.ErrorMessage != "" {
+						<p class="deploy-msg">{ failed.ErrorMessage }</p>
+					}
+					<span class="when">{ deployWhen(ctx, *failed) }</span>
+					<div class="deploy-keys">
+						<a class="pill pill--primary" href={ templ.SafeURL(c.base() + "/deployments/" + itoa(failed.ID)) }>{ i18n.T(ctx, "deploy.error_log") }</a>
+						if c.admin() {
+							<button type="submit" form="deploy-again" class={ "pill", templ.KV("pill--primary", c.Pending.Any() && !c.Pending.CanApply) } title={ i18n.T(ctx, "app.deploy_hint") }>{ i18n.T(ctx, "app.deploy_again") }</button>
+						}
+					</div>
+				</section>
+			} else if running != nil {
+				<section class="release release--running">
+					<h3>
+						@ui.Sig("warn")
+						{ i18n.T(ctx, "deploy.in_progress") }
+					</h3>
+					@deploymentImage(*running)
+					<span class="when">{ deployWhen(ctx, *running) }</span>
+					<div class="deploy-keys">
+						<a class="pill" href={ templ.SafeURL(c.base() + "/deployments/" + itoa(running.ID)) }>{ i18n.T(ctx, "deploy.view_log") }</a>
+					</div>
+				</section>
+			}
+		</div>
 		if len(rest) > 0 {
 			<h3 class="list-head">{ i18n.T(ctx, "deploy.history") }</h3>
-			<ol class="history">
+			<ol class="history deploy-history">
 				for _, dp := range rest {
-					<li class="deploy">
-						<div class="deploy-top">
-							<span class={ "tag", templ.KV("tag--failed", dp.Status == "error"), templ.KV("tag--removed", dp.Status == "done") }>{ historyTagLabel(ctx, dp.Status) }</span>
-							<code title={ dp.ImageTag }>{ shortImageRef(dp.ImageTag) }</code>
-							<span class="when">{ deployWhen(ctx, dp) }</span>
+					<li class="deploy-row">
+						<div class="deploy-entry">
+							@deploymentImage(dp)
 							if dp.RollbackSourceID != nil {
 								<span class="run-meta">{ i18n.Tf(ctx, "deploy.rollback_source", *dp.RollbackSourceID) }</span>
 							}
 						</div>
+						<span class="when">{ deployWhen(ctx, dp) }</span>
+						if dp.Status == "done" {
+							<span class="tag--removed">{ i18n.T(ctx, "deploy.removed") }</span>
+						} else {
+							{{ kind, label := deployState(ctx, dp.Status) }}
+							@ui.State(kind, label)
+						}
 						if dp.ErrorMessage != "" {
 							<p class="deploy-msg deploy-msg--err">{ dp.ErrorMessage }</p>
 						}

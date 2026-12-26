@@ -213,7 +213,7 @@ func KindGlyph(id, kind string) templ.Component {
 	})
 }
 
-// Sig is the status signal: ok (dot), err (diamond), warn (triangle), idle (ring).
+// Sig pairs each status with a shape: check, warning triangle, clock or pause.
 func Sig(kind string) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context

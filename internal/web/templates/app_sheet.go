@@ -108,36 +108,23 @@ func placementText(ctx context.Context, c AppCtx) string {
 	return i18n.T(ctx, "placement.text_any")
 }
 
-// splitDeployments picks what the deployments tab calls out: a deployment
-// still in progress (shown apart: until it completes, the release before it
-// keeps serving), the newest deployment when it failed while the app is in
-// error, the deployment that is serving (or the newest one), and the history
-// after it.
-func splitDeployments(appStatus string, deps []db.ListDeploymentSummariesByApplicationRow) (running, failed, active *db.ListDeploymentSummariesByApplicationRow, rest []db.ListDeploymentSummariesByApplicationRow) {
-	if len(deps) > 0 && deps[0].Status == "running" {
-		running = &deps[0]
-		deps = deps[1:]
-	}
-	i := 0
-	if len(deps) > 0 && deps[0].Status == "error" && appStatus == "error" {
-		failed = &deps[0]
-		i = 1
-	}
-	for j := i; j < len(deps); j++ {
-		if deps[j].Status != "error" {
-			active = &deps[j]
-			rest = append(rest, deps[i:j]...)
-			rest = append(rest, deps[j+1:]...)
-			return running, failed, active, rest
+// splitDeployments takes the latest attempt and the most recent success
+// out of a newest-first history. Neither tells us what image serves now.
+func splitDeployments(deps []db.ListDeploymentSummariesByApplicationRow) (running, failed, success *db.ListDeploymentSummariesByApplicationRow, rest []db.ListDeploymentSummariesByApplicationRow) {
+	for i := range deps {
+		d := &deps[i]
+		switch {
+		case i == 0 && d.Status == "running":
+			running = d
+		case i == 0 && d.Status == "error":
+			failed = d
+		case success == nil && d.Status == "done":
+			success = d
+		default:
+			rest = append(rest, *d)
 		}
 	}
-	if failed == nil && len(deps) > 0 {
-		active = &deps[0]
-		rest = deps[1:]
-	} else if failed != nil {
-		rest = deps[1:]
-	}
-	return running, failed, active, rest
+	return running, failed, success, rest
 }
 
 func deployWhen(ctx context.Context, d db.ListDeploymentSummariesByApplicationRow) string {
@@ -154,27 +141,6 @@ func triggerLabel(ctx context.Context, trigger string) string {
 		return i18n.T(ctx, "deploy.trigger_"+trigger)
 	}
 	return trigger
-}
-
-func deployTagLabel(ctx context.Context, status string) string {
-	switch status {
-	case "done":
-		return i18n.T(ctx, "deploy.done")
-	case "running":
-		return i18n.T(ctx, "deploy.running")
-	case "error":
-		return i18n.T(ctx, "deploy.failed")
-	}
-	return status
-}
-
-// historyTagLabel labels a release in the history: a successful one there
-// has been replaced by a newer release, so it is "removed", not "active".
-func historyTagLabel(ctx context.Context, status string) string {
-	if status == "done" {
-		return i18n.T(ctx, "deploy.removed")
-	}
-	return deployTagLabel(ctx, status)
 }
 
 func deployState(ctx context.Context, status string) (string, string) {

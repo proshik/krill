@@ -30,7 +30,7 @@ templ KindGlyph(id, kind string) {
 	</span>
 }
 
-// Sig is the status signal: ok (dot), err (diamond), warn (triangle), idle (ring).
+// Sig pairs each status with a shape: check, warning triangle, clock or pause.
 templ Sig(kind string) {
 	<svg class={ "sig", "sig--" + SigKind(kind) } aria-hidden="true"><use href={ "#s-" + SigKind(kind) }></use></svg>
 }

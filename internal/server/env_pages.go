@@ -362,21 +362,22 @@ func (s *Server) canvasFor(ctx context.Context, o db.Organization, role string, 
 		}
 	}
 
-	// A failed deploy is called out over the canvas.
-	for _, a := range d.apps {
-		if a.Status != deploy.StatusError {
-			continue
+	// A serving app can still have a failed rollout. Look only at the heads
+	// of this environment's apps, independently of their live state.
+	if len(appIDs) > 0 {
+		failures, err := s.q.ListLatestDeploymentFailures(ctx, appIDs)
+		if err != nil {
+			slog.Warn("canvasFor: list latest deployment failures", "environment_id", env.ID, "err", err)
 		}
-		f := &templates.CanvasFailing{Name: a.Name, Href: base + "/apps/" + strconv.FormatInt(a.ID, 10)}
-		if deps, err := s.q.ListDeploymentSummariesByApplication(ctx, a.ID); err == nil && len(deps) > 0 {
-			if deps[0].FinishedAt.Valid {
-				f.When = deps[0].FinishedAt.Time
-			} else {
-				f.When = deps[0].StartedAt
+		for _, failure := range failures {
+			key := topology.AppKey(failure.ApplicationID)
+			card := v.Cards[key]
+			card.DeployFailed = true
+			v.Cards[key] = card
+			if v.Failing == nil {
+				v.Failing = &templates.CanvasFailing{Name: card.Name, Href: card.Href, When: failure.FailedAt}
 			}
 		}
-		v.Failing = f
-		break
 	}
 	return v
 }

@@ -2,7 +2,7 @@
 // over WebSocket. Mounting is driven by krillEnhance (DOMContentLoaded +
 // htmx:afterSettle), so any log view added by a page swap mounts automatically;
 // the data-mounted guard makes it idempotent and the singleton id is gone.
-const KRILL_TERM_THEME = { background: "#1c1d20", foreground: "#d6d7da", cursor: "#a9a6d8", selectionBackground: "#3a3950" };
+const KRILL_TERM_THEME = { background: "#10121a", foreground: "#e1e4f2", cursor: "#bfadff", selectionBackground: "#403864" };
 // The same mono font as the rest of the UI (--font-outlier); xterm measures
 // its cells on open, so the terminals refit once the web fonts are loaded.
 const KRILL_TERM_FONT = '"JetBrains Mono", ui-monospace, monospace';
@@ -1286,9 +1286,11 @@ function mountWiredMap(map) {
   };
   const scope = map.closest("main") || document;
   const chips = Array.from(scope.querySelectorAll(".chip[data-node]"));
-  let pinned = null;
-  const light = function (hovered) {
+  let pinned = null, hovered = null;
+  const light = function (target) {
+    hovered = target;
     const node = hovered && hovered.dataset.node ? hovered.dataset.node : (!hovered && pinned) || null;
+    cards.forEach(function (c) { c.classList.remove("is-source"); });
     chips.forEach(function (c) {
       c.classList.toggle("is-lit", c.dataset.node === node);
       c.setAttribute("aria-pressed", String(c.dataset.node === pinned));
@@ -1299,7 +1301,9 @@ function mountWiredMap(map) {
       cards.forEach(function (c) { c.classList.toggle("is-lit", krillCardNodes(c).indexOf(node) >= 0); });
       return;
     }
-    const card = hovered && hovered.classList.contains("svc") ? hovered : map.querySelector('.svc[aria-current="true"]');
+    const notice = map.querySelector(".incident:not([data-clone-notice])");
+    const card = hovered || map.querySelector('.svc[aria-current="true"]') ||
+      (notice && notice.offsetWidth && cards.find(function (c) { return c.href === notice.href; }));
     map.classList.toggle("is-focus", !!card);
     cards.forEach(function (c) { c.classList.remove("is-lit"); });
     links.forEach(function (l) {
@@ -1310,7 +1314,7 @@ function mountWiredMap(map) {
       if (l.path) l.path.classList.toggle("is-lit", !!hit);
       if (hit) { l.from.classList.add("is-lit"); l.to.classList.add("is-lit"); end.classList.add("is-lit"); }
     });
-    if (card) card.classList.add("is-lit");
+    if (card) card.classList.add("is-lit", "is-source");
   };
   cards.forEach(function (c) {
     c.addEventListener("pointerenter", function () { light(c); });
@@ -1323,14 +1327,41 @@ function mountWiredMap(map) {
     c.addEventListener("pointerleave", function () { light(null); });
     c.addEventListener("click", function () { pinned = pinned === c.dataset.node ? null : c.dataset.node; light(null); });
   });
-  map.__krillRedraw = function () { draw(); light(null); };
+  map.__krillRedraw = function () { draw(); light(hovered); };
 
   // Zoom and pan: the canvas only.
   const canvas = map.closest(".canvas");
   if (canvas && map.classList.contains("plane")) {
     const label = canvas.querySelector("[data-zoom-label]");
-    let zoom = 1, px = 0, py = 0;
-    const apply = function () {
+    const slot = map.querySelector(".canvas-slot");
+    const groups = Array.from(map.querySelectorAll(".grp"));
+    let zoom = 1, px = 0, py = 0, fitted = true;
+    // Go supplies minimum offsets. A wrapped name pushes only the cards
+    // below it in that column and the next system, never a sibling lane.
+    const layout = function () {
+      const heights = new Map(cards.map(c => [c, c.offsetHeight]));
+      let shift = 0, height = map.offsetHeight;
+      for (const g of groups) {
+        const loose = g.classList.contains("grp--loose");
+        const top = loose ? 0 : shift;
+        g.style.setProperty("--shift", top + "px");
+        const columns = new Map();
+        for (const c of g.querySelectorAll(".svc")) {
+          const column = c.style.getPropertyValue("--x");
+          const dy = columns.get(column) || 0;
+          c.style.setProperty("--shift", dy + "px");
+          columns.set(column, dy + Math.max(0, heights.get(c) - 118));
+        }
+        const growth = Math.max(0, ...columns.values());
+        g.style.setProperty("--growth", growth + "px");
+        height = Math.max(height, parseFloat(g.style.getPropertyValue("--y")) + top + parseFloat(g.style.getPropertyValue("--h")) + growth);
+        if (loose) slot.style.setProperty("--shift", growth + "px");
+        else shift += growth;
+      }
+      return height;
+    };
+    const apply = function (autoFit) {
+      fitted = !!autoFit;
       map.style.setProperty("--zoom", String(zoom));
       map.style.setProperty("--pan-x", px + "px");
       map.style.setProperty("--pan-y", py + "px");
@@ -1345,13 +1376,24 @@ function mountWiredMap(map) {
       const sheet = document.querySelector(".sheet");
       const beside = sheet && !(sheet.classList.contains("sheet--wide") && !krillSheetCompact());
       const cw = canvas.clientWidth - (beside ? sheet.offsetWidth + 24 : 0);
-      const top = 84, ch = canvas.clientHeight - top - 24;
-      zoom = Math.max(0.3, Math.min(1, (cw - 48) / map.offsetWidth, ch / map.offsetHeight));
-      px = Math.max(24, (cw - map.offsetWidth * zoom) / 2);
-      py = top;
-      apply();
+      const top = 84, ch = canvas.clientHeight - top - 84;
+      // A notice or creation preview may extend beyond the last group.
+      const slotSize = slot.offsetHeight;
+      const w = Math.max(map.offsetWidth, slotSize ? slot.offsetLeft + slot.offsetWidth + 24 : 0);
+      const h = Math.max(layout(), slotSize ? slot.offsetTop + slotSize + 24 : 0);
+      zoom = Math.max(0.3, Math.min(1, (cw - 48) / w, ch / h));
+      px = Math.max(24, (cw - w * zoom) / 2);
+      py = top + Math.max(0, (ch - h * zoom) / 2);
+      apply(true);
     };
     map.__krillFit = fit;
+    map.__krillRefresh = function () {
+      // A failure marker can change wrapping. Re-anchor the wires after
+      // the swap, preserving a manually chosen pan, zoom and pinned node.
+      if (fitted) fit();
+      else { layout(); map.__krillRedraw(); }
+      light(hovered);
+    };
     canvas.querySelectorAll("[data-zoom]").forEach(function (b) {
       b.addEventListener("click", function () {
         const z = b.dataset.zoom;
@@ -1414,7 +1456,9 @@ function mountWiredMap(map) {
     fit();
   }
   map.__krillRedraw();
-  if (document.fonts) document.fonts.ready.then(function () { if (map.isConnected) map.__krillRedraw(); });
+  if (document.fonts) document.fonts.ready.then(function () {
+    if (map.isConnected) (map.__krillRefresh || map.__krillRedraw)();
+  });
 }
 // The stylesheet hides a map-mode canvas plane until fit() marks it
 // data-zoomed, so it does not paint at its CSS place first and then jump.
@@ -1432,6 +1476,11 @@ function krillMountMaps() {
 }
 document.addEventListener("DOMContentLoaded", krillMountMaps);
 document.addEventListener("htmx:afterSettle", krillMountMaps);
+document.addEventListener("htmx:afterRequest", function (e) {
+  if (!e.target.matches("[data-canvas-poll]")) return;
+  const plane = e.target.parentElement.querySelector(".plane");
+  if (plane && plane.__krillRefresh) plane.__krillRefresh();
+});
 document.addEventListener("htmx:historyRestore", krillMountMaps);
 krillMountMaps();
 window.addEventListener("resize", function () {
@@ -1444,7 +1493,10 @@ window.addEventListener("resize", function () {
 document.addEventListener("input", function (e) {
   if (!e.target.matches || !e.target.matches("[data-ghost-input]")) return;
   const g = document.querySelector("[data-ghost-name]");
-  if (g) g.textContent = e.target.value.trim() || g.dataset.empty || g.textContent;
+  if (!g) return;
+  g.textContent = e.target.value.trim() || g.dataset.empty || g.textContent;
+  const plane = g.closest(".plane");
+  if (plane && plane.__krillRefresh) plane.__krillRefresh();
 });
 
 // A button with data-toggle shows or hides the element it names (link forms).
