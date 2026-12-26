@@ -257,14 +257,18 @@ from `internal/web/static/favicon.svg` and the UI's fonts from `internal/web/sta
 Every screenshot exists as `<name>-light.png` and `<name>-dark.png`, taken from a local Krill
 with sample data in each theme; the page shows the one matching the active theme. Links to the
 documentation point at the Markdown files on GitHub. Keep the page's claims to what the README
-and the guides already say. The one file kept in `site/static/` is `og.png`, the 1200×630 link
-preview (`params.images` in `site/hugo.yaml`): the logo, the tagline and a crop of
-`overview-dark.png`, rendered in a browser from a small HTML page; redo it when the tagline
-changes. `site/static/video/` holds one short video per phase of the "From a fresh VPS to a cluster"
-section (install, deploy, connect, expose, grow, observe), each as a light and a dark take in
-WebM (VP9) and MP4 (H.264) with a JPEG poster. They are frames captured from a local Krill with
-sample data and put together with ffmpeg; the install phase replays a real `install.sh` run and
-the expose phase ends on curl's real answers. Addresses and passwords in them are masked. The
+and the guides already say. Refresh the README gallery (`overview`, `topology`, `app`) in both
+English themes together. Render `site/static/og.png`, the 1200×630 link preview, in a browser
+from the logo, tagline and a crop of `overview-dark.png` when the tagline or canvas changes.
+
+`site/static/video/` holds one silent video per phase of "From a fresh VPS to a cluster"
+(install, deploy, connect, expose, grow, observe), each in light and dark, in WebM (VP9) and
+MP4 (H.264) with a JPEG poster. Assemble the 1440×900 browser captures with ffmpeg, keeping
+close-ups at the same aspect ratio. The first 12 seconds of Install replay a real `install.sh`
+run with a sample address and masked password. The panel shots use sample data, not a live
+rollout: Deploy compares a failed attempt with the last successful deployment, and Expose
+shows the domain settings and the route through Traefik. Keep each phase's description in
+`site/content/_index.md` in sync with the shots. The
 section's tabs are a small inline script in `landing/phases.html`: without script every phase is
 shown in turn, and under `prefers-reduced-motion` nothing plays or advances on its own.
 

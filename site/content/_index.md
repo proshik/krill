@@ -7,8 +7,8 @@ description: A lightweight self-hosted PaaS on Docker Swarm. Deploy apps and man
 {{< landing/hero
   title="A lightweight <span class=\"krill-nowrap\">self-hosted</span> PaaS on Docker Swarm"
   subtitle="Deploy apps and managed databases to your own servers from a single Go binary."
-  shot="overview" w="2000" h="1376"
-  alt="A Krill environment canvas: apps grouped into systems, wired to the Postgres databases, Redis server and S3 bucket they use"
+  shot="overview" w="1440" h="900"
+  alt="Production canvas showing the web, API and worker apps, with the API linked to Postgres, an S3 bucket and Redis"
 >}}
 
 {{< landing/why id="self-hosted" title="Your servers, your data"
@@ -58,13 +58,13 @@ Traefik routes each request by host, with a Let's Encrypt certificate for each d
 {{< /landing/flow >}}
 
 {{< landing/phases id="phases" title="From a fresh VPS to a cluster"
-  lead="Each step as it looks in Krill. Pick one, or let them play in turn."
+  lead="Explore a storefront with sample data. Choose a step or watch the tour in order."
 >}}
 {{< landing/phase id="install" label="Install" icon="download" video="install"
   title="One command on any VPS"
   lead="Run the installer on a fresh Linux server. It sets up Docker and Swarm, Postgres for Krill's state and a systemd service, then prints the URL and a one-time password."
   link="https://github.com/proshik/krill/blob/master/docs/install.md"
-  alt="A terminal replays a real install.sh run, then the Krill sign-in page opens"
+  alt="A masked terminal installation, the Krill sign-in form and the sample storefront project"
 >}}
 {{< landing/detail title="Small servers welcome" >}}
 amd64 or arm64; Krill is built to fit a box as small as 2 vCPU / 2 GB RAM.
@@ -78,12 +78,12 @@ Run the installer again, or update from Settings → Updates.
 {{< /landing/phase >}}
 {{< landing/phase id="deploy" label="Deploy" icon="cube" video="deploy"
   title="Ship from Git or an image"
-  lead="Point an app at a public or private image, or at a Git repository with a Dockerfile. Krill rolls it out with a live log and keeps the history."
+  lead="Deploy a public or private image, or build from a Dockerfile in Git. Follow rolling updates in the live log. If new tasks fail to start, Swarm can roll back automatically."
   link="https://github.com/proshik/krill/blob/master/docs/guides/deployments.md"
-  alt="A new app is created from the nginx image, deployed with a live log, exposed on its domain and opened in the browser"
+  alt="Image and Dockerfile options, then an online API with a failed deployment alongside its last successful one"
 >}}
-{{< landing/detail title="Zero-downtime updates" >}}
-Rolling updates, with an automatic rollback when the new version does not come up.
+{{< landing/detail title="Service health and deployment history" >}}
+A failed deployment doesn’t always mean an outage. Check whether the app is online, then open the error log.
 {{< /landing/detail >}}
 {{< landing/detail title="Roll back a release" >}}
 Pick a confirmed release in the history: its image and runtime settings come back.
@@ -96,7 +96,7 @@ A GitHub webhook, a deploy hook for your CI, or `krill-cli` to build on your mac
   title="Databases next to your apps"
   lead="Create a Postgres database, a Redis, Valkey or DragonFly server, or an S3 bucket, and link it to an app: its connection values reach the app on every deploy."
   link="https://github.com/proshik/krill/blob/master/docs/guides/backups.md"
-  alt="A database is created in the environment and linked into an app's variables; the canvas draws the link"
+  alt="The storefront databases, their links in the API's Variables tab and the same connections on the canvas"
 >}}
 {{< landing/detail title="A database per environment" >}}
 One Postgres server holds a separate database for each environment.
@@ -112,7 +112,7 @@ Scheduled Postgres and volume backups with retention, restored from the UI.
   title="Public when you say so"
   lead="Apps stay internal until you expose a domain. Add your own domains with Let's Encrypt certificates, and protect them with basic auth or an IP allowlist."
   link="https://github.com/proshik/krill/blob/master/docs/guides/domains.md"
-  alt="A domain is added to an app and protected with basic auth; curl gets 401 without the password and 200 with it"
+  alt="The storefront's web app, its public HTTPS domain and access settings, and its route through Traefik"
 >}}
 {{< landing/detail title="A certificate per domain" >}}
 The Krill UI's own domain too: it moves there only after you confirm it works.
@@ -128,7 +128,7 @@ Raw published ports for what is not HTTP.
   title="From one server to several"
   lead="Join more servers over SSH and decide what runs where. The topology map shows which app runs on which node and which database it talks to."
   link="https://github.com/proshik/krill/blob/master/docs/architecture.md#nodes"
-  alt="The Nodes page with its add-node form, the topology map, and a database server's node setting"
+  alt="Three nodes, the topology map and the Postgres server pinned to the control plane with its volume"
 >}}
 {{< landing/detail title="Placement and replicas" >}}
 Pin an app to a node or run it on every node, with as many replicas as it needs.
@@ -144,7 +144,7 @@ Lock every node down with a firewall managed from the UI.
   title="See what is running"
   lead="Live logs with search and level filters, CPU and memory per node, and Telegram alerts with a daily digest."
   link="https://github.com/proshik/krill/blob/master/docs/guides/notifications.md"
-  alt="Live logs of an app under real traffic filtered to errors, the monitoring charts, and the Telegram notification settings"
+  alt="CPU and memory charts for three nodes, a closer look at CPU usage and the API's runtime logs"
 >}}
 {{< landing/detail title="A web terminal" >}}
 A shell in a running container, from the browser.

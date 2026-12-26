@@ -24,8 +24,8 @@ a link to its guide and its video (one take per theme, WebM and MP4, with a post
   </div>
   <div class="krill-phase__media">
     {{- range slice "light" "dark" }}
-    <video class="krill-video__clip krill-video__clip--{{ . }}" muted playsinline loop controls preload="none"
-      width="1600" height="1100" poster="{{ printf "video/%s-%s.jpg" ($.Get "video") . | relURL }}" aria-label="{{ $.Get "alt" }}">
+    <video class="krill-video__clip krill-video__clip--{{ . }}" muted playsinline controls preload="none"
+      width="1440" height="900" poster="{{ printf "video/%s-%s.jpg" ($.Get "video") . | relURL }}" aria-label="{{ $.Get "alt" }}">
       <source src="{{ printf "video/%s-%s.webm" ($.Get "video") . | relURL }}" type="video/webm">
       <source src="{{ printf "video/%s-%s.mp4" ($.Get "video") . | relURL }}" type="video/mp4">
     </video>

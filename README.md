@@ -18,7 +18,7 @@ Deploy apps and managed databases to your own servers from a single Go binary.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
-  <img src="docs/images/overview-light.png" alt="A Krill environment canvas: apps grouped into systems, wired to the Postgres databases, Redis server and S3 bucket they use">
+  <img src="docs/images/overview-light.png" alt="Production canvas showing the web, API and worker apps, with the API linked to Postgres, an S3 bucket and Redis">
 </picture>
 
 ## Why Krill
@@ -95,13 +95,13 @@ Postgres and uninstalling are covered in [Installing Krill](docs/install.md).
     <td>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/topology-dark.png">
-        <img src="docs/images/topology-light.png" alt="Topology: the ingress lane and a node with its apps and database servers, linked to the databases they use">
+        <img src="docs/images/topology-light.png" alt="Topology showing Traefik routing to the web app on a worker and the API linked to database servers on the control plane">
       </picture>
     </td>
     <td>
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-dark.png">
-        <img src="docs/images/app-light.png" alt="An app's panel over the canvas: the databases, Redis server and bucket linked into its environment variables">
+        <img src="docs/images/app-light.png" alt="The API's Variables tab lists Postgres, Redis and S3 bucket links without revealing their values">
       </picture>
     </td>
   </tr>
