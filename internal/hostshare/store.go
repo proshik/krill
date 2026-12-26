@@ -87,12 +87,27 @@ func claims(rows []db.ListDomainClaimsByHostRow) []Claim {
 	return out
 }
 
+// Both inserts (including the foreign-key check) and primary moves need the
+// parent row. Never wait for it while holding another app's domain claim.
+func (s *Store) inDomainTx(ctx context.Context, appID int64, host string, fn func(pgx.Tx, *db.Queries) error) error {
+	return s.inTx(ctx, func(tx pgx.Tx, q *db.Queries) error {
+		keys := []string{fmt.Sprintf("krill.domain-primary:%d", appID), hostLockKey(host)}
+		if err := lockKeys(ctx, tx, keys); err != nil {
+			return err
+		}
+		if _, err := q.LockApplicationRow(ctx, appID); err != nil {
+			return err
+		}
+		return fn(tx, q)
+	})
+}
+
 // Add creates a non-primary domain row. On a host already in use the new row
 // takes the host's TLS and via_relay, whatever p.TLS says.
 func (s *Store) Add(ctx context.Context, p AddParams) (db.Domain, error) {
 	paths := traefik.NormalizePaths(p.Paths)
 	var out db.Domain
-	err := s.inHostTx(ctx, p.Host, func(q *db.Queries) error {
+	err := s.inDomainTx(ctx, p.AppID, p.Host, func(_ pgx.Tx, q *db.Queries) error {
 		if err := reservedErr(ctx, q, p.Host); err != nil {
 			return err
 		}
@@ -120,179 +135,25 @@ func (s *Store) Add(ctx context.Context, p AddParams) (db.Domain, error) {
 	return out, err
 }
 
-// UpdatePaths changes a row's exposure and paths.
 func (s *Store) UpdatePaths(ctx context.Context, domainID int64, exposed bool, paths []string) error {
-	d, err := db.New(s.pool).GetDomain(ctx, domainID)
-	if err != nil {
-		return fmt.Errorf("load domain: %w", err)
-	}
-	norm := traefik.NormalizePaths(paths)
-	return s.inHostTx(ctx, d.Host, func(q *db.Queries) error {
-		rows, err := q.ListDomainClaimsByHost(ctx, d.Host)
-		if err != nil {
-			return fmt.Errorf("list host claims: %w", err)
-		}
-		all := claims(rows)
-		var self *Claim
-		for i := range all {
-			if all[i].DomainID == domainID {
-				self = &all[i]
-			}
-		}
-		if self == nil {
-			return pgx.ErrNoRows
-		}
-		cand := *self
-		cand.Paths = norm
-		if err := Check(all, cand); err != nil {
-			return err
-		}
-		return q.UpdateDomainExposure(ctx, db.UpdateDomainExposureParams{
-			ID: domainID, Exposed: exposed, Paths: strings.Join(norm, "\n"),
-		})
-	})
+	value := strings.Join(traefik.NormalizePaths(paths), "\n")
+	_, err := s.editDomainByID(ctx, domainID, domainEdit{setting: Exposure, value: exposed, paths: &value})
+	return err
 }
 
-// SetTLS switches TLS for every row of the domain's host and returns the apps whose labels
-// must be re-applied.
 func (s *Store) SetTLS(ctx context.Context, domainID int64, tls bool) ([]AppRef, error) {
-	d, err := db.New(s.pool).GetDomain(ctx, domainID)
-	if err != nil {
-		return nil, fmt.Errorf("load domain: %w", err)
-	}
-	var refs []AppRef
-	err = s.inHostTx(ctx, d.Host, func(q *db.Queries) error {
-		rows, err := q.ListDomainClaimsByHost(ctx, d.Host)
-		if err != nil {
-			return fmt.Errorf("list host claims: %w", err)
-		}
-		found := false
-		for _, row := range rows {
-			if row.ID == domainID {
-				found = true
-			}
-		}
-		if !found {
-			return pgx.ErrNoRows
-		}
-		if err := q.SetDomainTLSByHost(ctx, db.SetDomainTLSByHostParams{Host: d.Host, Tls: tls}); err != nil {
-			return err
-		}
-		seen := map[int64]bool{}
-		for _, r := range rows {
-			if !seen[r.ApplicationID] {
-				seen[r.ApplicationID] = true
-				refs = append(refs, AppRef{ID: r.ApplicationID, Port: r.AppPort})
-			}
-		}
-		return nil
-	})
-	return refs, err
+	result, err := s.editDomainByID(ctx, domainID, domainEdit{setting: HostTLS, value: tls})
+	return result.Affected, err
 }
 
-// SetRedirect turns a domain's redirect to its application's primary domain on
-// or off. Turning it on is refused on the primary and on a host other
-// applications share (a redirect answers every path of the host).
 func (s *Store) SetRedirect(ctx context.Context, domainID int64, on bool) error {
-	d, err := db.New(s.pool).GetDomain(ctx, domainID)
-	if err != nil {
-		return fmt.Errorf("load domain: %w", err)
-	}
-	return s.inHostTx(ctx, d.Host, func(q *db.Queries) error {
-		rows, err := q.ListDomainClaimsByHost(ctx, d.Host)
-		if err != nil {
-			return fmt.Errorf("list host claims: %w", err)
-		}
-		all := claims(rows)
-		var self *Claim
-		for i, r := range rows {
-			if r.ID == domainID {
-				if on && r.IsPrimary {
-					return &ConflictError{Key: KeyRedirectOnPrimary}
-				}
-				self = &all[i]
-			}
-		}
-		if self == nil {
-			return pgx.ErrNoRows
-		}
-		if on {
-			cand := *self
-			cand.Redirect = true
-			if err := Check(all, cand); err != nil {
-				return err
-			}
-		}
-		n, err := q.SetDomainRedirect(ctx, db.SetDomainRedirectParams{ID: domainID, Redirect: on})
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			// Became primary between the read and the write.
-			return &ConflictError{Key: KeyRedirectOnPrimary}
-		}
-		return nil
-	})
+	_, err := s.editDomainByID(ctx, domainID, domainEdit{setting: Redirect, value: on})
+	return err
 }
 
-// MakePrimary makes a domain its application's primary: is_primary moves to it
-// and applications.domain follows. Already primary is a no-op. Refused for a
-// redirecting domain and for a host another application also claims, since a
-// primary host is exclusive (ReservePrimaryHost).
-//
-// Lock order: an application advisory lock, the host lock, the application
-// row, then domains rows. Two primary changes of one app each lock their own
-// target row and then rewrite every row of the app, so without the
-// application lock two of them on different hosts would deadlock. An
-// application delete locks the application row and then (cascade) its
-// domains, so that row comes before any domains row here.
 func (s *Store) MakePrimary(ctx context.Context, domainID int64) error {
-	d, err := db.New(s.pool).GetDomain(ctx, domainID)
-	if err != nil {
-		return fmt.Errorf("load domain: %w", err)
-	}
-	keys := []string{fmt.Sprintf("krill.domain-primary:%d", d.ApplicationID), hostLockKey(d.Host)}
-	return s.inLockedTx(ctx, keys, func(q *db.Queries) error {
-		// Application row before domains rows, in the order an application
-		// delete (and its cascade) takes them. A deleted app is ErrNoRows.
-		if _, err := q.LockApplicationRow(ctx, d.ApplicationID); err != nil {
-			return err
-		}
-		if err := reservedErr(ctx, q, d.Host); err != nil {
-			return err
-		}
-		rows, err := q.ListDomainClaimsByHost(ctx, d.Host)
-		if err != nil {
-			return fmt.Errorf("list host claims: %w", err)
-		}
-		var self *db.ListDomainClaimsByHostRow
-		for i, r := range rows {
-			if r.ID == domainID {
-				self = &rows[i]
-			}
-		}
-		if self == nil {
-			return pgx.ErrNoRows
-		}
-		if self.IsPrimary {
-			return nil
-		}
-		if self.RedirectToPrimary {
-			return &ConflictError{Key: KeyPrimaryRedirects}
-		}
-		for _, r := range rows {
-			if r.ApplicationID != self.ApplicationID {
-				return &ConflictError{Key: KeyPrimaryShared}
-			}
-		}
-		if err := q.SetPrimaryDomainRow(ctx, db.SetPrimaryDomainRowParams{ApplicationID: self.ApplicationID, ID: domainID}); err != nil {
-			return fmt.Errorf("move primary: %w", err)
-		}
-		if err := q.SetApplicationDomain(ctx, db.SetApplicationDomainParams{ID: self.ApplicationID, Domain: d.Host}); err != nil {
-			return fmt.Errorf("set application domain: %w", err)
-		}
-		return nil
-	})
+	_, err := s.editDomainByID(ctx, domainID, domainEdit{setting: Primary, value: true})
+	return err
 }
 
 // CreateApplication reserves an exclusive primary host and creates its app and

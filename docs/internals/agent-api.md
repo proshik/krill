@@ -25,6 +25,58 @@ twelve agent-facing operations over apps that **already exist** (plus four creat
 - **Routes:** `config` and `domain-status` are `refShapedVerbs`: peeled off only after a well-formed reference (a numeric id or three segments), so an existing app named `config` keeps `GET …/proj/env/config`. See `docs/superpowers/specs/2026-11-26-agent-api-harness-gaps.md` (local).
 - **krill-cli parity (2026-11-26):** the CLI (`internal/krillcli`) reaches every diagnostic operation — `whoami`, `status` (tasks, health, usage; one extra deployment read for `settling` while the last deploy runs), `config`, `domains`, `logs --since/--until/--contains/--wait-for`, `backups [run --wait]` — and waits on deployments with `?wait=` (`deployflow.await`: 120 s per request — the log is saved only when a deployment ends, so a shorter window shows nothing sooner; long calls run on `client.long`, which has no 30 s `Client.Timeout`, bounded by wait + 30 s; the watch's requests and pauses run on a context ending at `--timeout` + 5 s, and a proxy's 502/504 is lost contact, exit 4; after a 504 on a held request the watch polls without `?wait=`). **An older server is detected, never guessed at:** an answer to `?wait=` back in under half the asked wait while `running` gets the old poll pause before the next request (an old server ignores the parameter and would otherwise be asked again at once, past 60/min); `config`/`domain-status` are sent only for well-formed refs, so a 400 "`<ref>/config` is neither a numeric id nor…" can only mean an older server (`client.refShaped`); a plain-text router 404 on `/backups` means an older server only once `whoami` works — otherwise the agent API is off (`client.routeMissing`); `--wait-for` is preceded by the same `whoami` probe (an older server's ordinary read can fail with a 500 before any shape shows) and an array answer is still an older server; the `/backups` probe returns whoami's own error unless it is the router 404 too, and a whoami that reports an instance means the route is blocked in between, not an old server; `--since/--until/--contains`, which an older server silently ignores, are preceded by a `whoami` probe (`instance.version` came in the same release). Each gives `client.OldServerError` → exit 2. `TestKrillCLIClientAgainstTheServer` (`internal/server`) drives the client against the real current handlers; the drift test now also compares nested objects.
 
+## Existing app domains (KRL-059)
+
+| REST under `/api/v1/apps/{app}` | MCP | krill-cli | Level |
+|---|---|---|---|
+| `GET /domain-settings?host=HOST` | `krill_domain_settings` | `domain-settings APP HOST` | read |
+| `PUT /domain-settings` | `krill_set_domain` | `set-domain APP HOST SETTING true\|false --expected-revision REV` | write |
+
+Use the exact `host` spelling from app config, including case. The selector is
+one existing host on the resolved app, never a wildcard or implicit primary. A missing or foreign app or domain is 404. An ambiguous app path is
+400; use the app ID after identifying the intended app. The GET returns the saved
+`ConfigDomain` as `saved` (protection kinds only), `primary_host`, `host_apps`
+(number of apps on this host) and an opaque `revision`. Send the following
+flat JSON object on PUT; MCP takes the same fields plus `app` on writes,
+and just `app` and `host` on reads. Writes reject additional, duplicate and
+null fields; the maximum write body (MCP arguments) is 4096 bytes.
+
+```json
+{"host":"old.example.test","setting":"redirect_to_primary","value":true,"expected_revision":"<revision from the read>"}
+```
+
+- `host_tls` sets `tls` for **all** apps sharing the host.
+- `exposed` changes only exposure. Existing paths and protection survive.
+- `redirect_to_primary` redirects the **entire** host even when not exposed.
+  It cannot be enabled on a shared host or the primary.
+- `primary` accepts only `true`: select the new primary, moving existing
+  redirects with it. A shared or redirecting target is refused.
+
+The REST handler checks write access before reading the PUT body and bounds
+that read to five seconds. The write returns the saved snapshot after the
+decision. `changed` reports only a database change. With the current revision,
+an already satisfied request returns `changed:false` and the same revision,
+but still reconciles labels. A stale revision, including replay after a successful
+change, is `409 conflict` before sync; read again and compare, never automatically renew the
+precondition. Sharing and reservation conflicts are also 409. Neither operation
+is on the installed ingress allowlist. The stock service fences writes against
+an ingress transition; if it cannot establish ownership it refuses the write.
+
+`label_sync` is `not_requested`, `requested` (sync completed without error,
+possibly no deployed service), or `failed` (saved, but one or more apps could
+not be synced). **HTTP 200 / CLI exit 0 is about saved state**; inspect this
+field. `route` is always `unverified`. Check DNS and the certificate separately
+with `krill_domain_status`, then test the actual route and any redirect Location.
+After `failed`, the old public route may still be active. Confirm intent and
+scope against a fresh read before retrying the same value with the current
+revision. Check every app on the host for `host_tls`. See [domain locking](networking.md#conditional-domain-settings)
+and the [recovery runbook](../../skills/krill-deploy/SKILL.md#change-an-existing-app-domain).
+
+For a settings GET, `krill-cli` recognizes the old router's invalid app reference
+response via `refShaped`. On a plain router 404 for either command it probes
+`whoami`: if that works, check fixed ingress, server version or proxy routing,
+not whether the entire API is disabled. A JSON 404 remains a missing resource.
+
 ## Apply settings and rollback (KRL-058)
 
 `POST /api/v1/apps/{app}/apply-settings` / `krill_apply_settings` and

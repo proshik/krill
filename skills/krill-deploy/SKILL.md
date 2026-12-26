@@ -19,6 +19,8 @@ For apps and databases, the operational tools **read and operate what already ex
 | `krill_app_config` | read | Saved settings without secrets: source, resources, healthcheck timing, ports, volumes, domains, links, and `pending` sections saved but not applied yet |
 | `krill_list_backups` | read | Configured backups (database, volume, bucket): schedule, `running`, last run and its status/error, last success; filter by `app` or `environment` |
 | `krill_domain_status` | read | Per domain: DNS answer, whether it points at the gateway, and the certificate the gateway serves (`trusted`, `default_cert`, `days_left`) |
+| `krill_domain_settings` | read | One existing app host: saved settings, current primary, number of apps sharing the host and revision |
+| `krill_set_domain` | write | [Change one domain setting](#change-an-existing-app-domain) with an explicit boolean and expected revision |
 | `krill_deploy` | write | Queue a deploy; optional `tag` retags an `image` app first |
 | `krill_rebuild` | write | `--no-cache` build, `dockerfile` apps only |
 | `krill_apply_settings` | write | Apply saved settings on the running pinned image, without building or pulling a tag |
@@ -62,6 +64,15 @@ An app is addressed as `project/environment/app` or by numeric id — `krill_lis
 4. For **Rollback**, call `krill_rollback` with `app`, the expected ID and the exact `source_deployment_id` from that app's history, looking for `rollback_eligible: true`. It needs a confirmed snapshot for a pinned image; the server still checks that the snapshot and runtime are usable. A successful rollout restores the historical runtime and env (without showing values) and skips predeploy; routes, infrastructure, volume contents and database data/schema are not restored. Check compatibility before asking to roll back an app whose data or schema has changed.
 5. Wait on the returned **new** `deployment_id` as above. If the submission response is lost, inspect history; any resubmission of that same request must keep the same expected ID. `deployment_head_changed` means inspect the newer attempt, not update the ID and submit again. A different expected ID is a new write decision.
 
+## Change an existing app domain
+
+1. Check `krill_whoami` and the intended app. Read `krill_domain_settings` with `app` and the exact `host` from `krill_app_config`. Check `saved`, `primary_host` and `host_apps`. If the host is absent, stop: `krill_add_domain` creates a resource, it is not an edit.
+2. Confirm the change and its impact in production. `host_tls` affects **every app on this host**. `exposed` preserves paths and protection. `redirect_to_primary` redirects every path even if exposure is off. `setting: "primary"` with `value: true` moves the destination of all redirects; choose a non-redirecting, unshared host. Neither a shared host nor the primary can be made a redirect.
+3. Call `krill_set_domain` with the same `app`, `host`, one `setting`, boolean `value` and `expected_revision` copied from `revision`. Example: `{"app":"demo/stage/web","host":"old.example.test","setting":"redirect_to_primary","value":true,"expected_revision":"<revision>"}`. If the response is lost or a conflict occurs, reread and compare. Never automatically replace the revision, toggle a setting, change DNS or switch Link to get around a refusal.
+4. Report saved state separately from traffic. `changed` refers only to the database. Even `label_sync: requested` and CLI exit 0 leave `route: unverified`. Verify the actual host, path, query and redirect Location, and DNS/TLS via `krill_domain_status` when applicable. For `host_tls`, test each app's paths on the shared host.
+5. On `label_sync: failed`, warn immediately: the old route may still be public, or only some apps may have switched TLS. Read the same app and exact host again (preserve case). If the saved value still matches the approved intent and the scope is unchanged, repeat that same setting and value with the current revision. This reconciles labels for the app (all host owners for `host_tls`) without rewriting the setting. Check `label_sync` and traffic again. If the state or scope has changed, stop for a new decision.
+6. If recovery fails, give the operator the host and request ID when available. Find affected app IDs in `syncAppLabels` error logs. On each affected app's **Domains** tab, save the existing exposure and paths of a non-redirecting domain, or save the existing redirect state of a redirecting one. Do not flip HTTPS or redeploy; a domain-only difference does not enable Apply settings. Verify every affected route again.
+
 ## Set up a new app
 
 With a provision-level token: `krill_create_database` (if it needs one) → `krill_create_app` → `krill_link_database` for the connection variable → `krill_set_env` for each variable the user gave you a value for → `krill_add_domain` (or the app's own `domain`) → `krill_deploy`. Every create is idempotent: repeating one that already worked returns `created: false`, so a retry after a timeout is safe. A `conflict` means something with that name already exists **with other settings** — report it, do not pick another name on your own. Exposing a domain to the internet and turning on HTTPS are production changes: ask first (rule 4).
@@ -83,7 +94,7 @@ Two things this branch does not change. **Rule 4 still applies** — building an
 
 Use the `krill-cli` command line when the krill MCP server is not connected, when more than one Krill installation is in play, or when the user names a particular one. `krill-cli` keeps one stored login (context) per installation, so it reaches any of them from the shell; `krill-cli context` lists them. On this path:
 
-- **Always pass `-c CONTEXT` and `--json`**, on every call: without `-c` the CLI acts on the stored current context (or the one `krill.yaml` pins), which may be another installation, and the human output is not a contract. With `--json` the read commands, `deployment --watch`, `rebuild`, `apply-settings`, `rollback` and `backups run` print only JSON on stdout; `deploy`, `stop`, `reload` and `env set|rm` print a progress or confirmation line instead — rely on their exit code.
+- **Always pass `-c CONTEXT` and `--json`**, on every call: without `-c` the CLI acts on the stored current context (or the one `krill.yaml` pins), which may be another installation, and the human output is not a contract. With `--json` the read commands, `deployment --watch`, `rebuild`, `apply-settings`, `rollback`, `set-domain` and `backups run` print only JSON on stdout; `deploy`, `stop`, `reload` and `env set|rm` print a progress or confirmation line instead — rely on their exit code.
 - **Leave `KRILL_TOKEN` and `KRILL_SERVER` out of the environment** (`env -u KRILL_TOKEN -u KRILL_SERVER krill-cli …` when they are set): `KRILL_SERVER` overrides the server of the context `-c` names — the stored token would go there — and `KRILL_TOKEN` replaces its credential, possibly with another organization's.
 - **Before every write, run `krill-cli -c CONTEXT --json whoami`** and check `instance.url`, the organization (`org_name`, `org_id`) and `can_write` against what the user means — the same check as with several MCP servers above. Address apps by `project/environment/app`, not by id, and name the app in every write (`--app` for `deploy`) rather than relying on `krill.yaml`. A missing `instance` means a Krill older than these commands: `config`, `domains`, `backups` and the log window and wait options exit `2` there.
 - **Never put a token on the command line** — not as an argument, not in a `KRILL_TOKEN=…` prefix you type. If a context is missing or its token is rejected (exit `6`), ask the user to run `krill-cli login --server URL --name NAME` themselves; it reads the token from stdin.
@@ -100,6 +111,8 @@ Use the `krill-cli` command line when the krill MCP server is not connected, whe
 | `krill_app_config` | `config APP` |
 | `krill_list_backups` | `backups [--app APP \| --env PROJECT/ENV]` |
 | `krill_domain_status` | `domains APP` |
+| `krill_domain_settings` | `domain-settings APP HOST` |
+| `krill_set_domain` | `set-domain APP HOST SETTING true\|false --expected-revision REV` — check `label_sync` even on exit 0 |
 | `krill_deploy` | `image` apps only: `deploy --app APP` builds locally (see above); an existing tag without a build: `deploy --app APP --skip-build --skip-push --tag TAG`, in the app's repository. Always pass `--app`: without it the app comes from `krill.yaml`, which may name another app on that installation. A normal (cached) build of a `dockerfile` app has no CLI command — use MCP or REST |
 | `krill_rebuild` | `rebuild APP [--watch]` — the **no-cache** build, `dockerfile` apps only |
 | `krill_apply_settings` | `apply-settings APP --expected-latest-deployment-id ID` |
@@ -117,7 +130,7 @@ Read the exit code, not the prose:
 | `0` | command succeeded; `apply-settings` and `rollback` only queued a deployment | follow the returned deployment ID for either release action |
 | `1` | the deployment or this backup run failed (or an unexpected error) | read the log tail it printed and stop — rule 2 |
 | `2` | arguments, a missing app, or a Krill too old for the command (the message says "Update Krill") | fix the call; for "too old", tell the user and fall back to what the old server has — do not guess the answer |
-| `3` | write conflict: work in flight, a newer deployment attempt, or a release-action refusal | inspect the error code and deployment history; do not resend with a fresh ID |
+| `3` | write conflict: work in flight, a changed domain or deployment, or a refused action | inspect the conflict and current state; do not resend with a fresh revision or ID |
 | `4` | stopped waiting, outcome unknown: a watch ran out of time, `logs --wait-for` did not see the line, a later backup run overwrote the result | check with `status` / the three-step log read / `backups`; never report success or failure from this code alone |
 | `5` | deployed, but the service is not running its replicas | diagnose branch |
 | `6` | the token was rejected or lacks the level | ask the user — rule 4, `login` |

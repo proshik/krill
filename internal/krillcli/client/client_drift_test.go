@@ -42,6 +42,7 @@ func TestResponseTypesMatchTheServer(t *testing.T) {
 		{"BackupInfo", client.BackupInfo{}, api.BackupInfo{}},
 		{"BackupStarted", client.BackupStarted{}, api.BackupStarted{}},
 		{"DomainStatus", client.DomainStatus{}, api.DomainStatusResult{}},
+		{"DomainSettings", client.DomainSettings{}, api.DomainSettingsResult{}},
 	}
 	for _, p := range pairs {
 		t.Run(p.name, func(t *testing.T) {

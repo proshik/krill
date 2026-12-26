@@ -152,7 +152,7 @@ func (c *Client) DeploymentWait(ctx context.Context, id int64, wait time.Duratio
 // AppConfig returns the application's saved settings without secrets.
 func (c *Client) AppConfig(ctx context.Context, ref string) (AppConfig, error) {
 	var out AppConfig
-	err := c.refShaped(ctx, ref, "config", "app settings (config)", &out)
+	err := c.refShaped(ctx, ref, "config", "app settings (config)", nil, &out)
 	return out, err
 }
 
@@ -160,7 +160,7 @@ func (c *Client) AppConfig(ctx context.Context, ref string) (AppConfig, error) {
 // domains.
 func (c *Client) DomainStatus(ctx context.Context, ref string) (DomainStatus, error) {
 	var out DomainStatus
-	err := c.refShaped(ctx, ref, "domain-status", "the domain check (domains)", &out)
+	err := c.refShaped(ctx, ref, "domain-status", "the domain check (domains)", nil, &out)
 	return out, err
 }
 
