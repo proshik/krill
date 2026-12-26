@@ -170,6 +170,40 @@ The four rules below and the runbooks above hold on this path too: the CLI waits
    for production, separately confirmed. After a deploy finishes, read
    `krill_app_link` again and verify connectivity from app behavior.
 
+## Diagnose Link ingress
+
+Run `krill_link_ingress_status` with `{}`, `krill-cli link ingress status`, or
+`GET /api/v1/link/ingress` on the intended relay and client. This read works
+on both stock Krill and the installed fixed-app runtime with the agent API
+on. It requires an **operator** token with live organization admin and
+instance admin rights, even in an existing MCP session. Use an authorized
+context for each installation; do not ask for a token in chat or try another
+route to bypass a refusal.
+
+- `role: "unknown"` means saved Link settings could not be read, not that
+  Link is off. On the relay, match the host and peer in the saved reservations.
+  An empty known list means no reservations. A reservation does not mean the
+  peer or route is live.
+- On the client, read `domain` and `gateway_phase`, then read `confirmation`
+  and `admission` separately. `confirmed` ownership can coexist with
+  `confirmation.freshness: "unknown"`. Report `admission.state` together with
+  its `reason`: for example `awaiting_confirmation`, `proof_lost`,
+  `session_disconnected`, or `draining` can explain a closed local gate;
+  `proof_stale`, `snapshot_unavailable`, `target_unavailable`, or
+  `target_unverified` means current admission is unknown. During a named-volume
+  handoff, a closed or newly published target cannot reuse its previous proof.
+  `open` is a local observation for new connections, not an end-to-end result.
+  A successful CLI exit means the report was read, even when it says `unknown`.
+- During a gateway return the API itself may be down, including if the stock
+  gateway does not verify. Report a connection or proxy failure as unavailable,
+  not as `returning`. Refer the client operator to local `krill ingress status`
+  and the [installed return procedure](../../docs/internals/networking.md#installed-fixed-application-ingress).
+
+The report does not send a webhook, check public DNS/TLS, expose keys or raw
+journals, or confirm, renew or change ingress. Do not turn it into permission
+to take action. To conclude that a webhook reached the app, use separately
+authorized end-to-end evidence.
+
 ## Diagnose a failure
 
 1. `krill_app_status` — is it `running`, `error`, `idle`? What do replicas say, and when was the last deployment? Read `tasks` the way you would read `docker service ps`: a task `failed` with an `error` and `exit_code` (137 is usually out of memory — compare `usage.mem_bytes` with `mem_limit_bytes`), `rejected` (the node refused it: an image that does not pull, a missing volume or constraint), `starting` that never turns `running` (its healthcheck fails — see `health`, `failing_streak`). `failed_since_deploy > 0` is a crash loop since the last deploy.

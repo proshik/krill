@@ -702,7 +702,7 @@ func serveFixedIngress(ctx, boot context.Context, api *client.Client, cfg config
 	// A server-wide write deadline would cut off bounded API waits and MCP streams.
 	srv := &http.Server{Handler: server.InstalledIngressHTTP(pool, pub, &server.ClientIngressBackends{
 		Fixed: &b, Host: plan.Host, DomainID: domain.ID, PanelUpstream: upstream.String(),
-		Config: cfg, Engine: engine, Link: linkSvc,
+		Config: cfg, Engine: engine, Link: linkSvc, Trial: t,
 		ResolveLegacy: func(ctx context.Context, routes []server.IngressLegacyApp) ([]traefik.HTTPApp, error) {
 			return fixedLegacyApps(ctx, api, plan.Baseline.Service, b.ServiceID, routes)
 		},

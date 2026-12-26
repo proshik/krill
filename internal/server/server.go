@@ -405,6 +405,7 @@ func (s *Server) Router() http.Handler {
 			r.Use(s.RequireAPIToken)
 			r.Get("/whoami", s.apiWhoami)
 			r.Get("/link", linkRead(s.apiSvc.LinkStatus))
+			r.Get("/link/ingress", linkRead(s.apiSvc.LinkIngressStatus))
 			r.Get("/link/traffic", s.apiLinkTraffic)
 			r.Put("/link/role", linkMutation(s.apiSvc.SetLinkRole))
 			r.Post("/link/pairing-codes", linkWrite(s.apiSvc.IssueLinkPairingCode))

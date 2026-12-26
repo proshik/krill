@@ -611,7 +611,28 @@ lifetime; the ordinary gateway's 5-second interval would leave gaps in
 admission. The pending watchdog does not restore a confirmed journal.
 
 The [installed-ingress API allowlist](agent-api.md#agent-api-in-installed-fixed-ingress-krl-052)
-includes status, logs, safe config and draft env edits. Special Deploy stays
+includes status, logs, safe config and draft env edits, plus the operator-only
+[Link ingress report](agent-api.md#link-ingress-diagnostics-krl-056). The report
+projects the authenticated journal and existing live observations separately.
+`confirmed` in the journal means ownership, not current admission. An `open`
+report needs the same paired session across both reads, a still-ready publisher
+snapshot, and an ordinary witness for the same task and generation started
+**after** the current active target was published. A continuous lease renewal
+for the same target preserves that publication; closing a target, expiring its
+lease, or publishing a different target invalidates it. Serial volume start
+and restore cannot reuse an earlier witness or a drain witness. Confirmation
+and the existing Link checks maintain the witness time; diagnostics do not run
+them, write the journal or renew the publisher. The diagnostic journal read
+is bounded and accepts only regular files. If a check is in progress, the report
+can say `unknown` rather than waiting behind a live probe. Return can stop the
+API before stock gateway verification and may leave it down if verification
+fails; use the local status and return procedure on the client in that case.
+This is not a public DNS, TLS, or delivery probe, and does not replace the local
+`krill ingress status`
+command. The latter opens the journal in a different process and can refuse
+its witness after the live controller has recorded running admission; the
+refusal alone does not prove that the live controller stopped forwarding.
+Special Deploy stays
 REST-only: `POST /api/v1/apps/<id>/deploy` with `{"tag":"<local-tag>"}` on the
 selected image app. It uses the existing token, write role and ownership
 checks and requires a fresh gateway proof. The overlapping-replica Deploy

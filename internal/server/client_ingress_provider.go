@@ -43,6 +43,7 @@ type ClientIngressBackends struct {
 	Config                          config.Config
 	Engine                          docker.Engine
 	Link                            *link.Service
+	Trial                           *traefik.InstalledIngressTrial
 	ResolveLegacy                   func(context.Context, []IngressLegacyApp) ([]traefik.HTTPApp, error)
 }
 
@@ -72,12 +73,15 @@ func InstalledIngressHTTP(pool *pgxpool.Pool, publisher *traefik.IngressSnapshot
 		svc.SetInstanceURL(s.baseURL)
 		svc.SetMetricsInterval(s.cfg.MetricsInterval)
 		svc.SetResourceDefaults(s.cfg.DefaultMemoryLimit, s.cfg.DefaultCPULimit)
+		svc.SetLink(backends.Link, nil)
+		svc.SetInstalledIngressDiagnostics(backends.Trial, publisher)
 		mcp := mcpsrv.NewInstalledIngress(svc, s.cfg.MCPSessionTimeout).Handler()
 		routes.With(s.RequireAPIToken).Handle("/mcp", mcp)
 		routes.With(s.RequireAPIToken).Handle("/mcp/*", mcp)
 		routes.Route("/api/v1", func(r chi.Router) {
 			r.Use(s.RequireAPIToken)
 			r.Get("/whoami", s.apiWhoami)
+			r.Get("/link/ingress", linkRead(s.apiSvc.LinkIngressStatus))
 			r.Get("/apps", s.apiListApps)
 			r.Get("/apps/", s.apiListApps)
 			r.Get("/deployments/{deployID}", s.apiDeploymentStatus)

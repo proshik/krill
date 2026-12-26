@@ -41,6 +41,23 @@ func newLinkCmd() *cobra.Command {
 	}
 	traffic.Flags().StringVar(&serviceID, "service-id", "", "exact decimal service ID on the peer")
 	traffic.Flags().StringVar(&destination, "destination", "", "exact TLS destination as host:port")
-	link.AddCommand(traffic)
+	ingress := &cobra.Command{Use: "ingress", Short: "Inspect Link ingress (operator)"}
+	ingress.AddCommand(&cobra.Command{
+		Use:   "status",
+		Short: "Print a Link ingress diagnostic report as JSON",
+		Args:  usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := connect(false)
+			if err != nil {
+				return err
+			}
+			out, err := s.api.LinkIngressStatus(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return printJSON(out)
+		},
+	})
+	link.AddCommand(traffic, ingress)
 	return link
 }

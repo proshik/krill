@@ -172,6 +172,7 @@ var toolRegistrations = []toolRegistration{
 	{toolBackupNow, registerBackupNow},
 	{toolDomainStatus, registerDomainStatus},
 	{"krill_link_status", registerLinkStatus},
+	{toolLinkIngressStatus, registerLinkIngressStatus},
 	{"krill_link_traffic", registerLinkTraffic},
 	{"krill_link_set_role", registerLinkSetRole},
 	{"krill_link_pairing_code", registerLinkPairingCode},

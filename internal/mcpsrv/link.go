@@ -72,6 +72,27 @@ func addRawLinkMutation[In any](srv *mcp.Server, name, description string, valid
 
 const linkOperatorNote = " Requires an operator token with live organization and instance admin rights. Operates on the entire instance."
 
+const toolLinkIngressStatus = "krill_link_ingress_status"
+
+func registerLinkIngressStatus(srv *mcp.Server, svc *api.Service) {
+	schema, err := jsonschema.For[struct{}](nil)
+	if err != nil {
+		panic(err)
+	}
+	srv.AddTool(&mcp.Tool{
+		Name: toolLinkIngressStatus, InputSchema: schema,
+		Description: "Read local Link ingress state: relay reservations or client gateway ownership, proof freshness and admission. Not a public DNS/TLS check." + linkOperatorNote,
+	}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return runAgentTool(ctx, req, toolLinkIngressStatus, false, func(ctx context.Context, id api.Identity) (api.LinkIngressReport, error) {
+			args := bytes.TrimSpace(req.Params.Arguments)
+			if len(args) != 0 && !(len(args) >= 2 && args[0] == '{' && args[len(args)-1] == '}' && len(bytes.TrimSpace(args[1:len(args)-1])) == 0) {
+				return api.LinkIngressReport{}, api.Invalid("expected empty Link ingress arguments")
+			}
+			return svc.LinkIngressStatus(ctx, id)
+		}), nil
+	})
+}
+
 func registerLinkStatus(srv *mcp.Server, svc *api.Service) {
 	addLinkTool(srv, "krill_link_status", "Read Link role, pairing and egress status without secrets."+linkOperatorNote, false,
 		func(ctx context.Context, id api.Identity, _ emptyArgs) (api.LinkStatus, error) {
