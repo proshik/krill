@@ -386,7 +386,7 @@ func (q *Queries) ListDeploymentStatuses(ctx context.Context, ids []int64) ([]Li
 const listDeploymentSummariesByApplication = `-- name: ListDeploymentSummariesByApplication :many
 SELECT d.id, d.application_id, d.status, d.trigger, d.image_tag, d.error_message, d.started_at, d.finished_at, d.rollback_source_id,
 EXISTS (SELECT 1 FROM deployment_releases r WHERE r.deployment_id=d.id AND r.confirmed AND d.status='done') AS rollback_eligible
-FROM deployments d WHERE d.application_id = $1 ORDER BY d.started_at DESC LIMIT 50
+FROM deployments d WHERE d.application_id = $1 ORDER BY d.started_at DESC, d.id DESC LIMIT 50
 `
 
 type ListDeploymentSummariesByApplicationRow struct {
@@ -403,7 +403,7 @@ type ListDeploymentSummariesByApplicationRow struct {
 }
 
 // Same rows as ListDeploymentsByApplication but without the (up to ~256KB) log
-// column — for the deploy-history list, which is polled every 2s and never
+// column — for the deploy-history list, which is polled every 3s and never
 // renders the log. Use GetDeployment for the single-deployment detail/log view.
 func (q *Queries) ListDeploymentSummariesByApplication(ctx context.Context, applicationID int64) ([]ListDeploymentSummariesByApplicationRow, error) {
 	rows, err := q.db.Query(ctx, listDeploymentSummariesByApplication, applicationID)
@@ -515,6 +515,45 @@ func (q *Queries) ListLatestAppliedDeployments(ctx context.Context, ids []int64)
 			&i.AppliedConfig,
 			&i.InFlight,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLatestDeploymentFailures = `-- name: ListLatestDeploymentFailures :many
+SELECT a.id::bigint AS application_id, COALESCE(d.finished_at, d.started_at)::timestamptz AS failed_at
+FROM unnest($1::bigint[]) AS a(id)
+JOIN LATERAL (
+    SELECT dd.id, dd.status, dd.started_at, dd.finished_at FROM deployments dd
+    WHERE dd.application_id = a.id
+    ORDER BY dd.started_at DESC, dd.id DESC
+    LIMIT 1
+) d ON true
+WHERE d.status = 'error'
+ORDER BY failed_at DESC, d.id DESC
+`
+
+type ListLatestDeploymentFailuresRow struct {
+	ApplicationID int64     `json:"application_id"`
+	FailedAt      time.Time `json:"failed_at"`
+}
+
+// Only a failed head matters: a newer retry or success clears the alert.
+func (q *Queries) ListLatestDeploymentFailures(ctx context.Context, ids []int64) ([]ListLatestDeploymentFailuresRow, error) {
+	rows, err := q.db.Query(ctx, listLatestDeploymentFailures, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLatestDeploymentFailuresRow
+	for rows.Next() {
+		var i ListLatestDeploymentFailuresRow
+		if err := rows.Scan(&i.ApplicationID, &i.FailedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

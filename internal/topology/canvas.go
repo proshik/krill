@@ -12,16 +12,16 @@ import "strconv"
 // stylesheet's --card-w; CanvasRow has to fit the tallest card (the .svc
 // rules in input.css), and the new-app ghost card is placed with it too.
 const (
-	CanvasCardW     = 288
-	canvasPad       = 24  // inner left/right padding of a group
-	canvasTop       = 64  // a group's first row, below its name
-	CanvasRow       = 124 // vertical step between two cards
-	canvasBottom    = 8   // below the last card's row step
-	canvasGroupW    = 736 // a two-column group
-	canvasLooseW    = 336 // the one-column group beside the systems
-	canvasColGap    = 400 // left edge of the right column within a group
-	canvasGroupGap  = 32  // between two stacked groups
-	canvasSideGap   = 24  // between the systems and the loose group
+	CanvasCardW     = 320
+	canvasPad       = 24                // inner left/right padding of a group
+	canvasTop       = 64                // a group's first row, below its name
+	CanvasRow       = 136               // 118px card, up to 11px of stack and a gap
+	canvasBottom    = 8                 // below the last card's row step
+	canvasColGap    = CanvasCardW + 112 // step to the second column
+	canvasLooseW    = 2*canvasPad + CanvasCardW
+	canvasGroupW    = canvasLooseW + canvasColGap
+	canvasGroupGap  = 32 // between two stacked groups
+	canvasSideGap   = 24 // between the systems and the loose group
 	canvasMinHeight = 200
 )
 
@@ -46,6 +46,26 @@ type CanvasGroup struct {
 type Canvas struct {
 	W, H   int
 	Groups []CanvasGroup
+}
+
+// NextSlot is the first free position for the creation preview or a notice.
+// Both live on the plane, outside the groups, so a poll never has to replace
+// a group. With no loose cards, start a column beside the systems.
+func (c Canvas) NextSlot() (x, y int) {
+	if len(c.Groups) == 0 {
+		return canvasPad, canvasTop
+	}
+	last := c.Groups[len(c.Groups)-1]
+	if !last.Loose {
+		return last.W + canvasSideGap + canvasPad, canvasTop
+	}
+	x, y = last.X+canvasPad, canvasTop
+	for _, item := range last.Items {
+		if item.X == canvasPad {
+			y = max(y, item.Y+CanvasRow)
+		}
+	}
+	return x, y
 }
 
 // AppKey is the canvas key of an app card.

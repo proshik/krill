@@ -31,13 +31,13 @@ func TestLayoutCanvasSystemsAndLoose(t *testing.T) {
 		t.Fatalf("want 2 systems + loose, got %d groups", len(c.Groups))
 	}
 	shop, office, loose := c.Groups[0], c.Groups[1], c.Groups[2]
-	if shop.Y != 0 || shop.W != 736 || shop.H != 64+3*124+8 {
+	if shop.Y != 0 || shop.W != 800 || shop.H != 64+3*136+8 {
 		t.Fatalf("shop frame: %+v", shop)
 	}
-	if it := itemAt(t, shop, "app:12"); it.X != 24 || it.Y != 64+2*124 {
+	if it := itemAt(t, shop, "app:12"); it.X != 24 || it.Y != 64+2*136 {
 		t.Fatalf("third app of shop: %+v", it)
 	}
-	if it := itemAt(t, shop, "inst:5"); it.X != 424 || it.Y != 64+124 {
+	if it := itemAt(t, shop, "inst:5"); it.X != 456 || it.Y != 64+136 {
 		t.Fatalf("second resource of shop: %+v", it)
 	}
 	if office.Y != shop.H+32 {
@@ -49,13 +49,13 @@ func TestLayoutCanvasSystemsAndLoose(t *testing.T) {
 		}
 	}
 	itemAt(t, office, "ldb:2")
-	if !loose.Loose || loose.X != 760 || loose.W != 336 {
+	if !loose.Loose || loose.X != 824 || loose.W != 368 {
 		t.Fatalf("loose group beside the systems: %+v", loose)
 	}
-	if itemAt(t, loose, "app:14").Y != 64 || itemAt(t, loose, "bucket:7").Y != 64+124 {
+	if itemAt(t, loose, "app:14").Y != 64 || itemAt(t, loose, "bucket:7").Y != 64+136 {
 		t.Fatalf("loose items stack apps first, then unused resources: %+v", loose.Items)
 	}
-	if c.W != 1096 || c.H != shop.H+32+office.H {
+	if c.W != 1192 || c.H != shop.H+32+office.H {
 		t.Fatalf("plane size: %dx%d", c.W, c.H)
 	}
 }
@@ -70,14 +70,35 @@ func TestLayoutCanvasWithoutSystems(t *testing.T) {
 		t.Fatalf("want one group, got %d", len(c.Groups))
 	}
 	g := c.Groups[0]
-	if !g.Loose || g.X != 0 || g.W != 736 {
+	if !g.Loose || g.X != 0 || g.W != 800 {
 		t.Fatalf("with no systems the loose group takes the main column: %+v", g)
 	}
-	if it := itemAt(t, g, "ldb:3"); it.X != 424 || it.Y != 64 {
+	if it := itemAt(t, g, "ldb:3"); it.X != 456 || it.Y != 64 {
 		t.Fatalf("resources keep the right column: %+v", it)
 	}
-	if c.W != 736 || c.H != 200 {
+	if c.W != 800 || c.H != 208 {
 		t.Fatalf("plane: %dx%d", c.W, c.H)
+	}
+}
+
+func TestSignalsNextSlotClearsStack(t *testing.T) {
+	app := AppView{EnvApp: EnvApp{ID: 1}}
+	system := SystemView{ID: 1, Apps: []AppView{app}}
+	for _, view := range []EnvView{
+		{}, {Systems: []SystemView{system}},
+		{Ungrouped: SystemView{Apps: []AppView{app}}},
+		{Systems: []SystemView{system}, Ungrouped: SystemView{Apps: []AppView{{EnvApp: EnvApp{ID: 2}}}}},
+	} {
+		c := LayoutCanvas(view, nil)
+		x, y := c.NextSlot()
+		for _, g := range c.Groups {
+			for _, item := range g.Items {
+				right, bottom := item.X+320+17, item.Y+118+11
+				if right >= g.W || bottom >= g.H || (x < g.X+right && y <= g.Y+bottom) {
+					t.Fatalf("slot (%d,%d) or frame overlaps stack in %+v", x, y, g)
+				}
+			}
+		}
 	}
 }
 

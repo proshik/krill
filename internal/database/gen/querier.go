@@ -325,7 +325,7 @@ type Querier interface {
 	// terminal: submitting a deploy proves nothing about whether it moved the app.
 	ListDeploymentStatuses(ctx context.Context, ids []int64) ([]ListDeploymentStatusesRow, error)
 	// Same rows as ListDeploymentsByApplication but without the (up to ~256KB) log
-	// column — for the deploy-history list, which is polled every 2s and never
+	// column — for the deploy-history list, which is polled every 3s and never
 	// renders the log. Use GetDeployment for the single-deployment detail/log view.
 	ListDeploymentSummariesByApplication(ctx context.Context, applicationID int64) ([]ListDeploymentSummariesByApplicationRow, error)
 	ListDeploymentsByApplication(ctx context.Context, applicationID int64) ([]Deployment, error)
@@ -357,6 +357,8 @@ type Querier interface {
 	// done row) and the partial running index, so the cost does not grow with the
 	// history the deployments poll keeps asking about.
 	ListLatestAppliedDeployments(ctx context.Context, ids []int64) ([]ListLatestAppliedDeploymentsRow, error)
+	// Only a failed head matters: a newer retry or success clears the alert.
+	ListLatestDeploymentFailures(ctx context.Context, ids []int64) ([]ListLatestDeploymentFailuresRow, error)
 	// client: for each listed app, the newest successful deployment that recorded
 	// its link selection (a link section in applied_config). A deployment by a
 	// release without egress records none and is skipped: after a rollback onto
