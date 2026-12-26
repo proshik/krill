@@ -6,6 +6,43 @@ Everything that keeps a running install observable and upgradable, plus the rele
 
 an instance admin installs a newer Krill release from **Settings → Updates** without touching the host. `internal/buildinfo.Version` (linker-stamped by `release.yml` and by `make build`'s `git describe`) is what `buildinfo.IsRelease`/`selfupdate.Newer` compare against a `selfupdate.Checker`, which discovers the latest tag via GitHub's unauthenticated `releases/latest` redirect (no API, no rate limit) on a timer (`KRILL_UPDATE_CHECK_INTERVAL`) and on demand, throttled to once a minute. `selfupdate.Updater.Start` downloads and sha256-verifies that release's `krill-linux-<arch>` binary against its own `checksums.txt`, smoke-tests it with `--version` and an empty environment, keeps the running binary as `<bin>.prev` (a hard link, so there is never a moment with no binary at all), writes a `10-krill-update.conf` drop-in (`StartLimitIntervalSec=0`, so a crash-looping new binary keeps restarting instead of landing in `failed`), arms a 10-minute `krill-update-revert` transient timer, and asks systemd to restart the unit from a separate `krill-update-restart` transient unit — never `systemctl restart` directly, which would run inside `krill.service`'s own cgroup and be SIGTERMed by the very stop it requested. Coordination between the old and new process runs through marker files in `/run` (`krill-update-pending`/`-reverted`/`-rolledback`, cleared on reboot along with the transient timers they coordinate with): `Updater.ConfirmStartup`, called once the new process is serving, finds the pending marker, deletes it and cancels the revert timer — which is why a broken new binary that never gets that far is put back automatically. Whenever it reports a result (an update confirmed, interrupted or reverted, or a rollback completed), it also runs one `Checker.Check` in the background (`refreshLatest`, outside the job slot, skipped when `KRILL_UPDATE_CHECK_INTERVAL` is 0; `Check`, not `CheckNow`, so a failed lookup does not take the manual button's once-a-minute allowance), since the checker's state is in memory and its loop waits a minute before the first check — Updates used to say "not checked yet" for that minute right after an update. `server.StartupGate` answers a 503 "Krill is starting" page on the listener from the moment it opens (before migrations even run) until the router is swapped in, so the browser — and the Updates page's own poll — sees progress across the restart instead of a refused connection. `internal/server/update_handlers.go` + `templates/updates.templ` render the page and the install/rollback/status endpoints (`RequireInstanceAdmin`); `cmd/krill/selfupdate.go`'s `updateBusy` refuses to restart while a deploy, a backup/restore or a DB-instance node move is in flight — asked when the request arrives and again by the job itself right before it changes anything on the host (after the download and smoke test; before the swap for a rollback), failing the job with a `*selfupdate.BusyError` if work started meanwhile. `Previous`/`Rollback` only offer a `<bin>.prev` whose version is a release strictly older than the running one, and `install.sh` deletes `krill.prev` whenever it installs a binary, since an old one may be several releases behind. Offered only to a release build (`buildinfo.IsRelease`) — a `git describe` build from source is a semver prerelease and never "newer" than anything. The whole mechanism only works because migrations stay additive across a release ([the migration compatibility policy](code-map.md#migrations-must-keep-the-previous-release-bootable-expandcontract), checked by squawk via `make lint-migrations` in CI and read by reviewers): a binary rolled back after a failed update must still be able to start against whatever schema the newer one already applied, which `database.RunMigrations` allows by skipping `Up()` (with a warning) when the recorded version is ahead of what it embeds.
 
+### Installer-required releases
+
+For a newer tag the checker fetches `checksums.txt` and `requirements.json` from that tag's
+`releases/download` path. Asset redirects use the same guarded transport as discovery. A
+**direct 404 and no checksum entry** mean a legacy release. A missing listed file, a 404
+from object storage, a download error, a missing or mismatched digest, oversized data or an
+invalid marker fail the check. The last successful release stays visible, not installable.
+The SHA-256 is from the same release, not an independent signature.
+
+The [repository marker](../../CONTRIBUTING.md#conventions) is cumulative. Keep the most recent
+mandatory tag in `installer_since`, with `reason` (English) and `reason_ru` (Russian). The
+release job copies `.github/requirements.json` to `dist/requirements.json` when present, hashes
+it alongside the binaries and prepends a warning to the notes. Ship support **without** a
+marker first. The first mandatory change must be at least one release later: old binaries
+ignore extra checksum lines and can still offer and install the binary alone.
+
+For `current < installer_since <= latest`, **Updates** renders the localized reason as escaped
+text instead of the install form. The POST and `Updater.Start` check the same policy before
+starting work. The job verifies both metadata files again with a separate 20-second deadline,
+including reading the bodies. It uses that listing for the binary, before cleaning up staged
+files, downloading or taking a snapshot. The 25-minute job and 10-minute snapshot budgets
+are unchanged. The recheck updates the requirements or records an error to block retries only
+if the checker still holds the revision that authorized this job. A later discovery wins even
+for the same tag. Neither a fresh refusal nor an error allows the current job to proceed.
+
+`Updater.InstallerState` also checks the job slot (including startup confirmation), active
+phase and pending, reverted and rolled-back markers. While these or the busy check indicate
+unfinished work, the page says to wait. The host command is only for supported upstream
+installs with the stock executable, cgroup, service and environment file. Both the script URL
+and `KRILL_VERSION` use the checked release tag. Neither release text nor the configurable
+repository is interpolated into a shell command. Docker and Podman markers select image-tag
+instructions. Unknown installations and forks get instructions for their own release instead.
+
+The version is not an installation receipt. A running version at or above the boundary is
+assumed to include the host changes. After a binary-only swap, [let any restart or rollback
+settle before completing the host upgrade](../install.md#with-the-installer).
+
 ## Krill state backup
 
 *(2026-11-20)*

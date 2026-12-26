@@ -28,6 +28,7 @@ type updateChecker interface {
 // updateInstaller is the part of *selfupdate.Updater the Updates page needs.
 type updateInstaller interface {
 	Supported() (bool, string)
+	InstallerState() selfupdate.InstallerState
 	Busy(ctx context.Context) string
 	Start(tag string) error
 	Rollback() error
@@ -117,7 +118,7 @@ func (s *Server) updatesView(ctx context.Context) templates.UpdatesView {
 	}
 	c, i := s.updates.checker, s.updates.installer
 	st := c.State()
-	rel, available := c.Available()
+	rel := st.Latest
 	current := c.Current()
 	v := templates.UpdatesView{
 		Wired:     true,
@@ -126,10 +127,15 @@ func (s *Server) updatesView(ctx context.Context) templates.UpdatesView {
 		Latest:    rel.Tag,
 		LatestURL: rel.URL,
 		CheckedAt: st.CheckedAt,
-		Available: available,
+		Available: selfupdate.Newer(current, rel.Tag),
 	}
 	if st.Err != nil {
 		v.CheckErr = st.Err.Error()
+	} else if errors.Is(st.InstallError(current, rel.Tag), selfupdate.ErrInstallerRequired) {
+		v.InstallReason = rel.Requirements.Reason
+		if i18n.Current(ctx) == "ru" {
+			v.InstallReason = rel.Requirements.ReasonRU
+		}
 	}
 	supported, reason := s.updateSupported()
 	v.Supported = supported
@@ -152,6 +158,21 @@ func (s *Server) updatesView(ctx context.Context) templates.UpdatesView {
 	}
 	v.PhaseActive = job.Phase.Active()
 	v.JobTag = job.Tag
+	if v.InstallReason != "" {
+		state := i.InstallerState()
+		switch {
+		case v.PhaseActive || v.BusyKey != "" || state == selfupdate.InstallerWait:
+			v.InstallHint = i18n.T(ctx, "update.installer_wait")
+		case state == selfupdate.InstallerContainer:
+			v.InstallHint = i18n.Tf(ctx, "update.installer_container", s.cfg.UpdateRepo, rel.Tag)
+		case supported && state == selfupdate.InstallerHost && s.cfg.UpdateRepo == "proshik/krill":
+			// InstallError has already restricted the tag to vMAJOR.MINOR.PATCH.
+			v.InstallHint = i18n.T(ctx, "update.installer_host")
+			v.InstallCommand = i18n.Tf(ctx, "update.installer_command", rel.Tag)
+		default:
+			v.InstallHint = i18n.Tf(ctx, "update.installer_other", s.cfg.UpdateRepo, rel.Tag)
+		}
+	}
 	if job.Err != nil {
 		// A job gives up with a BusyError when work started while it
 		// downloaded; say what, in the words the refusal at the button uses.
@@ -160,6 +181,8 @@ func (s *Server) updatesView(ctx context.Context) templates.UpdatesView {
 		var busy *selfupdate.BusyError
 		var snap *selfupdate.SnapshotError
 		switch {
+		case errors.Is(job.Err, selfupdate.ErrInstallerRequired):
+			v.JobErr = i18n.T(ctx, "update.installer_required")
 		case errors.As(job.Err, &busy):
 			v.JobErr = i18n.Tf(ctx, "update.job_failed", i18n.T(ctx, "update.busy."+busy.Reason))
 		case errors.As(job.Err, &snap):
@@ -168,7 +191,7 @@ func (s *Server) updatesView(ctx context.Context) templates.UpdatesView {
 			v.JobErr = i18n.Tf(ctx, "update.job_failed", job.Err.Error())
 		}
 	}
-	if v.IsRelease && v.Available {
+	if v.IsRelease && v.Available && st.Err == nil && v.InstallReason == "" {
 		// Shown above the Install button only.
 		v.StateLine = "update.state." + s.stateBackupMode(ctx)
 	}
@@ -225,6 +248,11 @@ func (s *Server) installUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tag := strings.TrimSpace(r.FormValue("tag"))
+	c := s.updates.checker
+	if err := c.State().InstallError(c.Current(), tag); err != nil {
+		s.flashUpdateErr(w, r, "installUpdate", err)
+		return
+	}
 	if err := s.updates.installer.Start(tag); err != nil {
 		s.flashUpdateErr(w, r, "installUpdate", err)
 		return
@@ -258,6 +286,10 @@ func (s *Server) rollbackUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) flashUpdateErr(w http.ResponseWriter, r *http.Request, op string, err error) {
 	var busy *selfupdate.BusyError
 	switch {
+	case errors.Is(err, selfupdate.ErrInstallerRequired):
+		s.flashErrT(w, r, "update.installer_required")
+	case errors.Is(err, selfupdate.ErrCheckFailed):
+		s.flashErrT(w, r, "update.check_again")
 	case errors.Is(err, selfupdate.ErrUnsupported):
 		s.flashErrT(w, r, "flash.err.update_unsupported")
 	case errors.Is(err, selfupdate.ErrJobRunning):

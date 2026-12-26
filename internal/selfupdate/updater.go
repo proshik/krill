@@ -64,6 +64,7 @@ var (
 	ErrUnsupported = errors.New("selfupdate: self-update is not supported on this host")
 	ErrJobRunning  = errors.New("selfupdate: an update is already in progress")
 	ErrInvalidTag  = errors.New("selfupdate: invalid release tag")
+	ErrCheckFailed = errors.New("selfupdate: last release check failed")
 	ErrNotLatest   = errors.New("selfupdate: the latest release changed, check again")
 	ErrNotNewer    = errors.New("selfupdate: the release is not newer than the running version")
 	ErrPending     = errors.New("selfupdate: a previous update is still waiting for confirmation")
@@ -115,6 +116,7 @@ type Updater struct {
 	baseURL     string
 	client      *http.Client
 	current     string
+	hostFS      fs.FS
 	binPath     string
 	runDir      string
 	unitDir     string
@@ -135,7 +137,7 @@ type Updater struct {
 	geteuid     func() int
 	now         func() time.Time
 
-	// snapshotTimeout bounds the pre-update snapshot inside the job.
+	metadataTimeout time.Duration
 	snapshotTimeout time.Duration
 
 	mu        sync.Mutex
@@ -182,6 +184,7 @@ func NewUpdater(runner firewall.Runner, checker *Checker, repo string, allowPriv
 			},
 		},
 		current:     buildinfo.String(),
+		hostFS:      os.DirFS("/"),
 		binPath:     bin,
 		runDir:      hostUpdateRunDir,
 		unitDir:     "/etc/systemd/system",
@@ -203,6 +206,7 @@ func NewUpdater(runner firewall.Runner, checker *Checker, repo string, allowPriv
 		now:         time.Now,
 		status:      Status{Phase: PhaseIdle},
 
+		metadataTimeout: 20 * time.Second,
 		snapshotTimeout: 10 * time.Minute,
 	}
 }
@@ -288,13 +292,19 @@ func (u *Updater) busyReason() string {
 }
 
 // Start validates an update to tag and, when every check passes, runs the
-// install job in the background (watch it through Status). Refusals, in
-// order: ErrUnsupported, ErrJobRunning, ErrInvalidTag, ErrNotLatest (tag is
-// not the checker's cached latest release), ErrNotNewer, ErrPending, and a
-// *BusyError. The job asks the busy callback once more after the download,
+// install job in the background (watch it through Status). Check the release
+// before even probing writable directories or creating the host lock.
+// The job asks the busy callback once more after the download,
 // before it changes anything on the host, and fails with a *BusyError
 // (reported through Status) if work has started in the meantime.
 func (u *Updater) Start(tag string) error {
+	if u.checker == nil {
+		return ErrNotLatest
+	}
+	checked := u.checker.State()
+	if err := checked.InstallError(u.current, tag); err != nil {
+		return err
+	}
 	if ok, reason := u.Supported(); !ok {
 		return fmt.Errorf("%w: %s", ErrUnsupported, reason)
 	}
@@ -306,7 +316,7 @@ func (u *Updater) Start(tag string) error {
 		u.release()
 		return err
 	}
-	if err := u.checkStart(tag); err != nil {
+	if err := u.checkStart(); err != nil {
 		_ = lock.Close()
 		u.release()
 		return err
@@ -314,21 +324,12 @@ func (u *Updater) Start(tag string) error {
 	slog.Info("self-update started", "from", u.current, "to", tag)
 	u.launch(PhaseDownloading, tag, "self-update failed", func(ctx context.Context) error {
 		defer lock.Close()
-		return u.install(ctx, tag)
+		return u.install(ctx, checked)
 	})
 	return nil
 }
 
-func (u *Updater) checkStart(tag string) error {
-	if !ValidTag(tag) {
-		return ErrInvalidTag
-	}
-	if u.checker == nil || u.checker.State().Latest.Tag != tag {
-		return ErrNotLatest
-	}
-	if !Newer(u.current, tag) {
-		return ErrNotNewer
-	}
+func (u *Updater) checkStart() error {
 	if markerExists(u.markerPath(pendingMarkerName)) {
 		return ErrPending
 	}

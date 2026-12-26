@@ -58,8 +58,24 @@ make test
   `install.sh` would otherwise need to change on an upgrade — the systemd unit, the Postgres
   container, environment defaults — belongs in code the binary runs every time it starts, so a
   self-update never depends on the installer running again. If a release genuinely cannot avoid
-  requiring the installer, its release notes must say so explicitly: "requires re-running
-  install.sh".
+  requiring the installer, its release notes must say **"requires re-running install.sh"**.
+  Ship marker support in a release of its own first; the first mandatory installer change
+  may ship **no earlier than the following release**. Older binaries ignore the marker.
+  For that change add `.github/requirements.json` (UTF-8, at most 4096 bytes), for example:
+
+  ```json
+  {
+    "installer_since": "v1.2.0",
+    "reason": "The systemd unit needs a new mount.",
+    "reason_ru": "<Russian translation of the reason>"
+  }
+  ```
+
+  Use the actual tag and both plain-text explanations, never commands. **Keep the file**
+  in subsequent releases, advancing the tag and reasons only for a new mandatory change.
+  The installer must cover all skipped steps. The release job attaches `requirements.json`,
+  includes it in `checksums.txt` and adds the warning to the notes. Check all three before
+  recommending the upgrade. See [Self-update](docs/internals/operations.md#self-update).
 - **Commits** follow [Conventional Commits](https://www.conventionalcommits.org/):
   `feat(scope): …`, `fix(scope): …`, `docs: …`.
 

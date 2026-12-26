@@ -25,11 +25,65 @@ func TestMain(m *testing.M) {
 // handler, with allowPrivate=true so the loopback address the server listens
 // on passes the netguard egress guard.
 func newTestChecker(handler http.HandlerFunc) (*Checker, *httptest.Server) {
-	srv := httptest.NewServer(handler)
+	srv := httptest.NewServer(legacyRelease(handler))
 	c := NewChecker("owner/repo", 0, true)
 	c.baseURL = srv.URL
 	c.current = "v0.1.0"
 	return c, srv
+}
+
+func legacyRelease(latest http.HandlerFunc) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/owner/repo/releases/latest", latest)
+	mux.HandleFunc("/owner/repo/releases/download/{tag}/checksums.txt", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, hashB+"  krill-linux-amd64\n")
+	})
+	return mux
+}
+
+func TestCheckRejectsUnverifiedRequirements(t *testing.T) {
+	const valid = `{"installer_since":"v0.2.0","reason":"unit changed","reason_ru":"localized"}`
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		listed     bool
+	}{
+		{"download error", valid, http.StatusBadGateway, false},
+		{"listed but missing", valid, http.StatusNotFound, true},
+		{"object storage 404", valid, http.StatusFound, false},
+		{"unlisted", valid, http.StatusOK, false},
+		{"invalid JSON", "{", http.StatusOK, true},
+		{"empty reason", `{"installer_since":"v0.2.0","reason":" ","reason_ru":"ok"}`, http.StatusOK, true},
+		{"future boundary", strings.Replace(valid, "v0.2.0", "v0.3.0", 1), http.StatusOK, true},
+		{"invalid boundary", strings.Replace(valid, "v0.2.0", "v0.02.0", 1), http.StatusOK, true},
+		{"oversize", valid + strings.Repeat(" ", 4096), http.StatusOK, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.set(func() {
+				h.requirements = tc.body
+				h.requirementsStatus = tc.status
+				if tc.listed {
+					h.checksums += sha256Hex([]byte(tc.body)) + "  requirements.json\n"
+				}
+			})
+			if _, err := h.checker.Check(t.Context()); err == nil {
+				t.Fatal("unverified requirements accepted")
+			}
+			if err := h.u.Start(testTag); !errors.Is(err, ErrCheckFailed) {
+				t.Fatalf("Start after failed check: %v, want ErrCheckFailed", err)
+			}
+		})
+	}
+}
+
+func TestCheckRequirementsChecksumMismatch(t *testing.T) {
+	h := newHarness(t)
+	h.markRelease(testTag)
+	h.set(func() { h.requirements += " " })
+	if _, err := h.checker.Check(t.Context()); err == nil {
+		t.Fatal("accepted valid JSON with the wrong digest")
+	}
 }
 
 func redirectTo(status int, location string) http.HandlerFunc {
@@ -55,7 +109,7 @@ func TestCheck_RedirectRelativeLocation(t *testing.T) {
 
 func TestCheck_RedirectAbsoluteLocation(t *testing.T) {
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewServer(legacyRelease(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", srv.URL+"/owner/repo/releases/tag/v0.2.0")
 		w.WriteHeader(http.StatusFound)
 	}))

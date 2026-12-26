@@ -57,8 +57,9 @@ func Newer(current, latest string) bool {
 
 // Release is a discovered GitHub release.
 type Release struct {
-	Tag string // e.g. "v0.2.0"
-	URL string // the human release page, e.g. "https://github.com/<repo>/releases/tag/v0.2.0"
+	Requirements Requirements
+	Tag          string // e.g. "v0.2.0"
+	URL          string // the human release page, e.g. "https://github.com/<repo>/releases/tag/v0.2.0"
 }
 
 // ErrThrottled is returned by CheckNow when the previous manual check ran too
@@ -77,6 +78,8 @@ type CheckState struct {
 	CheckedAt time.Time
 	// Err is the last attempt's error; nil after a successful check.
 	Err error
+
+	revision uint64 // distinguish even identical results at the same clock tick
 }
 
 // Checker periodically discovers the latest published Krill release on
@@ -161,6 +164,7 @@ func (c *Checker) Check(ctx context.Context) (Release, error) {
 	rel, err := c.discover(ctx)
 
 	c.mu.Lock()
+	c.state.revision++
 	c.state.CheckedAt = c.now()
 	c.state.Err = err
 	if err == nil {
@@ -281,7 +285,19 @@ func (c *Checker) discover(ctx context.Context) (Release, error) {
 	}
 	target := req.URL.ResolveReference(locURL)
 
-	return c.parseTargetPath(target.Path)
+	rel, err := c.parseTargetPath(target.Path)
+	if err != nil || !Newer(c.current, rel.Tag) {
+		return rel, err
+	}
+	// Only asset requests follow redirects to object storage. Reuse the
+	// guarded transport, not the host supplied by the Location header.
+	assets := releaseAssets{
+		client:  &http.Client{Transport: c.client.Transport},
+		baseURL: strings.TrimRight(c.baseURL, "/") + "/" + c.repo + "/releases/download/" + rel.Tag + "/",
+		current: c.current,
+	}
+	_, rel.Requirements, err = assets.metadata(ctx, rel.Tag)
+	return rel, err
 }
 
 // parseTargetPath interprets the resolved redirect target's path. It must be

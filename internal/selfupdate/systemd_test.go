@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // supportedUpdater returns an Updater whose environment passes every
@@ -24,6 +25,41 @@ func supportedUpdater(t *testing.T) *Updater {
 		binPath: bin,
 		unitDir: t.TempDir(),
 		runDir:  t.TempDir(),
+	}
+}
+
+func TestInstallerState(t *testing.T) {
+	u := supportedUpdater(t)
+	u.binPath = "/usr/local/bin/krill"
+	files := fstest.MapFS{
+		"proc/self/cgroup":                 {Data: []byte("0::/system.slice/krill.service\n")},
+		"etc/systemd/system/krill.service": {Data: []byte("[Service]\nEnvironmentFile=/etc/krill/krill.env\nExecStart=/usr/local/bin/krill\n")},
+		"etc/krill/krill.env":              {Data: []byte("configured")},
+	}
+	u.hostFS = files
+	if got := u.InstallerState(); got != InstallerHost {
+		t.Fatalf("stock host = %v", got)
+	}
+	for name, file := range files {
+		delete(files, name)
+		if got := u.InstallerState(); got != InstallerUnknown {
+			t.Errorf("missing %s: %v", name, got)
+		}
+		files[name] = file
+	}
+	for _, marker := range []string{pendingMarkerName, rolledbackMarkerName, revertedMarkerName} {
+		path := u.markerPath(marker)
+		writeFile(t, path, "pending")
+		if got := u.InstallerState(); got != InstallerWait {
+			t.Errorf("%s: %v", marker, got)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files[".dockerenv"] = &fstest.MapFile{}
+	if got := u.InstallerState(); got != InstallerContainer {
+		t.Errorf("container with mounted host files = %v", got)
 	}
 }
 

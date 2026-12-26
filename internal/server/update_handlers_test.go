@@ -88,6 +88,11 @@ type fakeUpdateInstaller struct {
 	status         selfupdate.Status
 	last           *selfupdate.Result
 	previous       string
+	installation   selfupdate.InstallerState
+}
+
+func (f *fakeUpdateInstaller) InstallerState() selfupdate.InstallerState {
+	return f.installation
 }
 
 func (f *fakeUpdateInstaller) Supported() (bool, string) {
@@ -169,11 +174,12 @@ func newUpdateFakes() (*fakeUpdateChecker, *fakeUpdateInstaller) {
 		},
 		newer: true,
 	}
-	i := &fakeUpdateInstaller{supported: true, status: selfupdate.Status{Phase: selfupdate.PhaseIdle}}
+	i := &fakeUpdateInstaller{supported: true, installation: selfupdate.InstallerHost, status: selfupdate.Status{Phase: selfupdate.PhaseIdle}}
 	return c, i
 }
 
 type updateFixture struct {
+	repo   string
 	q      *db.Queries
 	orgSvc *org.Service
 }
@@ -181,12 +187,12 @@ type updateFixture struct {
 func newUpdateFixture(t *testing.T) *updateFixture {
 	t.Helper()
 	q := db.New(testutil.NewTestDB(t))
-	return &updateFixture{q: q, orgSvc: org.NewService(q)}
+	return &updateFixture{repo: "proshik/krill", q: q, orgSvc: org.NewService(q)}
 }
 
 // newServer builds a fresh server over the fixture's database.
 func (f *updateFixture) newServer() *server.Server {
-	cfg := config.Config{BaseDomain: "127-0-0-1.sslip.io", Network: "krill-net"}
+	cfg := config.Config{BaseDomain: "127-0-0-1.sslip.io", Network: "krill-net", UpdateRepo: f.repo}
 	hub := deploy.NewLogHub()
 	return server.New(cfg, auth.NewService(f.q), f.orgSvc, f.q, nil, nil, hub, dbservice.New(nil, dbservice.NewDBStore(f.q), hub, "krill-net"))
 }
@@ -302,6 +308,79 @@ func TestUpdatesPage(t *testing.T) {
 		}
 	})
 
+	t.Run("installer required", func(t *testing.T) {
+		c, i := newUpdateFakes()
+		c.state.Latest.Requirements = selfupdate.Requirements{InstallerSince: updLatest, Reason: "new <unit> & config", ReasonRU: "localized <unit>"}
+		i.previous = "v0.0.9"
+		h := f.handler(c, i)
+		for lang, reason := range map[string]string{"en": "new &lt;unit&gt; &amp; config", "ru": "localized &lt;unit&gt;"} {
+			body := getPage(t, h, base+"/updates", cookie, http.Header{"Accept-Language": {lang}}).Body.String()
+			if !strings.Contains(body, reason) || strings.Contains(body, "<unit>") ||
+				!strings.Contains(body, "proshik/krill/refs/tags/v0.2.0/install.sh") ||
+				!strings.Contains(body, "KRILL_REPO=proshik/krill KRILL_VERSION=v0.2.0 sh") {
+				t.Errorf("%s: expected escaped reason and installer pinned to the checked release", lang)
+			}
+			if formHTML(body, install) != "" || formHTML(body, rollback) == "" || strings.Contains(body, "is not backed up before updates") {
+				t.Errorf("%s: only the rollback action should remain", lang)
+			}
+		}
+		rec := postForm(t, h, install, cookie, url.Values{"tag": {updLatest}})
+		if rec.Code != http.StatusSeeOther || !hasErrFlash(rec) || !strings.Contains(flashText(rec), "cannot be installed from the panel") || i.startCalls != 0 {
+			t.Errorf("POST install: %d %q, starts=%d", rec.Code, flashText(rec), i.startCalls)
+		}
+	})
+
+	t.Run("installer guidance", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			setup func(*updateFixture, *fakeUpdateInstaller)
+			want  string
+		}{
+			{"downloading", func(_ *updateFixture, i *fakeUpdateInstaller) { i.status.Phase = selfupdate.PhaseDownloading }, "wait"},
+			{"rolling back", func(_ *updateFixture, i *fakeUpdateInstaller) {
+				i.status = selfupdate.Status{Phase: selfupdate.PhaseInstalling, Tag: "v0.0.9"}
+			}, "wait"},
+			{"restarting", func(_ *updateFixture, i *fakeUpdateInstaller) { i.status.Phase = selfupdate.PhaseRestarting }, "wait"},
+			{"restore", func(_ *updateFixture, i *fakeUpdateInstaller) { i.busy = "volume_backup" }, "wait"},
+			{"pending recovery", func(_ *updateFixture, i *fakeUpdateInstaller) {
+				i.installation = selfupdate.InstallerWait
+				i.status.Phase = selfupdate.PhaseFailed
+			}, "wait"},
+			{"custom unit", func(_ *updateFixture, i *fakeUpdateInstaller) { i.installation = selfupdate.InstallerUnknown }, "installation instructions"},
+			{"container", func(_ *updateFixture, i *fakeUpdateInstaller) {
+				i.supported, i.reason, i.installation = false, "systemd", selfupdate.InstallerContainer
+			}, "pull the image tag for proshik/krill v0.2.0"},
+			{"non-systemd", func(_ *updateFixture, i *fakeUpdateInstaller) { i.supported, i.reason = false, "systemd" }, "installation instructions"},
+			{"fork", func(f *updateFixture, _ *fakeUpdateInstaller) { f.repo = "example/fork" }, "example/fork v0.2.0"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fixture := *f
+				c, i := newUpdateFakes()
+				tc.setup(&fixture, i)
+				c.state.Latest.URL = "https://github.com/" + fixture.repo + "/releases/tag/" + updLatest
+				c.state.Latest.Requirements = selfupdate.Requirements{InstallerSince: updLatest, Reason: "host changed", ReasonRU: "localized"}
+				body := getPage(t, fixture.handler(c, i), base+"/updates", cookie, nil).Body.String()
+				if !strings.Contains(body, "host changed") || !strings.Contains(body, tc.want) || formHTML(body, install) != "" || strings.Contains(body, "install.sh") || strings.Contains(body, "sudo") {
+					t.Errorf("expected reason and %q without a host installer prompt", tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("failed check cannot authorize a cached install", func(t *testing.T) {
+		c, i := newUpdateFakes()
+		c.state.Err = errors.New("checksum mismatch")
+		h := f.handler(c, i)
+		body := getPage(t, h, base+"/updates", cookie, nil).Body.String()
+		if !strings.Contains(body, "checksum mismatch") || formHTML(body, install) != "" {
+			t.Fatal("expected check error without an install form")
+		}
+		rec := postForm(t, h, install, cookie, url.Values{"tag": {updLatest}})
+		if !hasErrFlash(rec) || i.startCalls != 0 {
+			t.Fatalf("POST install: %d %q, starts=%d", rec.Code, flashText(rec), i.startCalls)
+		}
+	})
+
 	t.Run("unsupported", func(t *testing.T) {
 		c, i := newUpdateFakes()
 		i.supported, i.reason = false, "systemd"
@@ -361,6 +440,7 @@ func TestUpdatesPage(t *testing.T) {
 	t.Run("up to date with a previous version", func(t *testing.T) {
 		c, i := newUpdateFakes()
 		c.newer = false
+		c.state.Latest.Tag = updCurrent
 		i.previous = "v0.0.9"
 		body := getPage(t, f.handler(c, i), base+"/updates", cookie, nil).Body.String()
 		if formHTML(body, install) != "" {

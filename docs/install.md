@@ -131,6 +131,27 @@ that direct HTTPS is ready. See [installed ingress](internals/networking.md#kril
 day (`KRILL_UPDATE_CHECK_INTERVAL`; `0` disables the background check, **Check now** always
 works) and puts an "update" badge on the Settings tab of the top bar when one is found.
 
+If an upgrade needs host changes, **Updates** shows the reason instead of the button and
+refuses a direct install request. This applies even if you skipped the release that first
+needed the change. On a recognized, idle `install.sh` host, the panel shows the
+[installer command](#with-the-installer) for the **checked tag**, not the latest release at
+execution time. For a fork, follow the installation instructions for that tag in your
+`KRILL_UPDATE_REPO`. For a container, [change the image tag](#run-the-container-image-instead)
+instead of creating a host service. If Krill cannot confirm the installation type, use the
+original installation method and the instructions for the displayed release.
+
+Once the installer has upgraded Krill to that version or later, the same change won't block
+future UI updates. If the check fails, use **Check now** again before installing; a previously
+shown version is not enough.
+
+**Older versions can still show Update even when it is unsafe.** Support for the
+`requirements.json` release asset ships at least one release before the first mandatory
+installer change. Binaries without support ignore the asset. Read the release notes before
+upgrading: if **"requires re-running install.sh"** applies to your host installation, use the
+[installer](#with-the-installer), not the button. If a binary-only update already started,
+**do not run the installer while the automatic rollback timer is armed**. Follow the checks
+below before completing the host changes, even if the panel appears to be back.
+
 Clicking **Update** downloads that release's binary and `checksums.txt`, verifies the SHA-256
 — the same trust model as `install.sh`: TLS to GitHub plus the checksum file from the same
 release, no separate signature — smoke-tests the download with `--version`, keeps the current
@@ -159,7 +180,25 @@ and added `KRILL_GATEWAY_ACCESS_LOG` is such a release, even with the access log
 
 ### With the installer
 
+**Wait for any UI update, rollback, restart or recovery to finish first.** `install.sh`
+replaces the binary and removes `krill.prev` without taking the UI update lock. If an old
+updater installed only the binary, let the new process confirm startup or let the automatic
+rollback complete (the timer can take 10 minutes). Do not stop the timer or remove markers
+to make the installer run sooner.
+
+On the server, check `systemctl list-units --all 'krill-update-*'` for pending or running
+restart and revert timers and services. Confirm `/run/krill-update-pending`,
+`/run/krill-update-rolledback` and `/run/krill-update-reverted` are absent. Reload **Updates**
+and compare the running version with `/usr/local/bin/krill --version`. If the service is not
+healthy, the versions differ or the outcome is unclear, stop and inspect `journalctl -u krill`
+before proceeding. A binary-only upgrade may still need host changes even if its version is
+already current.
+
 For an active KRL-005 client, [complete ingress return first](#before-manually-replacing-the-binary-on-an-active-fixed-ingress-client).
+
+For the checked upstream release, use the command shown in **Updates**: it pins both the
+script and `KRILL_VERSION` to that tag. The command below is only for an intentional upgrade
+to the **latest upstream release**, not a fork or a container.
 
 ```sh
 curl -sSL https://raw.githubusercontent.com/proshik/krill/master/install.sh | sudo sh

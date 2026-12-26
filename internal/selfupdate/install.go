@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -32,14 +33,31 @@ const (
 // the point of no return: a failure before it leaves the installation as it
 // was, a failure after it (the restart) puts the old binary back. Both are
 // handled by the one deferred cleanup below.
-func (u *Updater) install(ctx context.Context, tag string) (err error) {
+func (u *Updater) install(ctx context.Context, checked CheckState) (err error) {
+	tag := checked.Latest.Tag
 	bin := u.binPath
 	dir := filepath.Dir(bin)
 	prev := bin + prevSuffix
 	tmp := filepath.Join(dir, ".krill-"+tag+".tmp")
 	pending := u.markerPath(pendingMarkerName)
 	asset := "krill-linux-" + u.goarch
-	rel := strings.TrimRight(u.baseURL, "/") + "/" + u.repo + "/releases/download/" + tag + "/"
+	assets := releaseAssets{
+		client:  u.client,
+		baseURL: strings.TrimRight(u.baseURL, "/") + "/" + u.repo + "/releases/download/" + tag + "/",
+		current: u.current,
+	}
+	// 1. Assets can change after discovery. Use one fresh listing for the
+	// requirements and the binary, before even cleaning up old staged files.
+	mctx, cancel := context.WithTimeout(ctx, u.metadataTimeout)
+	sums, req, err := assets.metadata(mctx, tag)
+	cancel()
+	want, ok := sums[asset]
+	if err == nil && !ok {
+		err = fmt.Errorf("checksums.txt has no entry for %s", asset)
+	}
+	if err := u.checker.applyRecheck(checked, req, err); err != nil {
+		return err
+	}
 
 	var timerArmed, markerWritten, prevLinked, swapped bool
 	defer func() {
@@ -77,21 +95,11 @@ func (u *Updater) install(ctx context.Context, tag string) (err error) {
 		}
 	}()
 
-	// 1. Staged files from a dead job are garbage.
+	// 2. Staged files from a dead job are garbage.
 	removeStaged(dir)
 
-	// 2. The checksum listing, which must name our asset.
-	sums, err := u.fetchChecksums(ctx, rel+"checksums.txt")
-	if err != nil {
-		return err
-	}
-	want, ok := sums[asset]
-	if !ok {
-		return fmt.Errorf("checksums.txt has no entry for %s", asset)
-	}
-
 	// 3-4. The binary, staged next to the installed one.
-	got, err := u.download(ctx, rel+asset, asset, tmp)
+	got, err := u.download(ctx, assets, asset, tmp)
 	if err != nil {
 		return err
 	}
@@ -281,15 +289,17 @@ func (u *Updater) rollback(ctx context.Context, version string) (err error) {
 	return nil
 }
 
+var errAssetMissing = errors.New("release asset not found")
+
 // get performs a GET that must answer 200. Errors name the requested file,
 // not the URL a redirect led to.
-func (u *Updater) get(ctx context.Context, rawURL, name string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+func (a releaseAssets) get(ctx context.Context, name string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.baseURL+name, nil)
 	if err != nil {
 		return nil, fmt.Errorf("building the request for %s: %w", name, err)
 	}
-	req.Header.Set("User-Agent", fmt.Sprintf("krill/%s (%s/%s)", u.current, u.goos, u.goarch))
-	resp, err := u.client.Do(req)
+	req.Header.Set("User-Agent", fmt.Sprintf("krill/%s (%s/%s)", a.current, runtime.GOOS, runtime.GOARCH))
+	resp, err := a.client.Do(req)
 	if err != nil {
 		var uerr *url.Error
 		if errors.As(err, &uerr) {
@@ -300,31 +310,17 @@ func (u *Updater) get(ctx context.Context, rawURL, name string) (*http.Response,
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBodyDrain))
 		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound && resp.Request.Response == nil {
+			return nil, fmt.Errorf("downloading %s: status 404: %w", name, errAssetMissing)
+		}
 		return nil, fmt.Errorf("downloading %s: unexpected status %d", name, resp.StatusCode)
 	}
 	return resp, nil
 }
 
-// fetchChecksums downloads and parses the release's checksums.txt.
-func (u *Updater) fetchChecksums(ctx context.Context, rawURL string) (map[string]string, error) {
-	resp, err := u.get(ctx, rawURL, "checksums.txt")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxChecksumsBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("downloading checksums.txt: %w", err)
-	}
-	if len(data) > maxChecksumsBytes {
-		return nil, fmt.Errorf("checksums.txt is larger than %d bytes", maxChecksumsBytes)
-	}
-	return parseChecksums(data)
-}
-
 // download streams the release asset into tmp and returns its sha256.
-func (u *Updater) download(ctx context.Context, rawURL, asset, tmp string) (string, error) {
-	resp, err := u.get(ctx, rawURL, asset)
+func (u *Updater) download(ctx context.Context, assets releaseAssets, asset, tmp string) (string, error) {
+	resp, err := assets.get(ctx, asset)
 	if err != nil {
 		return "", err
 	}
