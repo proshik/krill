@@ -78,6 +78,35 @@ func ingressReservations(ctx context.Context, q *db.Queries) (map[string]ingress
 	return out, nil
 }
 
+type IngressReservationStatus struct {
+	Host string `json:"host"`
+	Peer string `json:"peer"`
+}
+
+func (s *Service) IngressReservationsSnapshot(ctx context.Context) (string, []IngressReservationStatus, error) {
+	rows, err := s.store.pool.Query(ctx, `SELECT s.role, h.host, p.name
+		FROM link_settings s
+		LEFT JOIN link_ingress_hosts h ON s.role = 'relay'
+		LEFT JOIN link_peers p ON p.id = h.peer_id
+		WHERE s.id ORDER BY h.host`)
+	if err != nil {
+		return "", nil, err
+	}
+	defer rows.Close()
+	role := RoleOff
+	out := make([]IngressReservationStatus, 0)
+	for rows.Next() {
+		var host, peer *string
+		if err := rows.Scan(&role, &host, &peer); err != nil {
+			return "", nil, err
+		}
+		if host != nil {
+			out = append(out, IngressReservationStatus{Host: *host, Peer: *peer})
+		}
+	}
+	return role, out, rows.Err()
+}
+
 func (s *Store) clientIngressAllowed(ctx context.Context, host string) (bool, error) {
 	scope, err := s.clientIngressScope(ctx, host)
 	return len(scope) != 0, err
@@ -321,12 +350,14 @@ type ingressPin struct {
 }
 
 type clientIngress struct {
-	cfg    IngressClientConfig
-	addr   string
-	store  *Store
-	mu     sync.Mutex
-	pin    ingressPin
-	active map[net.Conn]struct{}
+	cfg                    IngressClientConfig
+	addr                   string
+	store                  *Store
+	mu                     sync.Mutex
+	pin                    ingressPin
+	proofStarted, provenAt time.Time
+	draining               bool
+	active                 map[net.Conn]struct{}
 
 	validationMu sync.Mutex
 	validating   map[net.Conn]validationFlow
@@ -368,8 +399,56 @@ func (g *clientIngress) observe(ctx context.Context, mux *yamux.Session) (ingres
 	return ingressPin{mux: mux, task: task, generation: generation}, draining, nil
 }
 
+type IngressAdmissionSnapshot struct {
+	State, Reason    string
+	Task, Generation string
+	ProofStarted     time.Time
+	ObservedAt       time.Time
+	FreshUntil       time.Time
+	session          *yamux.Session
+}
+
+func (a IngressAdmissionSnapshot) SameOpenAdmission(b IngressAdmissionSnapshot) bool {
+	return a.State == "open" && b.State == "open" && a.session != nil && a.session == b.session &&
+		a.Task == b.Task && a.Generation == b.Generation
+}
+
+func (s *Service) IngressAdmissionSnapshot() IngressAdmissionSnapshot {
+	g := s.client.ingress
+	if g == nil || s.Role() != RoleClient || s.ctx.Err() != nil {
+		return IngressAdmissionSnapshot{State: "unknown", Reason: "runtime_unavailable"}
+	}
+	if !g.mu.TryLock() {
+		return IngressAdmissionSnapshot{State: "unknown", Reason: "observation_in_progress"}
+	}
+	defer g.mu.Unlock()
+	s.client.mu.Lock()
+	mux := s.client.cur
+	s.client.mu.Unlock()
+	if mux == nil || mux.IsClosed() {
+		return IngressAdmissionSnapshot{State: "closed", Reason: "session_disconnected"}
+	}
+	if g.pin.mux != mux || g.provenAt.IsZero() {
+		return IngressAdmissionSnapshot{State: "closed", Reason: "not_admitted"}
+	}
+	out := IngressAdmissionSnapshot{
+		Task: g.pin.task, Generation: g.pin.generation, ProofStarted: g.proofStarted, ObservedAt: g.provenAt,
+		FreshUntil: g.provenAt.Add(ingressObservationLimit), session: mux,
+	}
+	switch {
+	case !time.Now().Before(out.FreshUntil):
+		out.State, out.Reason = "unknown", "proof_stale"
+	case g.draining:
+		out.State, out.Reason = "closed", "draining"
+	default:
+		out.State, out.Reason = "open", "confirmed"
+	}
+	return out
+}
+
 func (g *clientIngress) invalidateLocked() {
 	g.pin = ingressPin{}
+	g.proofStarted, g.provenAt, g.draining = time.Time{}, time.Time{}, false
 	for conn := range g.active {
 		_ = conn.Close()
 		delete(g.active, conn)
@@ -380,11 +459,13 @@ func (g *clientIngress) validLocked(ctx context.Context, mux *yamux.Session, new
 	if mux == nil || g.pin.mux != mux {
 		return false
 	}
+	started := time.Now()
 	observed, draining, err := g.observe(ctx, mux)
 	if err != nil || observed != g.pin {
 		g.invalidateLocked()
 		return false
 	}
+	g.proofStarted, g.provenAt, g.draining = started, time.Now(), draining
 	return !draining || !newFlow
 }
 
@@ -401,11 +482,16 @@ func (s *Service) ConfirmIngress(ctx context.Context) error {
 	s.client.mu.Unlock()
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	started := time.Now()
 	proof, draining, err := g.observe(ctx, mux)
+	observedAt := time.Now()
 	if err != nil || g.pin != proof {
 		g.invalidateLocked()
 	}
 	if draining {
+		if err == nil && g.pin == proof {
+			g.proofStarted, g.provenAt, g.draining = started, observedAt, true
+		}
 		return ErrIngressClosed
 	}
 	if err == nil && g.cfg.BeforeOpen != nil {
@@ -418,6 +504,7 @@ func (s *Service) ConfirmIngress(ctx context.Context) error {
 	}
 	if err == nil {
 		g.pin = proof
+		g.proofStarted, g.provenAt, g.draining = started, observedAt, false
 	}
 	return err
 }

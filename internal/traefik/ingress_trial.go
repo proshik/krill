@@ -141,15 +141,38 @@ func openIngressGatewayTrial(api *client.Client, dir string, key [32]byte) (*ing
 	if err != nil || !filepath.IsAbs(dir) || !info.IsDir() || info.Mode().Perm() != 0o700 || key == [32]byte{} || api == nil {
 		return nil, errors.New("ingress trial needs a private journal directory and key")
 	}
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		return nil, err
-	}
-	seal, err := cipher.NewGCMWithRandomNonce(block)
+	seal, err := ingressTrialCipher(key)
 	if err != nil {
 		return nil, err
 	}
 	return &ingressGatewayTrial{ingressGatewayInspector: ingressGatewayInspector{api: api}, dir: dir, key: seal}, nil
+}
+
+func ingressTrialCipher(key [32]byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
+func readIngressTrialRecord(dir string, key cipher.AEAD) (r ingressTrialRecord, err error) {
+	sealed, err := os.ReadFile(filepath.Join(dir, "trial"))
+	if errors.Is(err, os.ErrNotExist) {
+		return r, nil
+	}
+	if err != nil {
+		return r, err
+	}
+	return decodeIngressTrialRecord(sealed, key)
+}
+
+func decodeIngressTrialRecord(sealed []byte, key cipher.AEAD) (r ingressTrialRecord, err error) {
+	plain, err := key.Open(nil, nil, sealed, []byte("krill-ingress-trial-v1"))
+	if err != nil || json.Unmarshal(plain, &r) != nil || r.Epoch == "" {
+		return ingressTrialRecord{}, errors.New("cannot authenticate ingress trial journal")
+	}
+	return r, nil
 }
 
 func (g *ingressGatewayTrial) lock(name string) (*os.File, error) {
@@ -174,15 +197,8 @@ func (g *ingressGatewayTrial) txn(ctx context.Context, fn func(context.Context, 
 		lock, err := g.lock("transition.lock")
 		if err == nil {
 			defer lock.Close()
-			var r ingressTrialRecord
-			sealed, err := os.ReadFile(filepath.Join(g.dir, "trial"))
-			switch {
-			case err == nil:
-				plain, err := g.key.Open(nil, nil, sealed, []byte("krill-ingress-trial-v1"))
-				if err != nil || json.Unmarshal(plain, &r) != nil || r.Epoch == "" {
-					return errors.New("cannot authenticate ingress trial journal")
-				}
-			case !errors.Is(err, os.ErrNotExist):
+			r, err := readIngressTrialRecord(g.dir, g.key)
+			if err != nil {
 				return err
 			}
 			return fn(ctx, &r)

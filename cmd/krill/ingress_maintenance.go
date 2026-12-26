@@ -34,7 +34,7 @@ import (
 	"github.com/proshik/krill/internal/web/templates"
 )
 
-const ingressStateDir = "/var/lib/krill/ingress"
+const ingressStateDir = traefik.InstalledIngressStateDir
 const ingressSocket = "/var/run/docker.sock"
 const ingressUnit = "krill.service"
 const ingressRecoveryUnit = "krill-ingress-recovery.service"

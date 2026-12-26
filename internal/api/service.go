@@ -22,6 +22,7 @@ type Service struct {
 	engine        docker.Engine
 	dep           *deploy.Deployer
 	ingressDeploy func(context.Context, db.Application, string) (int64, error)
+	ingressRead   installedIngressReader
 	prov          Provisioner // creating operations; nil answers unavailable
 
 	// Optional collaborators the server wires (SetAPI); each one missing

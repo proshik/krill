@@ -141,6 +141,7 @@ gateway:
 | MCP tool | REST route (`/api/v1` prefix) |
 |---|---|
 | `krill_whoami` | `GET /whoami` |
+| `krill_link_ingress_status` | `GET /link/ingress` (live operator only) |
 | `krill_list_apps` | `GET /apps` |
 | `krill_app_status` | `GET /apps/{app}` |
 | `krill_app_logs` | `GET /apps/{app}/logs` |
@@ -161,6 +162,55 @@ are not advertised; calls to unavailable Krill tools return an `isError`
 result prefixed `ingress_gateway_locked:`. The ordinary routes only resume
 after the verified return releases gateway ownership. See the
 [installed ingress runbook](networking.md#installed-fixed-application-ingress).
+
+## Link ingress diagnostics (KRL-056)
+
+| MCP tool | REST route | krill-cli |
+|---|---|---|
+| `krill_link_ingress_status` (`{}`) | `GET /api/v1/link/ingress` | `krill-cli link ingress status` |
+
+The same report is available on stock Krill and on the installed fixed-app
+runtime when the agent API is enabled. It needs an `operator` bearer token and
+its owner's live org-admin (or owner) and instance-admin rights on every call,
+including in open MCP sessions. It adds no writes or live probes; bearer auth
+continues to record `last_used_at`. REST does not cache the report. A successful
+read (including CLI exit 0) does not imply that traffic is admitted.
+
+- `role` selects the relay or client object; `off` has neither. The relay
+  lists saved `{host, peer}` reservations only, read together with the role
+  in one database snapshot. `reservations_state: "known"` with `[]` means no
+  saved reservations. If that snapshot cannot be read, the entire report is
+  `{"role":"unknown"}`. A reservation proves neither a connected peer nor a
+  serving route.
+- On the client, `domain` is the journal's selection, also shown as the last
+  selection after `returned`. `gateway_phase` comes from the journal
+  (`prepared`, `armed`, `pending`, `confirmed`, `returning`, `returned`), from
+  the stock runtime without a journal (`legacy`), or is `unknown`. An incomplete
+  return still holds ownership and reports `returning` **if the API is up**.
+  Return stops the fixed runtime before verifying and starting stock Krill;
+  a failed verification can leave REST, MCP and the remote CLI unavailable.
+  Treat a connection or proxy error as unavailability, not as a phase. On the
+  client host use `krill ingress status` and the
+  [installed return procedure](networking.md#installed-fixed-application-ingress).
+- `confirmation.source` is `none`, `journal`, or `live_link`; only `live_link`
+  can be `fresh`. `observed_at`, when present, is the UTC time of the existing
+  local Link observation, not the time of this request. An authenticated journal
+  can say `confirmed` while live proof is `unknown`.
+- `admission` concerns **new ordinary HTTPS streams**. The pair `open` /
+  `confirmed` is a fresh local observation, not a guarantee for the next
+  request. `closed` reasons are `gateway_not_owned`, `awaiting_confirmation`,
+  `trial_expired`, `return_in_progress`, `proof_lost`, `session_disconnected`,
+  `not_admitted`, or `draining`. `unknown` reasons include `journal_unavailable`,
+  `runtime_unavailable`, `observation_in_progress`, `observation_changed`,
+  `drain_pending`, `snapshot_unavailable`, `target_unavailable`,
+  `target_unverified`, and `proof_stale`. Do not present them as healthy or
+  infer why a specific request failed from them. A planned drain may keep older
+  streams alive. Closing the active target invalidates its proof; publishing
+  a replacement or restoring the same target requires a new ordinary witness.
+
+The report does not check public DNS, public TLS, or webhook delivery. It
+returns no credentials, raw journal or runtime errors. It does not reserve or
+switch a gateway, confirm ingress, or extend admission.
 
 ## Link traffic (KRL-055)
 

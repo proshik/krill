@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -33,6 +35,7 @@ import (
 var installedGuard embed.FS
 
 const InstalledIngressProviderPath = "/_krill/gateway/ingress"
+const InstalledIngressStateDir = "/var/lib/krill/ingress"
 
 const (
 	InstalledIngressPending   = ingressTrialPending
@@ -271,6 +274,8 @@ type InstalledIngressTrial struct {
 	trial *ingressGatewayTrial
 	// Accessed under the journal transition lock.
 	admittedEpoch, admittedGeneration, lostEpoch string
+	targetMu                                     sync.Mutex
+	diagnosticTarget                             atomic.Pointer[installedDiagnosticTarget]
 }
 
 func OpenInstalledIngressTrial(api *client.Client, dir string, create bool) (*InstalledIngressTrial, error) {
@@ -292,12 +297,8 @@ func OpenInstalledIngressTrial(api *client.Client, dir string, create bool) (*In
 			return nil, err
 		}
 	}
-	info, err := os.Lstat(dir)
-	if err != nil {
+	if err := checkInstalledIngressDir(dir); err != nil {
 		return nil, err
-	}
-	if !info.IsDir() || info.Mode().Perm() != 0700 || !ingressOwned(info) {
-		return nil, errors.New("installed ingress needs a private root-owned directory")
 	}
 	path := filepath.Join(dir, "key")
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) && create {
@@ -316,20 +317,8 @@ func OpenInstalledIngressTrial(api *client.Client, dir string, create bool) (*In
 			return nil, err
 		}
 	}
-	var key [32]byte
-	info, err = os.Lstat(path)
+	key, err := readInstalledIngressKey(path)
 	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || !ingressOwned(info) || info.Size() != int64(len(key)) {
-		return nil, errors.New("cannot verify the installed ingress journal key")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	_, err = io.ReadFull(f, key[:])
-	if err := errors.Join(err, f.Close()); err != nil {
 		return nil, err
 	}
 	g, err := openIngressGatewayTrial(api, dir, key)
@@ -337,6 +326,30 @@ func OpenInstalledIngressTrial(api *client.Client, dir string, create bool) (*In
 		return nil, err
 	}
 	return &InstalledIngressTrial{trial: g}, nil
+}
+
+func checkInstalledIngressDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0700 || !ingressOwned(info) {
+		return errors.New("installed ingress needs a private root-owned directory")
+	}
+	return nil
+}
+
+func readInstalledIngressKey(path string) (key [32]byte, err error) {
+	f, info, err := openIngressRegular(path)
+	if err != nil {
+		return key, err
+	}
+	if info.Mode().Perm() != 0600 || !ingressOwned(info) || info.Size() != int64(len(key)) {
+		_ = f.Close()
+		return key, errors.New("cannot verify the installed ingress journal key")
+	}
+	_, err = io.ReadFull(f, key[:])
+	return key, errors.Join(err, f.Close())
 }
 
 func ingressOwned(info os.FileInfo) bool {
@@ -594,7 +607,29 @@ func (t *InstalledIngressTrial) WriteAppTarget(v InstalledIngressView, slot stri
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), filepath.Join(dir, slot+".json"))
+	path := filepath.Join(dir, slot+".json")
+	if slot != "active" {
+		return os.Rename(file.Name(), path)
+	}
+	t.targetMu.Lock()
+	defer t.targetMu.Unlock()
+	identity := target
+	identity.Seal, identity.Until = "", 0
+	previous := t.diagnosticTarget.Load()
+	same := previous != nil && previous.epoch == v.Epoch && previous.identity == identity
+	until = time.Unix(0, target.Until)
+	if !same || until.Before(previous.until) {
+		t.diagnosticTarget.Store(nil)
+	}
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	published := time.Now()
+	if same && published.Before(previous.until) {
+		published = previous.published
+	}
+	t.diagnosticTarget.Store(&installedDiagnosticTarget{epoch: v.Epoch, identity: identity, published: published, until: until})
+	return nil
 }
 
 func (t *InstalledIngressTrial) CloseAppTarget(v InstalledIngressView) error {
@@ -602,6 +637,9 @@ func (t *InstalledIngressTrial) CloseAppTarget(v InstalledIngressView) error {
 		return errTrialPhase
 	}
 	dir := filepath.Join(t.trial.dir, "plugins", "routes-"+v.Epoch)
+	t.targetMu.Lock()
+	defer t.targetMu.Unlock()
+	t.diagnosticTarget.Store(nil)
 	if err := os.Remove(filepath.Join(dir, "active.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
