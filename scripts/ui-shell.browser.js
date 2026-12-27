@@ -43,8 +43,22 @@ async (page) => {
   const original = await chosen.elementHandle();
   const rollbacks = [];
   await page.route('**/rollback', route => { rollbacks.push(new URL(route.request().url()).pathname); return route.abort(); });
+  // A stable poll must leave the chosen form and its focus alone. Dropping
+  // the history hint then forces the full refresh while the dialog is open.
+  await chosen.locator('button[type=submit]').focus();
+  const displayed = await page.locator('#deployments-list').getAttribute('data-version');
+  const poll = await page.waitForResponse(r => r.url().endsWith('/deployments-list'), { timeout: 10000 });
+  if (poll.status() === 204 || poll.headers()['hx-reswap'] === 'none') {
+    assert(await original.evaluate(el => el.contains(document.activeElement)), 'poll replaced the focused rollback form');
+  } else {
+    // Relative ages may roll over during this check.
+    assert(displayed && !(await poll.text()).includes(`data-version="${displayed}"`), 'unchanged history was sent again');
+    await page.waitForFunction(el => !el.isConnected, original);
+  }
   await chosen.locator('button[type=submit]').click();
-  await page.waitForFunction(el => !el.isConnected, original, { timeout: 10000 });
+  const confirmed = await chosen.elementHandle();
+  await page.locator('#deployments-list').evaluate(el => el.removeAttribute('data-version'));
+  await page.waitForFunction(el => !el.isConnected, confirmed, { timeout: 10000 });
   await page.locator('#confirm-ok').click();
   await page.waitForTimeout(1000);
   assert(rollbacks.length === 1 && rollbacks[0] === chosenAction, 'the confirmed rollback went to ' + JSON.stringify(rollbacks) + ', not ' + chosenAction);

@@ -413,7 +413,12 @@ func (s *Server) appDetail(w http.ResponseWriter, r *http.Request) {
 	if !s.fillAppSheet(w, r, &c, tab) {
 		return
 	}
-	render(w, r, http.StatusOK, templates.AppDetail(c, tab))
+	page := templates.AppDetail(c, tab)
+	if tab == "deployments" || tab == "domains" {
+		renderPanelHTML(w, r, page, !c.PrivateSource())
+		return
+	}
+	render(w, r, http.StatusOK, page)
 }
 
 // fillAppSheet loads what the app's sheet shows on the given tab, plus the
@@ -484,12 +489,18 @@ func (s *Server) fillAppSheet(w http.ResponseWriter, r *http.Request, c *templat
 		// The head and the "runs on" list from one read, as the deployments
 		// poll that refreshes them both.
 		if live := s.readAppLive(r, c.App, len(deps) > 0, true); live.read {
-			c.HeadStatus, c.Tasks = live.head, live.tasks
+			c.HeadStatus, c.Running, c.Tasks, c.RunsRead = live.head, live.running, live.tasks, true
 			// The controls and the pending markers follow the same read.
 			if live.status != c.App.Status {
 				c.App.Status = live.status
 				c.Pending = s.appPending(ctx, c.App)
 			}
+		}
+		// The card and the sheet share a pending slot in the live snapshot.
+		// Their independent reads may have straddled a deploy.
+		if card, ok := c.Canvas.Cards[c.Canvas.Current]; ok {
+			card.Pending = c.Pending.Any()
+			c.Canvas.Cards[c.Canvas.Current] = card
 		}
 	case "metrics":
 		c.MetricsEnabled, c.MetricsTokenEnv = c.App.MetricsEnabled, c.App.MetricsTokenEnv

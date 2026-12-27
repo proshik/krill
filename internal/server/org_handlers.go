@@ -38,7 +38,7 @@ func (s *Server) listOrgs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	render(w, r, http.StatusOK, templates.Orgs(orgs))
+	renderPanel(w, r, templates.Orgs(orgs))
 }
 
 // orgSwitcher renders the sidebar org-switcher modal body: the user's
@@ -52,7 +52,7 @@ func (s *Server) orgSwitcher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current, _ := strconv.ParseInt(r.URL.Query().Get("current"), 10, 64)
-	render(w, r, http.StatusOK, templates.OrgSwitcher(orgs, current))
+	renderPanel(w, r, templates.OrgSwitcher(orgs, current))
 }
 
 func (s *Server) createOrg(w http.ResponseWriter, r *http.Request) {
@@ -232,7 +232,7 @@ func (s *Server) orgDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	newProject := r.URL.Query().Get("new") == "project" && isAdminRole(role)
-	render(w, r, http.StatusOK, templates.OrgDashboard(o, role, cards, cluster, newProject))
+	renderPanel(w, r, templates.OrgDashboard(o, role, cards, cluster, newProject))
 }
 
 func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {

@@ -334,6 +334,8 @@ function mountMonitoring(el) {
 // krillEnhance wires up content present on the page or just swapped in: it mounts
 // any unmounted log terminals and initializes the env editor. Idempotent.
 window.krillEnhance = function () {
+  krillShellEnhance();
+  krillSyncPlacement();
   krillGuardForms();
   document.querySelectorAll(".term[data-term-log]:not([data-mounted])").forEach(mountTerminalEl);
   document.querySelectorAll(".term[data-term-ws]:not([data-mounted])").forEach(mountExecTerminal);
@@ -348,6 +350,7 @@ window.krillEnhance = function () {
   krillMountDBLink();
   document.querySelectorAll(".seg").forEach(krillSegScroll);
   krillTermState();
+  krillMountMaps();
   // Stop a monitoring poll timer from a previous page (cleared on every nav/swap;
   // re-armed by mountMonitoring only when the monitoring page is present).
   if (!document.querySelector(".mon")) {
@@ -378,8 +381,8 @@ function krillSegScroll(seg) {
     seg.classList.toggle("is-scroll-start", more > 1 && seg.scrollLeft < more - 1);
     seg.classList.toggle("is-scroll-end", more > 1 && seg.scrollLeft > 1);
   };
-  if (!seg.dataset.segMounted) {
-    seg.dataset.segMounted = "1";
+  if (!seg.__krillMounted) {
+    seg.__krillMounted = true;
     seg.addEventListener("scroll", edges, { passive: true });
     if (window.ResizeObserver) new ResizeObserver(edges).observe(seg);
   }
@@ -389,7 +392,7 @@ function krillSegScroll(seg) {
   const cur = seg.querySelector('[aria-current="page"], [aria-pressed="true"]');
   const curKey = cur ? (cur.getAttribute("href") || cur.dataset.node || cur.dataset.range || cur.textContent) : "";
   const moved = seg.dataset.segCurrent !== curKey;
-  seg.dataset.segCurrent = curKey;
+  if (moved) seg.dataset.segCurrent = curKey;
   if (moved && cur && seg.scrollWidth > seg.clientWidth) {
     const left = cur.getBoundingClientRect().left - seg.getBoundingClientRect().left + seg.scrollLeft, right = left + cur.offsetWidth;
     if (left < seg.scrollLeft || right > seg.scrollLeft + seg.clientWidth) {
@@ -621,8 +624,7 @@ window.krillFormBusy = function (form) {
 
 var krillFormSeq = 0;
 function krillGuardForms() {
-  document.querySelectorAll("form").forEach(function (form) {
-    if (form.hasAttribute("data-k-guarded")) return;
+  document.querySelectorAll("form:not([data-k-guarded])").forEach(function (form) {
     form.setAttribute("data-k-guarded", "");
     if (form.closest('[hx-boost="false"]')) return; // native: see the submit listener
     if (!form.hasAttribute("hx-sync")) form.setAttribute("hx-sync", "this:drop");
@@ -895,6 +897,56 @@ window.krillEnvMode = function (mode) {
   krillApplyEnvReveal();
 };
 
+// Hints describe the DOM, not the last response: a lost swap or history
+// restoration must not acknowledge content the user never saw.
+document.addEventListener("htmx:configRequest", function (e) {
+  const hint = (name, id) => {
+    const version = document.getElementById(id)?.dataset.version;
+    if (version) e.detail.headers["X-Krill-" + name] = version;
+  };
+  if (e.target.matches('[hx-get$="/deployments-list"]')) {
+    hint("History", "deployments-list");
+    hint("Summary", "deploy-summary");
+    hint("Live", "deploy-live");
+  } else if (e.target.matches("[data-canvas-poll]")) {
+    hint("Canvas", "canvas-live");
+  }
+});
+
+// Both polls can write the pending dot. Invalidate the other snapshot if it
+// changed; the writer installs its own fresh marker last in the OOB batch.
+document.addEventListener("htmx:oobBeforeSwap", function (e) {
+  if (!e.target.matches(".svc-pending")) return;
+  if (!!e.target.querySelector(".pending-dot") === !!e.detail.fragment.querySelector(".pending-dot")) return;
+  for (const id of ["deploy-live", "canvas-live"]) {
+    const marker = document.getElementById(id);
+    if (marker) delete marker.dataset.version;
+  }
+});
+
+// HTMX dispatches afterSettle for every OOB target, after processing all
+// the nodes. A single pass after the batch also covers history restores.
+let krillSettleQueued = false;
+function krillSettle(e) {
+  if (krillSettleQueued) return;
+  krillSettleQueued = true;
+  queueMicrotask(function () {
+    krillSettleQueued = false;
+    const target = e.detail?.target;
+    if (target?.matches("[data-canvas-poll]")) {
+      target.parentElement?.querySelector(".plane")?.__krillRefresh?.();
+    } else if (target?.matches('#app-state[hx-get]')) {
+      krillTermState();
+    } else if (target?.matches('[hx-get$="/deployments-list"]')) {
+      krillGuardForms();
+      const seg = target.closest(".sheet")?.querySelector(".seg");
+      if (seg) krillSegScroll(seg);
+    } else {
+      window.krillEnhance();
+    }
+  });
+}
+
 // Run enhancements on first load and after every hx-boost swap. Guarded so a
 // re-executed app.js does not stack duplicate listeners.
 if (!window.__krillEnhanceInit) {
@@ -910,11 +962,10 @@ if (!window.__krillEnhanceInit) {
     }
   });
   document.addEventListener("DOMContentLoaded", window.krillEnhance);
-  document.addEventListener("htmx:afterSettle", window.krillEnhance);
+  document.addEventListener("htmx:afterSettle", krillSettle);
   document.addEventListener("htmx:beforeHistorySave", window.krillApplyEnvReveal);
-  document.addEventListener("htmx:historyRestore", window.krillEnhance);
+  document.addEventListener("htmx:historyRestore", krillSettle);
 }
-window.krillEnhance();
 
 // ── The page frame: theme, bar menu, pickers, copy, reveal, conditional fields ──
 // Delegated on document, so boosted swaps need no re-binding. Guarded so a
@@ -1077,7 +1128,9 @@ function krillSyncBodyClass() {
     document.body.classList.toggle(c, want.indexOf(c) >= 0);
   });
 }
-document.addEventListener("htmx:afterSwap", krillSyncBodyClass);
+document.addEventListener("htmx:afterSwap", function (e) {
+  if (e.target === document.body) krillSyncBodyClass();
+});
 document.addEventListener("htmx:historyRestore", krillSyncBodyClass);
 
 // A resource sheet (.sheet--wide) spans the page unless the stored
@@ -1122,9 +1175,6 @@ function krillShellEnhance() {
   const pal = document.getElementById("palette");
   if (pal && pal.hidden) document.body.classList.remove("has-palette");
 }
-document.addEventListener("DOMContentLoaded", krillShellEnhance);
-document.addEventListener("htmx:afterSettle", krillShellEnhance);
-krillShellEnhance();
 
 // ── Wired maps: the environment canvas, the nodes lanes and the topology ──
 // Cards carry data-to (and data-detected) with the element ids they link to;
@@ -1245,8 +1295,8 @@ function mountWiredMap(map) {
   });
   const draw = function () {
     if (!svg) return;
-    svg.replaceChildren();
     if (getComputedStyle(svg).display === "none") return;
+    const paths = document.createDocumentFragment();
     const host = map.getBoundingClientRect();
     const k = host.width / map.offsetWidth || 1;
     const box = function (el) {
@@ -1291,8 +1341,9 @@ function mountWiredMap(map) {
       const family = target && krillEngineFamily(target.dataset.engine);
       if (family && !l.from.hasAttribute("data-gateway")) p.classList.add("w-" + family);
       l.path = p;
-      svg.append(p);
+      paths.append(p);
     });
+    svg.replaceChildren(paths);
   };
   const scope = map.closest("main") || document;
   const chips = Array.from(scope.querySelectorAll(".chip[data-node]"));
@@ -1300,6 +1351,9 @@ function mountWiredMap(map) {
   const light = function (target) {
     hovered = target;
     const node = hovered && hovered.dataset.node ? hovered.dataset.node : (!hovered && pinned) || null;
+    const notice = map.querySelector(".incident:not([data-clone-notice])");
+    const card = !node && (hovered || map.querySelector('.svc[aria-current="true"]') ||
+      (notice && notice.offsetWidth && cards.find(function (c) { return c.href === notice.href; })));
     cards.forEach(function (c) { c.classList.remove("is-source"); });
     chips.forEach(function (c) {
       c.classList.toggle("is-lit", c.dataset.node === node);
@@ -1311,9 +1365,6 @@ function mountWiredMap(map) {
       cards.forEach(function (c) { c.classList.toggle("is-lit", krillCardNodes(c).indexOf(node) >= 0); });
       return;
     }
-    const notice = map.querySelector(".incident:not([data-clone-notice])");
-    const card = hovered || map.querySelector('.svc[aria-current="true"]') ||
-      (notice && notice.offsetWidth && cards.find(function (c) { return c.href === notice.href; }));
     map.classList.toggle("is-focus", !!card);
     cards.forEach(function (c) { c.classList.remove("is-lit"); });
     links.forEach(function (l) {
@@ -1345,12 +1396,13 @@ function mountWiredMap(map) {
     const label = canvas.querySelector("[data-zoom-label]");
     const slot = map.querySelector(".canvas-slot");
     const groups = Array.from(map.querySelectorAll(".grp"));
-    let zoom = 1, px = 0, py = 0, fitted = true;
+    let zoom = 1, px = 0, py = 0, fitted = true, redrawPending = false;
     // Go supplies minimum offsets. A wrapped name pushes only the cards
     // below it in that column and the next system, never a sibling lane.
     const layout = function () {
       const heights = new Map(cards.map(c => [c, c.offsetHeight]));
-      let shift = 0, height = map.offsetHeight;
+      const slotSize = slot.offsetHeight;
+      let shift = 0, height = map.offsetHeight, slotShift = 0;
       for (const g of groups) {
         const loose = g.classList.contains("grp--loose");
         const top = loose ? 0 : shift;
@@ -1365,10 +1417,13 @@ function mountWiredMap(map) {
         const growth = Math.max(0, ...columns.values());
         g.style.setProperty("--growth", growth + "px");
         height = Math.max(height, parseFloat(g.style.getPropertyValue("--y")) + top + parseFloat(g.style.getPropertyValue("--h")) + growth);
-        if (loose) slot.style.setProperty("--shift", growth + "px");
+        if (loose) slotShift = growth;
         else shift += growth;
       }
-      return height;
+      slot.style.setProperty("--shift", slotShift + "px");
+      // --y is the unshifted slot top. Reading offsetTop here would force
+      // layout immediately after setting every card's shift.
+      return slotSize ? Math.max(height, parseFloat(slot.style.getPropertyValue("--y")) + slotShift + slotSize + 24) : height;
     };
     const apply = function (autoFit) {
       fitted = !!autoFit;
@@ -1376,10 +1431,19 @@ function mountWiredMap(map) {
       map.style.setProperty("--pan-x", px + "px");
       map.style.setProperty("--pan-y", py + "px");
       if (label) label.textContent = Math.round(zoom * 100) + "%";
-      requestAnimationFrame(map.__krillRedraw);
+      if (!redrawPending) {
+        redrawPending = true;
+        requestAnimationFrame(function () {
+          redrawPending = false;
+          if (map.isConnected) map.__krillRedraw();
+        });
+      }
     };
     const fit = function () {
-      if (getComputedStyle(svg).display === "none") return;
+      if (getComputedStyle(svg).display === "none") {
+        light(hovered);
+        return;
+      }
       map.setAttribute("data-zoomed", "");
       // A wide resource sheet covers the whole canvas: fit to the canvas then,
       // and again when the sheet turns compact (the toggle's click handler).
@@ -1390,7 +1454,7 @@ function mountWiredMap(map) {
       // A notice or creation preview may extend beyond the last group.
       const slotSize = slot.offsetHeight;
       const w = Math.max(map.offsetWidth, slotSize ? slot.offsetLeft + slot.offsetWidth + 24 : 0);
-      const h = Math.max(layout(), slotSize ? slot.offsetTop + slotSize + 24 : 0);
+      const h = layout();
       zoom = Math.max(0.3, Math.min(1, (cw - 48) / w, ch / h));
       px = Math.max(24, (cw - w * zoom) / 2);
       py = top + Math.max(0, (ch - h * zoom) / 2);
@@ -1402,7 +1466,6 @@ function mountWiredMap(map) {
       // the swap, preserving a manually chosen pan, zoom and pinned node.
       if (fitted) fit();
       else { layout(); map.__krillRedraw(); }
-      light(hovered);
     };
     canvas.querySelectorAll("[data-zoom]").forEach(function (b) {
       b.addEventListener("click", function () {
@@ -1464,9 +1527,10 @@ function mountWiredMap(map) {
     canvas.addEventListener("pointerup", end);
     canvas.addEventListener("pointercancel", end);
     fit();
+  } else {
+    map.__krillRedraw();
   }
-  map.__krillRedraw();
-  if (document.fonts) document.fonts.ready.then(function () {
+  if (document.fonts?.status === "loading") document.fonts.ready.then(function () {
     if (map.isConnected) (map.__krillRefresh || map.__krillRedraw)();
   });
 }
@@ -1484,15 +1548,6 @@ function krillMountMaps() {
     }
   });
 }
-document.addEventListener("DOMContentLoaded", krillMountMaps);
-document.addEventListener("htmx:afterSettle", krillMountMaps);
-document.addEventListener("htmx:afterRequest", function (e) {
-  if (!e.target.matches("[data-canvas-poll]")) return;
-  const plane = e.target.parentElement.querySelector(".plane");
-  if (plane && plane.__krillRefresh) plane.__krillRefresh();
-});
-document.addEventListener("htmx:historyRestore", krillMountMaps);
-krillMountMaps();
 window.addEventListener("resize", function () {
   document.querySelectorAll(".plane, .lanemap, .topomap").forEach(function (m) {
     if (!m.__krillMounted) return;
@@ -1538,9 +1593,6 @@ function krillSyncPlacement() {
   });
 }
 document.addEventListener("change", function (e) { if (e.target.name === "placement_mode") krillSyncPlacement(); });
-document.addEventListener("htmx:afterSettle", krillSyncPlacement);
-document.addEventListener("DOMContentLoaded", krillSyncPlacement);
-krillSyncPlacement();
 
 // Small page behaviours: a select that submits its form on change, a
 // member's role save shown only on change,

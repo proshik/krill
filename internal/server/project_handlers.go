@@ -289,7 +289,7 @@ func (s *Server) envStatuses(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	render(w, r, http.StatusOK, templates.CanvasRefresh(cv))
+	renderPanel(w, r, templates.CanvasPoll(ctx, cv, r.Header.Get("X-Krill-Canvas")))
 }
 
 func projURL(orgID, projID int64) string {

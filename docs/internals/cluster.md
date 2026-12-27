@@ -20,6 +20,8 @@ The environment canvas uses 320px cards, a 136px row step, 800px two-column fram
 
 `Server.canvasFor` passes only this environment's application IDs to `ListLatestDeploymentFailures`. It checks each app's newest attempt (`started_at DESC, id DESC`) before filtering failures, returning only the app ID and end time (start time if missing). Every failed head gets a marker, even for an online app. The latest by event time then deployment ID gets a link, with clone review taking priority. The initial render and 10s poll use the same data; retries and successes replace stale indicators with empty slots. See [UI](ui.md#signals-across-the-panel).
 
+`CanvasRefresh` renders card keys in sorted order so Go map iteration never triggers a spurious update. The 10s poll still checks ownership and recomputes the snapshot. A matching `X-Krill-Canvas` from `#canvas-live` returns 204 without touching the map. If the sheet's newer read shows a pending dot on a card the bulk read marked `NotRunning`, `initialCanvasPart` leaves the marker present but unversioned: the first poll must actually clear the dot before the browser acknowledges that snapshot. The sheet's `deploy-live` still describes the visible dot. After a changed OOB batch, `krillSettle` refreshes the existing plane once. Fit measures card and slot heights before writing shifts; wire drawing builds a detached SVG fragment and replaces the paths together. The canvas can clear, but never set, an app's pending dot. The deployments poll also writes this slot; see [DOM versions](ui.md#dom-versions-and-polling).
+
 ## Monitoring
 
 *(Phase 7 + cluster-wide)*
