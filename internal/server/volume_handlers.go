@@ -84,7 +84,7 @@ func (s *Server) addVolume(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("volume added", "app_id", c.App.ID, "name", name, "mount_path", mountPath)
 	s.flashOK(w, r, "flash.ok.volume_added")
-	http.Redirect(w, r, appURL(c)+"?tab=volumes", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
 }
 
 // deleteVolume removes the volume's model row. The Docker volume and its data are
@@ -107,7 +107,7 @@ func (s *Server) deleteVolume(w http.ResponseWriter, r *http.Request) {
 	s.reloadVolumeBackupSchedules() // its volume backups cascade-deleted with the row
 	logFrom(r).Info("volume deleted", "app_id", c.App.ID, "volume_id", v.ID, "name", v.Name)
 	s.flashOK(w, r, "flash.ok.volume_removed")
-	http.Redirect(w, r, appURL(c)+"?tab=volumes", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
 }
 
 // setVolumeOwner sets (or clears, when empty) the uid:gid the volume is chowned
@@ -141,7 +141,7 @@ func (s *Server) setVolumeOwner(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("volume owner set", "app_id", c.App.ID, "volume_id", v.ID, "owner", normOwner)
 	s.flashOK(w, r, "flash.ok.volume_owner_set")
-	http.Redirect(w, r, appURL(c)+"?tab=volumes", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
 }
 
 // loadVolume parses {volID} and verifies it belongs to the given application

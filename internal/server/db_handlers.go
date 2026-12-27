@@ -220,7 +220,7 @@ func (s *Server) logicalDatabaseDetail(w http.ResponseWriter, r *http.Request) {
 			logFrom(r).Warn("logicalDatabaseDetail: list links", "err", err)
 		}
 		for _, id := range order {
-			c.Users = append(c.Users, templates.UsedBy{Name: name[id], Href: envURL(o.ID, p.ID, e.ID) + "/apps/" + strconv.FormatInt(id, 10) + "?tab=variables", Note: strings.Join(vars[id], ", ")})
+			c.Users = append(c.Users, templates.UsedBy{Name: name[id], Href: usedByAppURL(ctx, envURL(o.ID, p.ID, e.ID)+"/apps/"+strconv.FormatInt(id, 10)), Note: strings.Join(vars[id], ", ")})
 		}
 	}
 	if role == "owner" || role == "admin" {

@@ -118,7 +118,7 @@ func (s *Server) dbServersView(w http.ResponseWriter, r *http.Request, o db.Orga
 				}
 				seen[[2]int64{*l.InstanceID, l.ApplicationID}] = true
 				a := ix.appByID[l.ApplicationID]
-				linked[*l.InstanceID] = append(linked[*l.InstanceID], templates.ServerHold{Name: a.Name, Where: ix.envLabel(a.EnvironmentID), Href: ix.appURL(a) + "?tab=variables"})
+				linked[*l.InstanceID] = append(linked[*l.InstanceID], templates.ServerHold{Name: a.Name, Where: ix.envLabel(a.EnvironmentID), Href: usedByAppURL(ctx, ix.appURL(a))})
 			}
 		} else {
 			logFrom(r).Warn("listDBInstances: list links", "err", err)

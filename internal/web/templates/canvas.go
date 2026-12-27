@@ -69,7 +69,7 @@ type CanvasView struct {
 	StatusURL   string
 	Current     string // key of the card whose sheet is open
 	Ghost       bool   // a new app is being created
-	Empty       bool   // no apps and no resources
+	Empty       bool   // no apps, resources or systems
 	NewAppURL   string // where "new app" goes, "" for members
 	// A freshly cloned environment asks for a review before its first deploy.
 	Cloned, ClonePending bool

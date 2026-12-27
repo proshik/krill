@@ -8,24 +8,32 @@ import (
 // EnvDatabases lists the environment's databases, buckets and the servers its
 // apps link to, with what uses each and its backups.
 templ EnvDatabases(s Shell, v EnvDatabasesView) {
+	{{ needPostgres := v.Sheet == "database" && len(v.PgInsts) == 0 }}
+	{{ needS3 := v.Sheet == "bucket" && len(v.S3Insts) == 0 }}
 	@Page(s) {
 		<main class="wrap">
 			<div class="page-head">
 				<h1>{ i18n.T(ctx, "env.tab_databases") }</h1>
 				if isAdmin(s.Role) {
 					<div class="page-keys">
-						<a class="pill" href={ templ.SafeURL(envDBURL(s) + "?new=database") }>
-							@ui.Icon("i-plus")
-							{ i18n.T(ctx, "db.new") }
-						</a>
-						<a class="pill" href={ templ.SafeURL(envDBURL(s) + "?new=bucket") }>
-							@ui.Icon("i-plus")
-							{ i18n.T(ctx, "bucket.new") }
-						</a>
-						<a class="pill" href={ templ.SafeURL(orgURL(s.Org.ID) + "/db-servers?new=server") }>
-							@ui.Icon("i-plus")
-							{ i18n.T(ctx, "dbi.new") }
-						</a>
+						if v.Sheet != "database" {
+							<a class="pill" href={ templ.SafeURL(envDBURL(s) + "?new=database") }>
+								@ui.Icon("i-plus")
+								{ i18n.T(ctx, "db.new") }
+							</a>
+						}
+						if v.Sheet != "bucket" {
+							<a class="pill" href={ templ.SafeURL(envDBURL(s) + "?new=bucket") }>
+								@ui.Icon("i-plus")
+								{ i18n.T(ctx, "bucket.new") }
+							</a>
+						}
+						if !needPostgres && !needS3 {
+							<a class="pill" href={ templ.SafeURL(orgURL(s.Org.ID) + "/db-servers?new=server") }>
+								@ui.Icon("i-plus")
+								{ i18n.T(ctx, "dbi.new") }
+							</a>
+						}
 					</div>
 				}
 			</div>
@@ -81,7 +89,7 @@ templ EnvDatabases(s Shell, v EnvDatabasesView) {
 								<div>
 									<dt>{ i18n.T(ctx, "envdb.backups") }</dt>
 									<dd>
-										if r.BackupHref != "" {
+										if isAdmin(s.Role) && r.BackupHref != "" {
 											<a class="state-link" href={ templ.SafeURL(r.BackupHref) }>
 												@ui.State(r.BackupKind, r.BackupText)
 											</a>
@@ -96,8 +104,12 @@ templ EnvDatabases(s Shell, v EnvDatabasesView) {
 				</ul>
 			}
 		</main>
-		switch v.Sheet {
-			case "database":
+		switch  {
+			case needPostgres:
+				@missingServer(s, i18n.T(ctx, "db.new"), "i-pg", i18n.T(ctx, "ldb.no_instances"))
+			case needS3:
+				@missingServer(s, i18n.T(ctx, "bucket.new"), "i-bucket", i18n.T(ctx, "bucket.no_instances"))
+			case v.Sheet == "database":
 				@Sheet(i18n.T(ctx, "db.new"), "i-pg", envDBURL(s)) {
 					<form class="form" method="post" action={ templ.SafeURL(envURL(s.Org.ID, s.Env.Project.ID, s.Env.Env.ID) + "/databases") }>
 						<div class="field">
@@ -107,12 +119,6 @@ templ EnvDatabases(s Shell, v EnvDatabasesView) {
 									<option value={ itoa(in.ID) }>{ in.Name + " (" + in.Image + ")" }</option>
 								}
 							</select>
-							if len(v.PgInsts) == 0 {
-								<p class="field-hint">
-									{ i18n.T(ctx, "ldb.no_instances") + " " }
-									<a href={ templ.SafeURL(orgURL(s.Org.ID) + "/db-servers?new=server") }>{ i18n.T(ctx, "dbi.title") }</a>
-								</p>
-							}
 						</div>
 						<div class="field">
 							<label for="nd-name">{ i18n.T(ctx, "common.name") }</label>
@@ -134,7 +140,7 @@ templ EnvDatabases(s Shell, v EnvDatabasesView) {
 						</div>
 					</form>
 				}
-			case "bucket":
+			case v.Sheet == "bucket":
 				@Sheet(i18n.T(ctx, "bucket.new"), "i-bucket", envDBURL(s)) {
 					<p class="hint">{ i18n.T(ctx, "bucket.new_desc") }</p>
 					<form class="form" method="post" action={ templ.SafeURL(envURL(s.Org.ID, s.Env.Project.ID, s.Env.Env.ID) + "/buckets") }>
@@ -145,12 +151,6 @@ templ EnvDatabases(s Shell, v EnvDatabasesView) {
 									<option value={ itoa(in.ID) }>{ in.Name + " (" + in.Image + ")" }</option>
 								}
 							</select>
-							if len(v.S3Insts) == 0 {
-								<p class="field-hint">
-									{ i18n.T(ctx, "bucket.no_instances") + " " }
-									<a href={ templ.SafeURL(orgURL(s.Org.ID) + "/db-servers?new=server") }>{ i18n.T(ctx, "dbi.title") }</a>
-								</p>
-							}
 						</div>
 						<div class="field">
 							<label for="nb-name">{ i18n.T(ctx, "bucket.name") }</label>
@@ -182,5 +182,15 @@ templ EnvDatabases(s Shell, v EnvDatabasesView) {
 					</form>
 				}
 		}
+	}
+}
+
+templ missingServer(s Shell, title, icon, hint string) {
+	@Sheet(title, icon, envDBURL(s)) {
+		<p class="hint">{ hint }</p>
+		<div class="form-keys">
+			<a class="btn btn--primary" href={ templ.SafeURL(orgURL(s.Org.ID) + "/db-servers?new=server") }>{ i18n.T(ctx, "dbi.new") }</a>
+			<a class="pill" href={ templ.SafeURL(envDBURL(s)) }>{ i18n.T(ctx, "common.cancel") }</a>
+		</div>
 	}
 }

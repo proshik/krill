@@ -64,7 +64,13 @@ templ canvasView(v CanvasView) {
 			<div class="plane" style={ templ.SafeCSS(planeStyle(v.Plane)) }>
 				<svg class="wires" aria-hidden="true"></svg>
 				for _, g := range v.Plane.Groups {
-					<section class={ "grp", templ.KV("grp--loose", g.Loose) } style={ templ.SafeCSS(groupStyle(g)) }>
+					<section
+						class={ "grp", templ.KV("grp--loose", g.Loose) }
+						style={ templ.SafeCSS(groupStyle(g)) }
+						if !g.Loose {
+							id={ "system-" + itoa(g.SystemID) }
+						}
+					>
 						if g.Loose {
 							<h2 class="grp-name grp-name--quiet">{ i18n.T(ctx, "canvas.not_in_system") }</h2>
 						} else {
@@ -102,15 +108,16 @@ templ canvasView(v CanvasView) {
 templ canvasNotice(v CanvasView, oob bool) {
 	<div id="canvas-notice" { swapOOB(oob)... }>
 		if v.Cloned || v.ClonePending {
-			<a class="incident incident--clone" href={ templ.SafeURL(v.SettingsURL) } data-clone-notice>
-				@ui.State("warn", i18n.T(ctx, "canvas.cloned"))
-				if v.ClonePending {
-					<span>{ i18n.T(ctx, "clone.pending") }</span>
-				} else {
-					<span>{ i18n.T(ctx, "canvas.cloned_note") }</span>
-				}
-				<span class="incident-go">{ i18n.T(ctx, "common.open") }</span>
-			</a>
+			if v.SettingsURL != "" {
+				<a class="incident incident--clone" href={ templ.SafeURL(v.SettingsURL) } data-clone-notice>
+					@cloneStatus(v)
+					<span class="incident-go">{ i18n.T(ctx, "common.open") }</span>
+				</a>
+			} else {
+				<div class="incident incident--clone" data-clone-notice>
+					@cloneStatus(v)
+				</div>
+			}
 		} else if v.Failing != nil {
 			<a class="incident" href={ templ.SafeURL(v.Failing.Href) }>
 				@ui.State("err", i18n.Tf(ctx, "canvas.failed_note", v.Failing.Name))
@@ -122,6 +129,15 @@ templ canvasNotice(v CanvasView, oob bool) {
 			</a>
 		}
 	</div>
+}
+
+templ cloneStatus(v CanvasView) {
+	@ui.State("warn", i18n.T(ctx, "canvas.cloned"))
+	if v.ClonePending {
+		<span>{ i18n.T(ctx, "clone.pending") }</span>
+	} else if v.SettingsURL != "" {
+		<span>{ i18n.T(ctx, "canvas.cloned_note") }</span>
+	}
 }
 
 templ canvasFailure(c CanvasCard, oob bool) {
@@ -236,9 +252,11 @@ templ ghostCard() {
 			<span class="svc-name" data-ghost-name data-empty={ i18n.T(ctx, "canvas.new_app") }>{ i18n.T(ctx, "canvas.new_app") }</span>
 		</span>
 		<span class="svc-sub">{ i18n.T(ctx, "canvas.new_app") }</span>
-		<span class="svc-foot"><span class="state state--idle">
-			@ui.Sig("idle")
-			{ i18n.T(ctx, "canvas.not_created") }
-		</span></span>
+		<span class="svc-foot">
+			<span class="state state--idle">
+				@ui.Sig("idle")
+				{ i18n.T(ctx, "canvas.not_created") }
+			</span>
+		</span>
 	</div>
 }

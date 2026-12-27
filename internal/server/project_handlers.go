@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/dbservice"
@@ -78,7 +79,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("project created", "project_id", p.ID, "org_id", o.ID, "slug", p.Slug)
 	s.flashOK(w, r, "flash.ok.project_created")
-	http.Redirect(w, r, "/orgs/"+strconv.FormatInt(o.ID, 10), http.StatusSeeOther)
+	http.Redirect(w, r, projURL(o.ID, p.ID), http.StatusSeeOther)
 }
 
 func (s *Server) renameProject(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +98,11 @@ func (s *Server) renameProject(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("project renamed", "project_id", p.ID, "org_id", o.ID)
 	s.flashOK(w, r, "flash.ok.project_renamed")
-	http.Redirect(w, r, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/projects/"+strconv.FormatInt(p.ID, 10), http.StatusSeeOther)
+	back := projURL(o.ID, p.ID)
+	if ref := s.backURL(r); strings.HasPrefix(ref, back+"/environments/") && strings.HasSuffix(ref, "/settings") {
+		back = ref
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +174,7 @@ func (s *Server) createEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("environment created", "environment_id", e.ID, "project_id", p.ID, "org_id", o.ID, "slug", e.Slug)
 	s.flashOK(w, r, "flash.ok.env_created")
-	http.Redirect(w, r, projURL(o.ID, p.ID), http.StatusSeeOther)
+	http.Redirect(w, r, envURL(o.ID, p.ID, e.ID), http.StatusSeeOther)
 }
 
 func (s *Server) deleteEnvironment(w http.ResponseWriter, r *http.Request) {

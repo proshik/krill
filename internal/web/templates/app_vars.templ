@@ -85,9 +85,8 @@ templ variablesTab(c AppCtx) {
 				<div class="field" id="dblink-scheme-wrap">
 					<label for="dblink-scheme">{ i18n.T(ctx, "dblink.scheme") }</label>
 					<select id="dblink-scheme" class="input" name="scheme">
-						<option value="postgresql" data-engine="pg">postgresql://</option>
-						<option value="postgres" data-engine="pg">postgres://</option>
-						<option value="redis" data-engine="redis">redis://</option>
+						<option value="postgresql">postgresql://</option>
+						<option value="postgres">postgres://</option>
 					</select>
 				</div>
 				<button type="submit" class="btn btn--primary">{ i18n.T(ctx, "dblink.add") }</button>
@@ -102,6 +101,7 @@ templ variablesTab(c AppCtx) {
 	<form
 		class="sec"
 		id="env-form"
+		hx-history="false"
 		method="post"
 		action={ templ.SafeURL(c.base() + "/env") }
 		aria-labelledby="vars-h"

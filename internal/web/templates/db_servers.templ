@@ -69,7 +69,7 @@ templ DBServers(org db.Organization, role string, v DBServersView) {
 		<main class="wrap wrap--wide">
 			<div class="page-head">
 				<h1>{ i18n.T(ctx, "dbi.title") }</h1>
-				if isAdmin(role) {
+				if isAdmin(role) && !v.New {
 					<a class="btn btn--primary" href={ templ.SafeURL(orgURL(org.ID) + "/db-servers?new=server") }>
 						@ui.Icon("i-plus")
 						{ i18n.T(ctx, "dbi.new") }
@@ -359,13 +359,15 @@ templ serverBackups(c DBServerCtx) {
 						<span class="run-meta">{ b.Detail }</span>
 						@ui.State(b.BackupKind, b.BackupText)
 					</div>
-					<div class="deploy-keys">
-						if b.BackupNone {
-							<a class="pill" href={ templ.SafeURL(b.BackupHref) }>{ i18n.T(ctx, "dbi.setup_backups") }</a>
-						} else {
-							<a class="pill" href={ templ.SafeURL(b.BackupHref) }>{ i18n.T(ctx, "dbi.open_backups") }</a>
-						}
-					</div>
+					if c.admin() {
+						<div class="deploy-keys">
+							if b.BackupNone {
+								<a class="pill" href={ templ.SafeURL(b.BackupHref) }>{ i18n.T(ctx, "dbi.setup_backups") }</a>
+							} else {
+								<a class="pill" href={ templ.SafeURL(b.BackupHref) }>{ i18n.T(ctx, "dbi.open_backups") }</a>
+							}
+						</div>
+					}
 				</li>
 			}
 		</ul>

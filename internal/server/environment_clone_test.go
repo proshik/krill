@@ -219,6 +219,20 @@ func TestEnvironmentCloneHTTP(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "data-clone-notice") {
 		t.Fatal("clone review help did not persist")
 	}
+	memberCookie := loginAs(t, q, "clone-member@fixture.test")
+	for _, suffix := range []string{"", "/statuses"} {
+		for _, viewer := range []struct {
+			cookie  *http.Cookie
+			canEdit bool
+		}{{cookie, true}, {memberCookie, false}} {
+			resp := getWithCookie(t, h, targetURL+suffix, viewer.cookie)
+			_, notice, _ := strings.Cut(resp.Body.String(), `id="canvas-notice"`)
+			notice, _, _ = strings.Cut(notice, "</div>")
+			if resp.Code != http.StatusOK || !strings.Contains(notice, "data-clone-notice") || strings.Contains(notice, `href="`+targetURL+`/settings"`) != viewer.canEdit {
+				t.Errorf("clone notice on %s: expected settings link only for editors (canEdit=%t)", targetURL+suffix, viewer.canEdit)
+			}
+		}
+	}
 	if deleted := postForm(t, h, targetURL+"/delete", cookie, url.Values{}); hasErrFlash(deleted) {
 		t.Fatal("clone deletion failed")
 	}

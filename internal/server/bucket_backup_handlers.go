@@ -141,7 +141,7 @@ func (s *Server) addBucketBackup(w http.ResponseWriter, r *http.Request) {
 	logFrom(r).Info("bucket backup created", "bucket_backup_id", b.ID, "bucket_id", c.Bucket.ID, "destination_id", destID, "schedule", schedule)
 	s.reloadBucketBackupSchedules()
 	s.flashOK(w, r, "flash.ok.backup_created")
-	http.Redirect(w, r, c.url(), http.StatusSeeOther)
+	http.Redirect(w, r, c.url()+"#backups", http.StatusSeeOther)
 }
 
 // toggleBucketBackup pauses or resumes the schedule. Admin-only.
@@ -165,7 +165,7 @@ func (s *Server) toggleBucketBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	s.reloadBucketBackupSchedules()
 	s.flashOK(w, r, "flash.ok.backup_updated")
-	http.Redirect(w, r, c.url(), http.StatusSeeOther)
+	http.Redirect(w, r, c.url()+"#backups", http.StatusSeeOther)
 }
 
 // deleteBucketBackup removes a configuration; its snapshots stay in storage.
@@ -187,7 +187,7 @@ func (s *Server) deleteBucketBackup(w http.ResponseWriter, r *http.Request) {
 	logFrom(r).Info("bucket backup deleted", "bucket_backup_id", b.ID)
 	s.reloadBucketBackupSchedules()
 	s.flashOK(w, r, "flash.ok.backup_deleted")
-	http.Redirect(w, r, c.url(), http.StatusSeeOther)
+	http.Redirect(w, r, c.url()+"#backups", http.StatusSeeOther)
 }
 
 // runBucketBackupNow starts a snapshot now. Admin-only.
@@ -211,7 +211,7 @@ func (s *Server) runBucketBackupNow(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("bucket backup started", "bucket_backup_id", b.ID)
 	s.flashOK(w, r, "flash.ok.backup_started")
-	http.Redirect(w, r, c.url(), http.StatusSeeOther)
+	http.Redirect(w, r, c.url()+"#backups", http.StatusSeeOther)
 }
 
 // restoreBucketBackup creates a new bucket on the same server and environment
@@ -284,7 +284,7 @@ func (s *Server) restoreBucketBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("bucket restore started", "bucket_backup_id", b.ID, "snapshot", snapshot, "target_bucket_id", target.ID)
 	s.flashOK(w, r, "flash.ok.bucket_restore_started")
-	http.Redirect(w, r, c.url(), http.StatusSeeOther)
+	http.Redirect(w, r, c.url()+"#backups", http.StatusSeeOther)
 }
 
 // dropUnusedRestoreTarget undoes the target bucket a refused restore created.

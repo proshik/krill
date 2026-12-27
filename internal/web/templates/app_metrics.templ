@@ -104,7 +104,7 @@ templ metricsTab(c AppCtx) {
 	<section class="sec" aria-labelledby="st-h">
 		<div class="sec-head">
 			<h3 id="st-h">{ i18n.T(ctx, "metrics.status.title") }</h3>
-			<button type="button" class="pill" hx-get={ c.base() + "/metrics/status" } hx-target="#metrics-status">{ i18n.T(ctx, "metrics.status.refresh") }</button>
+			<button type="button" class="pill" hx-get={ c.base() + "/metrics/status" } hx-target="#metrics-status" hx-disabled-elt="this" hx-sync="#metrics-status:replace">{ i18n.T(ctx, "metrics.status.refresh") }</button>
 		</div>
 		<div id="metrics-status" hx-get={ c.base() + "/metrics/status" } hx-trigger="load" hx-swap="innerHTML">
 			<p class="empty">{ i18n.T(ctx, "metrics.status.loading") }</p>

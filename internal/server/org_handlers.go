@@ -216,15 +216,20 @@ func (s *Server) orgDashboard(w http.ResponseWriter, r *http.Request) {
 	var cluster []templates.ClusterNode
 	if auth.IsInstanceAdmin(ctx) {
 		for _, n := range s.nodeSummaries(ctx) {
-			cn := templates.ClusterNode{Name: n.Node, CPU: int(n.CPUPct + 0.5)}
-			if n.MemTotal > 0 {
-				cn.Mem = int(n.MemUsed * 100 / n.MemTotal)
+			cn := templates.ClusterNode{Name: n.Node, CPU: "—", Mem: "—"}
+			if !n.Stale && n.NCPU > 0 {
+				cn.CPU = strconv.Itoa(int(n.CPUPct+0.5)) + "%"
+			}
+			var mem int
+			if !n.Stale && n.MemTotal > 0 {
+				mem = int(n.MemUsed * 100 / n.MemTotal)
+				cn.Mem = strconv.Itoa(mem) + "%"
 			}
 			switch {
-			case n.Stale:
+			case mem >= 85:
+				cn.StateKind, cn.StateText = "warn", i18n.Tf(ctx, "canvas.memory_pct", mem)
+			case n.Stale || n.NCPU <= 0 || n.MemTotal <= 0:
 				cn.StateKind, cn.StateText = "idle", i18n.T(ctx, "projects.node_stale")
-			case cn.Mem >= 85:
-				cn.StateKind, cn.StateText = "warn", i18n.Tf(ctx, "canvas.memory_pct", cn.Mem)
 			default:
 				cn.StateKind, cn.StateText = "ok", i18n.T(ctx, "nodes.state_ready")
 			}
