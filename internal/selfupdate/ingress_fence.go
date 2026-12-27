@@ -10,9 +10,10 @@ import (
 )
 
 const hostUpdateRunDir = "/run"
+const hostUpdateLock = "krill-update.lock"
 
 func lockHostUpdates(dir string) (*os.File, error) {
-	path := filepath.Join(dir, "krill-update.lock")
+	path := filepath.Join(dir, hostUpdateLock)
 	fd, err := unix.Open(path, unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open managed update lock: %w", err)
@@ -39,11 +40,9 @@ func ReserveHostUpdates() (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range []string{pendingMarkerName, rolledbackMarkerName, revertedMarkerName} {
-		if _, err := os.Lstat(filepath.Join(hostUpdateRunDir, name)); !errors.Is(err, os.ErrNotExist) {
-			_ = lock.Close()
-			return nil, ErrPending
-		}
+	if updatePending(hostUpdateRunDir) {
+		_ = lock.Close()
+		return nil, ErrPending
 	}
 	return lock, nil
 }

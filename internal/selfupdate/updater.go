@@ -46,10 +46,12 @@ func (p Phase) Active() bool {
 
 // Status is a snapshot of the current (or last) self-update job.
 type Status struct {
-	Phase     Phase
-	Tag       string // the version being installed (or rolled back to)
-	Err       error  // set when Phase is PhaseFailed
-	StartedAt time.Time
+	OperationID     string
+	Phase           Phase
+	Tag             string // the version being installed (or rolled back to)
+	Err             error  // set when Phase is PhaseFailed
+	StartedAt       time.Time
+	restartDeadline time.Time
 }
 
 // Result is the outcome of the previous process's update, as found on disk
@@ -140,6 +142,7 @@ type Updater struct {
 	metadataTimeout time.Duration
 	snapshotTimeout time.Duration
 
+	admission chan struct{}
 	mu        sync.Mutex
 	status    Status
 	claimed   bool // a Start/Rollback passed the job-active check and owns the job slot
@@ -169,11 +172,12 @@ func NewUpdater(runner firewall.Runner, checker *Checker, repo string, allowPriv
 		unit = "krill.service"
 	}
 	return &Updater{
-		runner:  runner,
-		checker: checker,
-		repo:    repo,
-		busy:    busy,
-		baseURL: "https://github.com",
+		admission: make(chan struct{}, 1),
+		runner:    runner,
+		checker:   checker,
+		repo:      repo,
+		busy:      busy,
+		baseURL:   "https://github.com",
 		client: &http.Client{
 			// Release downloads redirect to GitHub's object storage; the
 			// redirect target is dialed through the same egress guard.
@@ -282,11 +286,11 @@ func (u *Updater) Busy(ctx context.Context) string {
 
 // busyReason asks the busy callback, bounded so a stuck database cannot hang
 // a Start.
-func (u *Updater) busyReason() string {
+func (u *Updater) busyReason(ctx context.Context) string {
 	if u.busy == nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	return u.busy(ctx)
 }
@@ -298,12 +302,23 @@ func (u *Updater) busyReason() string {
 // before it changes anything on the host, and fails with a *BusyError
 // (reported through Status) if work has started in the meantime.
 func (u *Updater) Start(tag string) error {
-	if u.checker == nil {
-		return ErrNotLatest
-	}
-	checked := u.checker.State()
-	if err := checked.InstallError(u.current, tag); err != nil {
-		return err
+	return u.begin(context.Background(), Operation{Action: "install", From: u.current, To: tag}, nil)
+}
+
+// Rollback swaps the running binary with the previous release. No revert
+// timer: the target already ran here and a timer would bring the broken one back.
+func (u *Updater) Rollback() error {
+	return u.begin(context.Background(), Operation{Action: "rollback", From: u.current}, nil)
+}
+
+func (u *Updater) begin(ctx context.Context, op Operation, admit Admission) error {
+	if op.Action == "install" {
+		if u.checker == nil {
+			return ErrNotLatest
+		}
+		if err := u.checker.State().InstallError(u.current, op.To); err != nil {
+			return err
+		}
 	}
 	if ok, reason := u.Supported(); !ok {
 		return fmt.Errorf("%w: %s", ErrUnsupported, reason)
@@ -316,94 +331,100 @@ func (u *Updater) Start(tag string) error {
 		u.release()
 		return err
 	}
-	if err := u.checkStart(); err != nil {
-		_ = lock.Close()
-		u.release()
+	launched := false
+	defer func() {
+		if !launched {
+			_ = lock.Close()
+			u.release()
+		}
+	}()
+	if updatePending(u.runDir) {
+		return ErrPending
+	}
+	var previous prevVersionCache
+	if op.Action == "rollback" {
+		previous, err = u.checkRollback(ctx)
+		if err != nil {
+			return err
+		}
+		if op.ID != "" && op.To != previous.version {
+			return ErrTargetChanged
+		}
+		op.To = previous.version
+	}
+	reason := u.busyReason(ctx)
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	slog.Info("self-update started", "from", u.current, "to", tag)
-	u.launch(PhaseDownloading, tag, "self-update failed", func(ctx context.Context) error {
+	if reason != "" {
+		return &BusyError{Reason: reason}
+	}
+	var checked CheckState
+	phase := PhaseInstalling
+	save := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if op.Action == "install" {
+			checked = u.checker.State()
+			if err := checked.InstallError(u.current, op.To); err != nil {
+				return err
+			}
+			phase = PhaseDownloading
+		}
+		if op.ID != "" {
+			return u.reserve(ctx, op)
+		}
+		return nil
+	}
+	if op.ID == "" {
+		err = save()
+	} else {
+		if !ValidTag(u.current) || !buildinfo.IsRelease(u.current) {
+			return ErrUnsupported
+		}
+		err = admit(save)
+	}
+	if err != nil {
+		return err
+	}
+	slog.Info("self-update started", "action", op.Action, "from", op.From, "to", op.To, "operation_id", op.ID)
+	launched = true
+	u.launch(phase, op, func(ctx context.Context) error {
 		defer lock.Close()
+		if op.Action == "rollback" {
+			return u.rollback(ctx, previous)
+		}
 		return u.install(ctx, checked)
 	})
 	return nil
 }
 
-func (u *Updater) checkStart() error {
-	if markerExists(u.markerPath(pendingMarkerName)) {
-		return ErrPending
-	}
-	if reason := u.busyReason(); reason != "" {
-		return &BusyError{Reason: reason}
-	}
-	return nil
-}
-
-// Rollback swaps the running binary with <bin>.prev and restarts — for a new
-// release that serves the UI but is broken. No revert timer is armed: the
-// target already ran here, and a timer would bring the broken one back.
-// Refusals, in order: ErrUnsupported, ErrJobRunning, ErrPending,
-// ErrNoPrevious (no .prev, or it does not report a release older than the
-// running version), and a *BusyError. Like Start's job, the rollback job
-// asks the busy callback again right before the swap.
-func (u *Updater) Rollback() error {
-	if ok, reason := u.Supported(); !ok {
-		return fmt.Errorf("%w: %s", ErrUnsupported, reason)
-	}
-	if !u.claim() {
-		return ErrJobRunning
-	}
-	lock, err := lockHostUpdates(u.runDir)
-	if err != nil {
-		u.release()
-		return err
-	}
-	version, err := u.checkRollback()
-	if err != nil {
-		_ = lock.Close()
-		u.release()
-		return err
-	}
-	slog.Info("self-update rollback started", "from", u.current, "to", version)
-	u.launch(PhaseInstalling, version, "self-update rollback failed", func(ctx context.Context) error {
-		defer lock.Close()
-		return u.rollback(ctx, version)
-	})
-	return nil
-}
-
-func (u *Updater) checkRollback() (string, error) {
-	if markerExists(u.markerPath(pendingMarkerName)) {
-		return "", ErrPending
-	}
+func (u *Updater) checkRollback(ctx context.Context) (prevVersionCache, error) {
 	prev := u.binPath + prevSuffix
-	if _, err := os.Stat(prev); err != nil {
-		return "", ErrNoPrevious
+	fi, err := os.Lstat(prev)
+	if err != nil || !fi.Mode().IsRegular() {
+		return prevVersionCache{}, ErrNoPrevious
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	out, err := u.execVersion(ctx, prev)
+	if ctx.Err() != nil {
+		return prevVersionCache{}, ctx.Err()
+	}
 	version, ok := parseVersion(out)
-	if err != nil || !ok {
-		slog.Warn("self-update: the previous binary failed its smoke test", "path", prev, "output", truncate(out, 200), "err", err)
-		return "", ErrNoPrevious
+	if err != nil || !ok || !u.olderThanCurrent(version) {
+		return prevVersionCache{}, ErrNoPrevious
 	}
-	if !u.olderThanCurrent(version) {
-		slog.Warn("self-update: the previous binary is not older than the running one", "path", prev, "previous", version, "running", u.current)
-		return "", ErrNoPrevious
-	}
-	if reason := u.busyReason(); reason != "" {
-		return "", &BusyError{Reason: reason}
-	}
-	return version, nil
+	return prevVersionCache{info: fi, version: version, ok: true}, nil
 }
 
 // launch records the job's start and runs job in a goroutine with the job
 // timeout. The caller holds the job slot; launch hands it to the goroutine,
 // which gives it back when the job ends.
-func (u *Updater) launch(phase Phase, tag, failMsg string, job func(context.Context) error) {
+func (u *Updater) launch(phase Phase, op Operation, job func(context.Context) error) {
 	u.mu.Lock()
-	u.status = Status{Phase: phase, Tag: tag, StartedAt: u.now()}
+	u.status = Status{Phase: phase, OperationID: op.ID, Tag: op.To, StartedAt: u.now()}
 	u.mu.Unlock()
 
 	u.wg.Add(1)
@@ -418,7 +439,13 @@ func (u *Updater) launch(phase Phase, tag, failMsg string, job func(context.Cont
 			u.status.Phase = PhaseFailed
 			u.status.Err = err
 			u.mu.Unlock()
-			slog.Error(failMsg, "to", tag, "phase", phase, "err", err)
+			reason := FailureReason(err)
+			// A failed swap or systemd call may have taken effect. Leave the
+			// reservation unknown unless a later startup supplies evidence.
+			if phase != PhaseRestarting && (phase != PhaseInstalling || reason != "update_failed") {
+				u.finish(op.ID, op.Action, op.From, op.To, "failed", reason)
+			}
+			slog.Error("self-update failed", "action", op.Action, "operation_id", op.ID, "to", op.To, "phase", phase, "reason", reason, "detail", FailureDetail(err))
 		}
 	}()
 }
@@ -428,19 +455,11 @@ func (u *Updater) launch(phase Phase, tag, failMsg string, job func(context.Cont
 // version is not older than the running one. The parsed version is cached per
 // file so page renders do not exec it every time.
 func (u *Updater) Previous(ctx context.Context) (string, bool) {
-	if u.binPath == "" {
+	prev := u.RollbackBinary(ctx)
+	if prev.Kind != RollbackRelease || !u.olderThanCurrent(prev.Version) {
 		return "", false
 	}
-	prev := u.binPath + prevSuffix
-	fi, err := os.Stat(prev)
-	if err != nil {
-		return "", false
-	}
-	version, ok := u.prevVersion(ctx, prev, fi)
-	if !ok || !u.olderThanCurrent(version) {
-		return "", false
-	}
-	return version, true
+	return prev.Version, true
 }
 
 // prevVersion is the release version prev (described by fi) reports through
@@ -495,11 +514,11 @@ func (u *Updater) RollbackBinary(ctx context.Context) RollbackBinary {
 		return RollbackBinary{Kind: RollbackUnknown}
 	}
 	prev := u.binPath + prevSuffix
-	fi, err := os.Stat(prev)
+	fi, err := os.Lstat(prev)
 	if errors.Is(err, fs.ErrNotExist) {
 		return RollbackBinary{Kind: RollbackAbsent}
 	}
-	if err != nil {
+	if err != nil || !fi.Mode().IsRegular() {
 		return RollbackBinary{Kind: RollbackUnknown}
 	}
 	version, ok := u.prevVersion(ctx, prev, fi)

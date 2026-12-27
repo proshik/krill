@@ -17,8 +17,10 @@ import (
 const (
 	// pendingMarkerName exists from just before the binary swap until the new
 	// process confirms its startup. The revert script does nothing without it.
-	pendingMarkerName = "krill-update-pending"
-	// revertedMarkerName is written by the revert script: the tag it undid.
+	pendingMarkerName      = "krill-update-pending"
+	revertingMarkerName    = "krill-update-reverting"
+	revertFailedMarkerName = "krill-update-revert-failed"
+	// Only promoted after the binary replacement (legacy: tag only).
 	revertedMarkerName = "krill-update-reverted"
 	// rolledbackMarkerName is written by Rollback before it restarts.
 	rolledbackMarkerName = "krill-update-rolledback"
@@ -32,15 +34,17 @@ const maxMarkerBytes = 64 << 10
 
 // pendingMarker is the JSON content of the pending marker.
 type pendingMarker struct {
-	From      string `json:"from"`
-	To        string `json:"to"`
-	StartedAt string `json:"started_at"`
+	OperationID string `json:"operation_id,omitempty"`
+	From        string `json:"from"`
+	To          string `json:"to"`
+	StartedAt   string `json:"started_at"`
 }
 
 // rolledbackMarker is the JSON content of the rolledback marker.
 type rolledbackMarker struct {
-	From string `json:"from"`
-	To   string `json:"to"`
+	OperationID string `json:"operation_id,omitempty"`
+	From        string `json:"from"`
+	To          string `json:"to"`
 }
 
 // prevVersionCache remembers the version Previous parsed out of <bin>.prev,
@@ -99,6 +103,15 @@ func readJSONMarker(path string, v any) error {
 		return fmt.Errorf("decoding %s: %w", path, err)
 	}
 	return nil
+}
+
+func updatePending(dir string) bool {
+	for _, name := range []string{pendingMarkerName, rolledbackMarkerName, revertingMarkerName, revertFailedMarkerName, revertedMarkerName} {
+		if markerExists(filepath.Join(dir, name)) {
+			return true
+		}
+	}
+	return false
 }
 
 // markerExists reports whether path exists. Anything but a clean "does not

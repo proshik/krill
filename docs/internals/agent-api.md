@@ -370,6 +370,74 @@ were tracked in that peer's refusal bucket. An absent bucket is not a measured
 zero for a selected series. A delta provides evidence of bytes through Link,
 not evidence of a particular HTTP request or application command.
 
+## Instance updates (KRL-053)
+
+These calls affect **Krill itself**, not an application or the CLI. All five
+require an `operator` bearer token with live org admin/owner and instance admin
+rights on every request, including replays, result reads and calls in an open
+MCP session. They are not in the installed Link ingress allowlist. No call
+accepts a repository, URL, command, backup override or installer argument.
+
+| REST under `/api/v1/updates` | MCP tool | krill-cli |
+|---|---|---|
+| `GET` | `krill_update_status` | `update status` |
+| `POST /check` | `krill_update_check` | `update check` |
+| `POST /install` | `krill_update_install` | `update install EXPECTED_TAG UUID` |
+| `POST /rollback` | `krill_update_rollback` | `update rollback EXPECTED_TAG UUID` |
+| `GET /operations/{id}` | `krill_update_operation` | `update operation UUID` |
+
+Status and check take no arguments. Check uses the same manual lookup as the
+UI (one per minute; `check_throttled` on a repeat). Status reads the cached
+result. `current`, `latest`, `previous` (eligible rollback target), `available`
+(newer, **not** necessarily installable), `phase`, optional job `target`,
+`check` (`not_checked`, `ok`, `failed`), optional `busy`, `install_blocked` and
+`rollback_blocked` describe the instance. After a failed check the last known
+release may still be visible. A new process may not have checked yet.
+
+For install and rollback send exactly `{"expected_tag":"v1.2.3","id":"<uuid>"}`
+in the REST body or MCP arguments. Copy the checked latest or previous version
+respectively; never silently change it after a refusal. MCP operation lookup
+takes `{"id":"<uuid>"}`. Supply one flat object (4 KiB maximum; no duplicate,
+extra or differently cased fields); REST POST reads are bounded to five seconds.
+Invalid input is 400. `POST /check` returns 404 `not_found` with message
+`no_release` when there is no published release (not a missing route), 503
+`unavailable` with `check_failed` on lookup failure, or 409 `conflict` with
+`check_throttled` during cooldown. Other conflicts are 409 `conflict` with a machine-readable
+message such as `target_changed`, `busy`, `no_previous`, `update_running` or
+`installer_required` (MCP `conflict: installer_required`). An installer boundary
+cannot be crossed here. A changed requirement during a job can also appear as
+`reason: installer_required` on the failed operation.
+
+Generate and save a fresh nonzero hyphenated UUID **before sending**. This is
+both the instance-wide idempotency key and operation ID, returned lowercase.
+A new admission is HTTP 202. A repeat with the same action, ID and target
+returns the current receipt (200), even after a later update; reusing an
+accepted ID for a different request gives `id_conflict`. A refusal before
+reservation does not consume the ID. If the database cannot confirm the final
+operator transaction after reservation, the server refuses launch with 503;
+the reserved ID remains `unknown` and cannot start another job. A disconnect
+after admission does not cancel the job. After a dropped response reconnect to
+the same installation, initialize a new MCP session and read that ID. A 404
+can mean no reservation yet or an older binary without these routes. If the
+intent still holds, retry **only the identical request**, never a fresh ID.
+
+`{id,action,from,to,status,reason?}` refers to one attempt. After scheduling a
+manual rollback restart the source process reports `running` for at most 30
+more seconds, then `unknown` even if the instance phase is still `restarting`.
+The rollback marker still blocks another swap. An automatic restore failure
+returns `unknown` with `reason: revert_failed` while the failure marker remains.
+Both allow later [host recovery](../install.md#recover-a-stalled-update) and
+confirmation on the same ID; neither authorizes a new attempt.
+Only `confirmed` proves that the target reached startup
+confirmation for this ID. `failed`, `interrupted` and `reverted` are not
+success. `unknown` means there is insufficient evidence; it can also occur
+briefly while startup confirmation runs. Neither the current version nor
+another operation's result resolves it. The CLI prints JSON. For mutations
+and operation reads, exit 0 includes `running`; exit 1 marks an unsuccessful
+result, 3 a conflict, 4 an unknown or unreadable outcome, 6 an auth refusal.
+See [receipt persistence](operations.md#instance-update-receipts) and the
+[operator runbook](../../skills/krill-deploy/SKILL.md#update-or-roll-back-krill-itself).
+
 ## Instance state backups (KRL-054)
 
 These are snapshots of Krill's own database, not the organization resource

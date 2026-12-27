@@ -2,6 +2,7 @@ package selfupdate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -33,6 +34,35 @@ func (u *Updater) ConfirmStartup(ctx context.Context) {
 		slog.Error("self-update: could not take the job slot, confirming the startup without it",
 			"wait", u.confirmWait, "ctx_err", ctx.Err())
 	}
+	// Do not touch staged files or consume any markers while the revert
+	// service owns the swap. Never wait for systemctl with this lock held.
+	deadline := time.Now().Add(u.confirmWait)
+	for {
+		lock, err := lockHostUpdates(u.runDir)
+		if err == nil {
+			stop, refresh := u.settleStartup()
+			_ = lock.Close()
+			if stop {
+				u.stopTimerWithRetry(ctx)
+			}
+			if refresh {
+				go u.refreshLatest(ctx)
+			}
+			return
+		}
+		if !errors.Is(err, ErrJobRunning) || !time.Now().Before(deadline) {
+			slog.Error("self-update: cannot reserve startup confirmation", "err", err)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(max(u.confirmPoll, time.Millisecond)):
+		}
+	}
+}
+
+func (u *Updater) settleStartup() (stopTimer, reported bool) {
 	if u.binPath != "" {
 		removeStaged(filepath.Dir(u.binPath))
 	}
@@ -40,7 +70,6 @@ func (u *Updater) ConfirmStartup(ctx context.Context) {
 	// The first result found is the one reported. It is recorded right away,
 	// before any timer is stopped (which can retry for seconds), so a page
 	// load just after the restart already shows it.
-	reported := false
 	report := func(r Result) {
 		if reported {
 			return
@@ -59,20 +88,28 @@ func (u *Updater) ConfirmStartup(ctx context.Context) {
 		// Safer to cancel a revert we cannot reason about than to leave it armed.
 		slog.Error("self-update: unreadable pending marker, cancelling the revert timer", "err", err)
 		removeFile(pendingPath)
-		u.stopTimerWithRetry(ctx)
+		stopTimer = true
 	case pending.To == u.current:
 		// The marker goes first: a timer we then fail to stop finds no marker
 		// and exits without reverting.
-		removeFile(pendingPath)
-		report(Result{From: pending.From, To: pending.To, OK: true})
-		u.stopTimerWithRetry(ctx)
-		slog.Info("self-update confirmed", "from", pending.From, "to", pending.To)
+		if err := os.Remove(pendingPath); err != nil {
+			slog.Error("self-update: could not claim confirmation", "err", err)
+		} else {
+			report(Result{From: pending.From, To: pending.To, OK: true})
+			u.finish(pending.OperationID, "install", pending.From, pending.To, "confirmed", "")
+			slog.Info("self-update confirmed", "from", pending.From, "to", pending.To)
+		}
+		stopTimer = true
 	default:
 		// The previous process died after writing the marker but before it
 		// swapped the binary: we are still the old version.
-		removeFile(pendingPath)
+		if err := os.Remove(pendingPath); err != nil {
+			slog.Error("self-update: cannot clear interrupted update", "err", err)
+		} else if pending.From == u.current {
+			u.finish(pending.OperationID, "install", pending.From, pending.To, "interrupted", "")
+		}
 		report(Result{From: pending.From, To: pending.To, Reason: "interrupted"})
-		u.stopTimerWithRetry(ctx)
+		stopTimer = true
 		u.removePrevIfRunning()
 		slog.Warn("self-update was interrupted before the new binary was installed",
 			"from", pending.From, "to", pending.To, "running", u.current)
@@ -84,9 +121,24 @@ func (u *Updater) ConfirmStartup(ctx context.Context) {
 	default:
 		if err != nil {
 			slog.Error("self-update: unreadable reverted marker", "err", err)
+			break
 		}
-		// Written by the revert script; only a well-formed tag is echoed back.
+		// Older timers wrote just the release tag.
 		tag := strings.TrimSpace(string(data))
+		var reverted pendingMarker
+		if tag == u.current {
+			// A legacy timer wrote only the tag it attempted to undo.
+			break
+		}
+		if json.Unmarshal(data, &reverted) == nil {
+			tag = reverted.To
+			// The candidate may still be serving between the swap and restart.
+			// Only the restored version may consume the claim and report a return.
+			if reverted.From != u.current {
+				break
+			}
+			u.finish(reverted.OperationID, "install", reverted.From, reverted.To, "reverted", "")
+		}
 		if !ValidTag(tag) {
 			tag = ""
 		}
@@ -103,14 +155,16 @@ func (u *Updater) ConfirmStartup(ctx context.Context) {
 		slog.Error("self-update: unreadable rollback marker", "err", err)
 		removeFile(rolledbackPath)
 	default:
-		removeFile(rolledbackPath)
+		if err := os.Remove(rolledbackPath); err != nil || rolled.To != u.current {
+			slog.Error("self-update: rollback could not be confirmed", "err", err)
+			break
+		}
+		u.finish(rolled.OperationID, "rollback", rolled.From, rolled.To, "confirmed", "")
 		report(Result{From: rolled.From, To: rolled.To, OK: true, Reason: "rollback"})
 		slog.Info("self-update rollback completed", "from", rolled.From, "to", rolled.To)
 	}
 
-	if reported {
-		go u.refreshLatest(ctx)
-	}
+	return stopTimer, reported
 }
 
 // refreshLatest checks for the latest release right after a restart caused
@@ -128,7 +182,7 @@ func (u *Updater) refreshLatest(ctx context.Context) {
 		return
 	}
 	if _, err := u.checker.Check(ctx); err != nil {
-		slog.Warn("update check after restart failed", "err", err)
+		slog.Warn("update check after restart failed", "detail", FailureDetail(err))
 	}
 }
 
@@ -194,5 +248,5 @@ func (u *Updater) stopTimerWithRetry(ctx context.Context) {
 			}
 		}
 	}
-	slog.Error("self-update: cancelling the revert timer failed", "unit", u.revertUnit, "err", err)
+	slog.Error("self-update: cancelling the revert timer failed", "unit", u.revertUnit, "detail", FailureDetail(err))
 }

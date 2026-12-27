@@ -236,7 +236,7 @@ func (c *Checker) runAndLog(ctx context.Context) {
 
 	rel, err := c.Check(ctx)
 	if err != nil {
-		slog.Warn("update check failed", "err", err)
+		slog.Warn("update check failed", "detail", FailureDetail(err))
 		return
 	}
 	if rel.Tag != prevTag && Newer(c.current, rel.Tag) {

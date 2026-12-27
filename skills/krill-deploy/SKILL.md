@@ -1,6 +1,6 @@
 ---
 name: krill-deploy
-description: Use when shipping an application to Krill or working out why one there is broken — deploy a change and verify the rollout, restart or stop a service, check what is running, or diagnose a failed deploy or a service that is down. Applies whenever the app in question is hosted on a Krill instance, reached through the krill MCP server or through the krill-cli command line (no MCP connected, several Krill installations, or one particular installation).
+description: Use when updating or rolling back the Krill instance itself, shipping an application to Krill or working out why one there is broken — deploy a change and verify the rollout, restart or stop a service, check what is running, or diagnose a failed deploy or a service that is down. Applies whenever the app in question is hosted on a Krill instance, reached through the krill MCP server or through the krill-cli command line (no MCP connected, several Krill installations, or one particular installation).
 ---
 
 # Deploying and diagnosing apps on Krill
@@ -136,6 +136,51 @@ Read the exit code, not the prose:
 | `6` | the token was rejected or lacks the level | ask the user — rule 4, `login` |
 
 The four rules below and the runbooks above hold on this path too: the CLI waits on the server for you (`deployment --watch`, `logs --wait-for`), so do not wrap it in a polling loop.
+
+## Update or roll back Krill itself
+
+This restarts the **control plane**, not one app. `krill_rollback` is for an
+app; do not use it here. Check `krill_whoami` and the intended installation.
+All five calls require an `operator` token and both live instance and org
+admin rights, even to read an old result. They are unavailable in installed
+Link ingress. Follow the CLI context and token rules above.
+
+| MCP tool | krill-cli (`-c CONTEXT --json` …) |
+|---|---|
+| `krill_update_status` | `update status` |
+| `krill_update_check` | `update check` |
+| `krill_update_install` | `update install EXPECTED_TAG UUID` |
+| `krill_update_rollback` | `update rollback EXPECTED_TAG UUID` |
+| `krill_update_operation` | `update operation UUID` |
+
+1. Read status. For install, check the release (once per minute). Compare
+   `current` with `latest` for install or `previous` for rollback. Check
+   `phase`, `install_blocked` or `rollback_blocked` and `busy`. `available`
+   alone is not permission to install. `no_release` means nothing is published;
+   `check_failed` means the lookup failed, not that the cached release is safe.
+   On `installer_required`, stop
+   and tell the operator; do not run an installer, bypass backup or switch ingress.
+   A manual upgrade needs a coordinated window with both UI and API updates
+   quiescent, including downloads and snapshots before timers appear.
+2. Get explicit approval for that instance, action, exact version and restart.
+   Rollback swaps the binary only, not the database. Generate and keep a fresh
+   UUID **before** calling. Pass `{"expected_tag":"v1.2.3","id":"<uuid>"}`
+   with the approved tag and that UUID. On a conflict, inspect the current
+   state rather than changing the target or generating a different ID.
+3. Expect a disconnect. After reconnecting to the same instance (new MCP
+   session), read `krill_update_operation` with `{"id":"<uuid>"}` even if
+   the first reply was lost. Any retry must repeat the identical action, tag
+   and UUID. `running` or CLI exit 0 on submission is not success. Recheck
+   that ID after startup. Report success only on `confirmed` for the right
+   action and target. Report `failed`, `interrupted` or `reverted` and stop.
+   `unknown`, CLI exit 4, a missing tool on an older release or an unreadable
+   receipt is inconclusive. Never infer success from `whoami` or the version.
+4. If a manual rollback is still awaiting restart 30 seconds after scheduling,
+   the original process reports `unknown` even with phase `restarting`. The
+   binary may already have changed. `unknown` with `reason: revert_failed`
+   means the automatic restore needs attention. In either case, keep the UUID,
+   stop submitting changes and refer the host operator to [recovery](../../docs/install.md#recover-a-stalled-update).
+   Do not remove markers or swap again. Read that same ID after recovery.
 
 ## Manage Krill Link
 

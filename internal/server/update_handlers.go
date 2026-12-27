@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/proshik/krill/internal/api"
 	"github.com/proshik/krill/internal/auth"
 	"github.com/proshik/krill/internal/buildinfo"
 	"github.com/proshik/krill/internal/selfupdate"
@@ -67,6 +69,11 @@ func (s *Server) SetSelfUpdate(c updateChecker, i updateInstaller) {
 	}
 	s.updates.checker = c
 	s.updates.installer = i
+}
+
+func (s *Server) SetInstanceUpdates(c *selfupdate.Checker, u *selfupdate.Updater, pool *pgxpool.Pool) {
+	s.SetSelfUpdate(c, u)
+	s.updateAPI = api.NewUpdates(c, u, pool)
 }
 
 func (s *Server) updatesWired() bool {
@@ -225,7 +232,7 @@ func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, selfupdate.ErrNoRelease):
 			s.flashErrT(w, r, "flash.err.update_no_release")
 		default:
-			logFrom(r).Warn("checkUpdates: release lookup failed", "err", err)
+			logFrom(r).Warn("checkUpdates: release lookup failed", "detail", selfupdate.FailureDetail(err))
 			s.flashErrErr(w, r, "flash.err.update_check", err)
 		}
 		return
