@@ -6,8 +6,37 @@ const KRILL_TERM_THEME = { background: "#10121a", foreground: "#e1e4f2", cursor:
 // The same mono font as the rest of the UI (--font-outlier); xterm measures
 // its cells on open, so the terminals refit once the web fonts are loaded.
 const KRILL_TERM_FONT = '"JetBrains Mono", ui-monospace, monospace';
+function closeStream(ws) {
+  if (!ws) return;
+  ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+  ws.close();
+}
+
+function openTerminal(el, term, disconnect) {
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(el);
+  // A boosted swap can mount before layout or web fonts are ready.
+  const refit = () => { if (el.isConnected && el.clientHeight) fit.fit(); };
+  requestAnimationFrame(refit);
+  if (document.fonts) document.fonts.ready.then(() => {
+    if (!el.isConnected) return;
+    term.options.fontFamily = KRILL_TERM_FONT;
+    refit();
+  });
+  const observer = new ResizeObserver(refit);
+  observer.observe(el);
+  el.addEventListener("htmx:beforeCleanupElement", e => {
+    if (e.target !== el) return;
+    observer.disconnect();
+    disconnect();
+    term.dispose();
+  });
+  return refit;
+}
+
 function mountTerminalEl(el) {
-  if (!el || el.dataset.mounted) return;
+  if (!el?.isConnected || el.dataset.mounted) return;
   const wsPath = el.dataset.termLog;
   if (!wsPath) return;
   // After an hx-boost swap the external xterm.js / addon-fit.js scripts may
@@ -20,17 +49,7 @@ function mountTerminalEl(el) {
   el.dataset.mounted = "1";
 
   const term = new Terminal({ convertEol: true, fontSize: 12, fontFamily: KRILL_TERM_FONT, theme: KRILL_TERM_THEME });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open(el);
-  // Defer the first fit to after layout: right after a swap the container has no
-  // measured height yet, so an immediate fit() computes 0 rows. rAF + a
-  // ResizeObserver re-fit once height exists.
-  const refit = () => { try { fit.fit(); } catch (_) { /* not laid out yet */ } };
-  requestAnimationFrame(refit);
-  if (document.fonts) document.fonts.ready.then(() => { term.options.fontFamily = KRILL_TERM_FONT; refit(); });
-  window.addEventListener("resize", refit);
-  if (window.ResizeObserver) { new ResizeObserver(refit).observe(el); }
+  openTerminal(el, term, () => closeStream(ws));
 
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}${wsPath}`);
@@ -45,24 +64,16 @@ function mountTerminalEl(el) {
 }
 
 // Mounts an INTERACTIVE exec terminal into `.term[data-term-ws]`: xterm with
-// stdin (binary frames), resize (text JSON frames), and binary output. Status
-// text is hardcoded English to match the log viewer.
+// stdin (binary frames), resize (text JSON frames), and binary output.
 function mountExecTerminal(el) {
-  if (!el || el.dataset.mounted) return;
+  if (!el?.isConnected || el.dataset.mounted) return;
   if (typeof Terminal === "undefined" || typeof FitAddon === "undefined" || !FitAddon.FitAddon) {
     setTimeout(function () { mountExecTerminal(el); }, 50);
     return;
   }
   el.dataset.mounted = "1";
   const term = new Terminal({ fontSize: 12, fontFamily: KRILL_TERM_FONT, cursorBlink: true, theme: KRILL_TERM_THEME });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open(el);
-  const refit = () => { try { fit.fit(); } catch (_) { /* not laid out */ } };
-  requestAnimationFrame(refit);
-  if (document.fonts) document.fonts.ready.then(() => { term.options.fontFamily = KRILL_TERM_FONT; refit(); });
-  window.addEventListener("resize", refit);
-  if (window.ResizeObserver) { new ResizeObserver(refit).observe(el); }
+  const refit = openTerminal(el, term, () => closeStream(ws));
 
   const t = el.dataset; // messages in the panel's language (data-i18n-*)
   const statusEl = document.getElementById("term-status");
@@ -73,7 +84,7 @@ function mountExecTerminal(el) {
   term.onResize(() => sendResize());
 
   function connect() {
-    if (ws) { try { ws.close(); } catch (_) {} ws = null; }
+    closeStream(ws);
     term.reset();
     const cmd = (document.getElementById("term-cmd") || {}).value || "/bin/sh";
     const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -184,10 +195,9 @@ function mountLogViewer(el) {
   };
   ws.onclose = () => { if (!got) setPlaceholder(el.dataset.empty || "no logs yet"); };
   ws.onerror = () => addRow({ lvl: "error", msg: el.dataset.error || "log stream error" });
-  // A boosted navigation away replaces the body: close the stream with it.
-  const stop = () => { try { ws.close(); } catch (_) { /* closed */ } document.removeEventListener("htmx:beforeSwap", onSwap); };
-  const onSwap = (e) => { if (e.detail && e.detail.target === document.body) stop(); };
-  document.addEventListener("htmx:beforeSwap", onSwap);
+  el.addEventListener("htmx:beforeCleanupElement", e => {
+    if (e.target === el) closeStream(ws);
+  });
 }
 
 // krillExecConnect (re)connects the terminal using the current command field.
@@ -200,13 +210,15 @@ window.krillExecConnect = function () {
 // and a column per node with its containers. Polls every 10 s; the timer is
 // cleared by krillEnhance when the page is left.
 function mountMonitoring(el) {
-  if (!el || el.dataset.mounted) return;
-  el.dataset.mounted = "1";
+  if (el.__krillMonitoring) return;
+  el.__krillMonitoring = true;
   const base = el.dataset.url;
   const t = el.dataset;
-  let range = "24h", nodeFilter = "", last = null;
-  const status = el.querySelector(".mon-status");
   const nodeSeg = el.querySelector("[data-mon-nodes]");
+  let range = el.querySelector('[data-range][aria-pressed=true]').dataset.range;
+  let nodeFilter = nodeSeg.querySelector('[aria-pressed=true]').dataset.node;
+  let last = null;
+  const status = el.querySelector(".mon-status");
   el.querySelectorAll("[data-range]").forEach((b) => b.addEventListener("click", () => {
     range = b.dataset.range;
     el.querySelectorAll("[data-range]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
@@ -286,13 +298,17 @@ function mountMonitoring(el) {
     // The node switch keeps the current choice when the node still exists.
     if (nodeFilter && nodes.indexOf(nodeFilter) < 0) nodeFilter = "";
     const all = nodeSeg.querySelector('[data-node=""]');
-    nodeSeg.querySelectorAll("button:not([data-node=''])").forEach((b) => b.remove());
-    nodes.forEach((n) => {
-      const b = document.createElement("button");
-      b.type = "button"; b.dataset.node = n; b.textContent = n;
-      b.setAttribute("aria-pressed", String(n === nodeFilter));
-      nodeSeg.appendChild(b);
-    });
+    // Replacing the buttons on every click or poll drops keyboard focus.
+    const current = Array.from(nodeSeg.querySelectorAll("button:not([data-node=''])"));
+    if (current.length !== nodes.length || current.some((b, i) => b.dataset.node !== nodes[i])) {
+      current.forEach((b) => b.remove());
+      nodes.forEach((n) => {
+        const b = document.createElement("button");
+        b.type = "button"; b.dataset.node = n; b.textContent = n;
+        b.setAttribute("aria-pressed", String(n === nodeFilter));
+        nodeSeg.appendChild(b);
+      });
+    }
     all.setAttribute("aria-pressed", String(nodeFilter === ""));
     const series = nodeSeries(d);
     chart("cpu", series, nodes);
@@ -322,10 +338,19 @@ function mountMonitoring(el) {
     });
     el.querySelector(".nodecols").innerHTML = cols;
   }
+  let pending;
   function load() {
-    fetch(base + "?range=" + range).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
-      .then(build).catch(() => { status.textContent = t.i18nError || "metrics unavailable"; });
+    if (pending?.range === range) return;
+    pending?.controller.abort();
+    const controller = new AbortController();
+    pending = { range, controller };
+    fetch(base + "?range=" + range, { signal: controller.signal }).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(build).catch(() => { if (!controller.signal.aborted) status.textContent = t.i18nError; })
+      .finally(() => { if (pending?.controller === controller) pending = null; });
   }
+  el.addEventListener("htmx:beforeCleanupElement", (e) => {
+    if (e.target === el) pending?.controller.abort();
+  });
   load();
   if (window.__krillMonTimer) clearInterval(window.__krillMonTimer);
   window.__krillMonTimer = setInterval(load, 10000);
@@ -340,7 +365,7 @@ window.krillEnhance = function () {
   document.querySelectorAll(".term[data-term-log]:not([data-mounted])").forEach(mountTerminalEl);
   document.querySelectorAll(".term[data-term-ws]:not([data-mounted])").forEach(mountExecTerminal);
   document.querySelectorAll("[data-logs]:not([data-mounted])").forEach(mountLogViewer);
-  document.querySelectorAll(".mon:not([data-mounted])").forEach(mountMonitoring);
+  document.querySelectorAll(".mon").forEach(mountMonitoring);
   const envForm = document.getElementById("env-form");
   if (envForm && !envForm.envLines) {
     let mode = "kv";
@@ -391,8 +416,8 @@ function krillSegScroll(seg) {
   // the user's own scrolling of the bar.
   const cur = seg.querySelector('[aria-current="page"], [aria-pressed="true"]');
   const curKey = cur ? (cur.getAttribute("href") || cur.dataset.node || cur.dataset.range || cur.textContent) : "";
-  const moved = seg.dataset.segCurrent !== curKey;
-  if (moved) seg.dataset.segCurrent = curKey;
+  const moved = seg.__krillCurrent !== curKey;
+  if (moved) seg.__krillCurrent = curKey;
   if (moved && cur && seg.scrollWidth > seg.clientWidth) {
     const left = cur.getBoundingClientRect().left - seg.getBoundingClientRect().left + seg.scrollLeft, right = left + cur.offsetWidth;
     if (left < seg.scrollLeft || right > seg.scrollLeft + seg.clientWidth) {
@@ -402,14 +427,8 @@ function krillSegScroll(seg) {
   edges();
 }
 
-// Engine-aware Scheme + Field selects for the DB-link form: rebuilds the scheme
-// options to only those valid for the currently selected database (Postgres ->
-// postgresql/postgres, Redis/DragonFly -> redis) and reveals a hint explaining
-// that postgres:// and postgresql:// are interchangeable aliases (the choice is
-// about the consuming framework, not the database); rebuilds the Field options
-// to only those the selected engine's driver exposes (e.g. MinIO ->
-// endpoint/access_key/secret_key/region, Postgres adds user/dbname). Idempotent
-// (guarded by data-mounted).
+// Only Postgres URLs have a choice of schemes. The server sets the scheme
+// for instance links and still requires a valid Postgres alias for non-URL fields.
 function krillMountDBLink() {
   const dbSel = document.getElementById("dblink-db");
   const schemeSel = document.getElementById("dblink-scheme");
@@ -418,7 +437,6 @@ function krillMountDBLink() {
   const hint = document.getElementById("dblink-scheme-hint");
   const fieldSel = document.getElementById("dblink-field");
   const schemeWrap = document.getElementById("dblink-scheme-wrap");
-  const allSchemes = Array.from(schemeSel.options).map((o) => ({ value: o.value, label: o.textContent, engine: o.dataset.engine }));
   const allFields = fieldSel
     ? Array.from(fieldSel.options).map((o) => ({ value: o.value, label: o.textContent, engines: (o.dataset.engines || "").split(" ") }))
     : [];
@@ -428,15 +446,7 @@ function krillMountDBLink() {
   };
   const apply = () => {
     const engine = engineOf();
-    const prevScheme = schemeSel.value;
-    schemeSel.innerHTML = "";
-    allSchemes.filter((o) => o.engine === engine).forEach((o) => {
-      const opt = document.createElement("option");
-      opt.value = o.value;
-      opt.textContent = o.label;
-      schemeSel.appendChild(opt);
-    });
-    if (Array.from(schemeSel.options).some((o) => o.value === prevScheme)) schemeSel.value = prevScheme;
+    schemeSel.disabled = engine !== "pg";
     if (fieldSel) {
       const prevField = fieldSel.value;
       fieldSel.innerHTML = "";
@@ -449,10 +459,9 @@ function krillMountDBLink() {
       // Falls back to the first visible option when the prior field isn't valid for this engine.
       if (Array.from(fieldSel.options).some((o) => o.value === prevField)) fieldSel.value = prevField;
     }
-    // Scheme and its hint only apply to the "url" field of a postgres DB.
-    const isUrl = !fieldSel || fieldSel.value === "url";
-    if (schemeWrap) schemeWrap.style.display = isUrl ? "" : "none";
-    if (hint) hint.style.display = (isUrl && engine === "pg") ? "" : "none";
+    const showScheme = engine === "pg" && (!fieldSel || fieldSel.value === "url");
+    if (schemeWrap) schemeWrap.style.display = showScheme ? "" : "none";
+    if (hint) hint.style.display = showScheme ? "" : "none";
   };
   dbSel.addEventListener("change", apply);
   if (fieldSel) fieldSel.addEventListener("change", apply);
@@ -669,22 +678,32 @@ if (!window.__krillSubmitGuardInit) {
   });
 }
 
-// Copy text to the clipboard and show a confirmation toast.
-window.krillCopyToClip = function (text, label) {
-  const done = function () { krillShowToast((label || "Copied") + " to clipboard", "ok"); };
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(done).catch(function () { krillFallbackCopy(text, done); });
-  } else {
-    krillFallbackCopy(text, done);
+window.krillCopyToClip = async function (text) {
+  const host = document.getElementById("toasts");
+  let copied = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    copied = true;
+  } catch {
+    // Plain HTTP and restricted clipboard permissions require the legacy path.
+    const active = document.activeElement;
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    try {
+      ta.select();
+      copied = document.execCommand("copy");
+    } catch {
+      copied = false;
+    } finally {
+      ta.remove();
+      active?.focus({ preventScroll: true });
+    }
   }
+  if (host?.isConnected) krillShowToast(copied ? host.dataset.copied : host.dataset.copyError, copied ? "ok" : "err");
 };
-function krillFallbackCopy(text, done) {
-  const ta = document.createElement("textarea");
-  ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
-  document.body.appendChild(ta); ta.focus(); ta.select();
-  try { document.execCommand("copy"); done(); } catch (e) { /* ignore */ }
-  document.body.removeChild(ta);
-}
 
 // Show a transient toast. kind: "ok" | "err" | "warn" | "idle".
 window.krillShowToast = function (msg, kind) {
@@ -943,8 +962,85 @@ function krillSettle(e) {
       if (seg) krillSegScroll(seg);
     } else {
       window.krillEnhance();
+      if (target === document.body || e.type === "htmx:historyRestore") requestAnimationFrame(krillFragment);
     }
   });
+}
+
+// History snapshots contain markup, not the anchor scroll or the hashchange
+// event. Only resolve known targets, never use a URL fragment as a selector.
+function krillFragment() {
+  const previous = document.querySelector(".grp.is-target");
+  document.querySelectorAll(".is-target").forEach(el => el.classList.remove("is-target"));
+  // A restored canvas may already have fitted the old snapshot's selection.
+  if (previous && location.hash !== "#" + previous.id) previous.closest(".plane").__krillFit?.();
+  let id;
+  try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+  if (!id) return;
+  let target = document.getElementById(id);
+  if (id.startsWith("node-")) {
+    const matches = Array.from(document.querySelectorAll(".lanemap .lane")).filter(l => l.getAttribute("aria-label") === id.slice(5));
+    if (matches.length !== 1) return;
+    target = matches[0];
+  }
+  if (!target?.matches(".lanemap .lane, .grp, #new-env, #backups, .sheet .sec")) return;
+  target.classList.add("is-target");
+  if (target.matches(".grp") && matchMedia("(min-width: 60.0625rem)").matches) {
+    target.closest(".plane").__krillFit?.();
+    return;
+  }
+  target.scrollIntoView({ block: "start", inline: "nearest" });
+}
+
+let pendingBoostedGet;
+function krillNavigation(e) {
+  const { boosted, xhr, requestConfig } = e.detail;
+  const source = e.target;
+  if (!boosted && !source.matches('button[hx-get], #palette input, .envmenu-orgs')) return;
+  const progress = boosted && document.querySelector(".nav-progress");
+  let timer, busy = false;
+  if (progress) {
+    timer = setTimeout(() => {
+      if (!source.isConnected) return;
+      source.setAttribute("aria-busy", "true");
+      progress.hidden = false;
+      progress.pending = (progress.pending || 0) + 1;
+      busy = true;
+    }, 180);
+  }
+  function finish() {
+    clearTimeout(timer);
+    if (pendingBoostedGet === finish) pendingBoostedGet = null;
+    if (!busy) return;
+    busy = false;
+    source.removeAttribute("aria-busy");
+    if (--progress.pending === 0) progress.hidden = true;
+  }
+  xhr.addEventListener("loadend", finish);
+  const navigation = boosted && requestConfig.verb === "get";
+  if (navigation) {
+    // A queued repeat would start after a newer click and supersede its GET.
+    if (source.matches("a[href]") && !source.closest("[hx-sync], [data-hx-sync]")) {
+      source.setAttribute("hx-sync", "this:drop");
+    }
+    pendingBoostedGet?.();
+    pendingBoostedGet = finish;
+    // A detached link can still swap the live body, but its events no
+    // longer reach document. Veto before HTMX processes headers or history.
+    const discard = event => {
+      if (event.detail.xhr === xhr && (pendingBoostedGet !== finish || !source.isConnected)) event.preventDefault();
+    };
+    source.addEventListener("htmx:beforeOnLoad", discard);
+    xhr.addEventListener("loadend", () => source.removeEventListener("htmx:beforeOnLoad", discard));
+  }
+  const failed = () => {
+    if (navigation && pendingBoostedGet !== finish) return;
+    const host = document.getElementById("toasts");
+    if (host && source.isConnected) krillShowToast(host.dataset.loadError, "err");
+  };
+  xhr.addEventListener("load", () => { if (xhr.status >= 400) failed(); });
+  xhr.addEventListener("error", failed);
+  xhr.addEventListener("timeout", failed);
 }
 
 // Run enhancements on first load and after every hx-boost swap. Guarded so a
@@ -961,9 +1057,37 @@ if (!window.__krillEnhanceInit) {
       e.target.addEventListener("htmx:beforeOnLoad", discardStalePoll);
     }
   });
+  // XHR follows a 303 but drops its fragment. Preserve the section only
+  // when a form returns to the same resource, not after e.g. a deletion.
+  document.addEventListener("htmx:beforeOnLoad", e => {
+    const { boosted, requestConfig, xhr, pathInfo } = e.detail;
+    if (!boosted || requestConfig.verb !== "post" || !xhr.responseURL) return;
+    const section = e.target.closest('#backups, .sheet .sec[id^="s-"]');
+    if (!section) return;
+    const dest = new URL(xhr.responseURL);
+    if (dest.pathname === location.pathname && (section.id === "backups" || dest.searchParams.get("tab") === "settings")) {
+      pathInfo.anchor = section.id;
+    }
+  });
+  document.addEventListener("htmx:beforeSend", krillNavigation);
+  window.addEventListener("popstate", () => pendingBoostedGet?.(), true);
   document.addEventListener("DOMContentLoaded", window.krillEnhance);
+  document.addEventListener("DOMContentLoaded", krillFragment);
+  window.addEventListener("hashchange", krillFragment);
   document.addEventListener("htmx:afterSettle", krillSettle);
-  document.addEventListener("htmx:beforeHistorySave", window.krillApplyEnvReveal);
+  document.addEventListener("htmx:beforeHistorySave", () => {
+    window.krillApplyEnvReveal();
+    const progress = document.querySelector(".nav-progress");
+    if (progress) progress.hidden = true;
+    document.querySelectorAll('[aria-busy="true"]').forEach(el => el.removeAttribute("aria-busy"));
+    if (document.body.classList.contains("has-palette")) krillPalette(false);
+    document.querySelectorAll(".bar details[open]").forEach(el => el.open = false);
+    const menu = document.querySelector(".bar.is-open");
+    if (menu) {
+      menu.classList.remove("is-open");
+      menu.querySelector(".pill--menu").setAttribute("aria-expanded", "false");
+    }
+  });
   document.addEventListener("htmx:historyRestore", krillSettle);
 }
 
@@ -1007,8 +1131,7 @@ if (!window.__krillShellInit) {
     }
     const copy = t.closest && t.closest("[data-copy]");
     if (copy) {
-      const src = copy.dataset.copyFrom && document.getElementById(copy.dataset.copyFrom);
-      krillCopyToClip(src ? src.value : copy.dataset.copy, copy.dataset.copyLabel || copy.getAttribute("aria-label") || "");
+      krillCopyToClip(copy.dataset.copy);
       return;
     }
     const reveal = t.closest && t.closest("[data-reveal]");
@@ -1083,22 +1206,38 @@ window.krillPalette = function (open) {
   document.body.classList.toggle("has-palette", open);
   const input = pal.querySelector("input");
   if (open) {
+    window.__krillPaletteFrom = document.activeElement;
+    pal.querySelector("#palette-results").replaceChildren();
     input.value = "";
     input.focus();
     if (window.htmx) htmx.trigger(input, "palette-open");
-  } else if (window.__krillPaletteFrom) {
-    try { window.__krillPaletteFrom.focus(); } catch (_) { /* gone */ }
+  } else {
+    window.__krillPaletteFrom?.focus({ preventScroll: true });
+    window.__krillPaletteFrom = null;
   }
-  window.__krillPaletteFrom = open ? document.activeElement : null;
 };
+// During the debounce interval Enter must not activate the previous query.
+document.addEventListener("input", e => {
+  if (e.target.matches("#palette input")) document.getElementById("palette-results").replaceChildren();
+});
+document.addEventListener("htmx:beforeSwap", e => {
+  if (e.target.id === "palette-results" && e.detail.requestConfig.parameters.q !== document.querySelector("#palette input").value) e.preventDefault();
+});
 // Arrow keys move through the results, Enter opens the selected one.
 document.addEventListener("keydown", function (e) {
   const pal = document.getElementById("palette");
-  if (!pal || pal.hidden || (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter")) return;
-  const items = Array.from(pal.querySelectorAll(".palette-groups a, .palette-groups .palette-item"));
-  if (!items.length) return;
-  let i = items.findIndex(function (a) { return a.getAttribute("aria-selected") === "true"; });
+  if (!pal || pal.hidden || !pal.contains(e.target) || e.isComposing) return;
+  const items = Array.from(pal.querySelectorAll('[role="option"]'));
+  const input = pal.querySelector("input");
+  if (e.key === "Tab") {
+    if (e.shiftKey && e.target === input) { e.preventDefault(); (items.at(-1) || input).focus(); }
+    else if (!e.shiftKey && e.target === (items.at(-1) || input)) { e.preventDefault(); input.focus(); }
+    return;
+  }
+  if (!items.length || !["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
+  let i = items.findIndex(a => a.getAttribute("aria-selected") === "true");
   if (e.key === "Enter") {
+    if (e.target !== input) return;
     e.preventDefault();
     const a = items[i < 0 ? 0 : i];
     krillPalette(false);
@@ -1106,12 +1245,15 @@ document.addEventListener("keydown", function (e) {
     return;
   }
   e.preventDefault();
+  if (e.target !== input) i = items.indexOf(e.target);
   i = e.key === "ArrowDown" ? Math.min(items.length - 1, i + 1) : Math.max(0, i - 1);
+  if (e.target !== input) items[i].focus();
   items.forEach(function (a, j) { a.setAttribute("aria-selected", String(j === i)); });
   items[i].scrollIntoView({ block: "nearest" });
 });
 document.addEventListener("htmx:afterSwap", function (e) {
   if (e.target && e.target.id === "palette-results") {
+    e.target.scrollTop = 0;
     const first = e.target.querySelector("a, .palette-item");
     if (first) first.setAttribute("aria-selected", "true");
   }
@@ -1124,7 +1266,7 @@ function krillSyncBodyClass() {
   const m = document.getElementById("k-frame");
   if (!m) return;
   const want = (m.dataset.body || "").split(" ").filter(Boolean);
-  ["page", "has-sheet", "is-canvas"].forEach(function (c) {
+  ["page", "auth-page", "has-sheet", "is-canvas"].forEach(function (c) {
     document.body.classList.toggle(c, want.indexOf(c) >= 0);
   });
 }
@@ -1167,13 +1309,23 @@ function krillShellEnhance() {
   krillSyncBodyClass();
   krillModeName();
   krillSheetSize();
+  const jump = document.querySelector(".sheet .jump");
+  if (jump && !jump.__krillMounted) {
+    jump.__krillMounted = true;
+    const measure = () => {
+      const height = getComputedStyle(jump).position === "sticky" ? jump.offsetHeight : 0;
+      jump.closest(".sheet")?.style.setProperty("--jump-height", (height + 8) + "px");
+    };
+    measure();
+    new ResizeObserver(measure).observe(jump);
+  }
   document.querySelectorAll("[data-toast-auto]").forEach(function (el) {
     el.removeAttribute("data-toast-auto");
     krillToastLater(el);
   });
   document.querySelectorAll("form").forEach(function (f) { if (f.querySelector("[data-when]")) krillSyncWhen(f); });
   const pal = document.getElementById("palette");
-  if (pal && pal.hidden) document.body.classList.remove("has-palette");
+  if (!pal || pal.hidden) document.body.classList.remove("has-palette");
 }
 
 // ── Wired maps: the environment canvas, the nodes lanes and the topology ──
@@ -1347,7 +1499,7 @@ function mountWiredMap(map) {
   };
   const scope = map.closest("main") || document;
   const chips = Array.from(scope.querySelectorAll(".chip[data-node]"));
-  let pinned = null, hovered = null;
+  let pinned = chips.find(c => c.getAttribute("aria-pressed") === "true")?.dataset.node, hovered = null;
   const light = function (target) {
     hovered = target;
     const node = hovered && hovered.dataset.node ? hovered.dataset.node : (!hovered && pinned) || null;
@@ -1458,6 +1610,8 @@ function mountWiredMap(map) {
       zoom = Math.max(0.3, Math.min(1, (cw - 48) / w, ch / h));
       px = Math.max(24, (cw - w * zoom) / 2);
       py = top + Math.max(0, (ch - h * zoom) / 2);
+      const system = map.querySelector(".grp.is-target");
+      if (system && h * zoom > ch) py = top - system.offsetTop * zoom;
       apply(true);
     };
     map.__krillFit = fit;

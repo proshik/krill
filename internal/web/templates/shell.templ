@@ -33,6 +33,7 @@ templ docHead(title string) {
 	}
 	<link rel="stylesheet" href="/static/xterm.css"/>
 	<link rel="stylesheet" href={ "/static/app.css?v=" + web.AssetVersion }/>
+	<meta name="htmx-config" content='{ "refreshOnHistoryMiss": true }'/>
 	<script src="/static/htmx.min.js"></script>
 	<script defer src={ "/static/app.js?v=" + web.AssetVersion }></script>
 }
@@ -52,6 +53,7 @@ templ Page(s Shell) {
 			<div id="k-frame" hidden data-body={ bodyClass(s) }></div>
 			@ui.Sprite()
 			@bar(s)
+			<div class="nav-progress" role="status" hidden>{ i18n.T(ctx, "common.loading") }</div>
 			{ children... }
 			@confirmDialog()
 			@toasts()
@@ -69,6 +71,8 @@ templ AuthPage(title string) {
 			@docHead(i18n.Sentence(title))
 		</head>
 		<body class="auth-page" hx-boost="true" hx-headers={ assetHeaders() }>
+			<div id="k-frame" hidden data-body="auth-page"></div>
+			<div class="nav-progress" role="status" hidden>{ i18n.T(ctx, "common.loading") }</div>
 			@ui.Sprite()
 			<main class="auth-wrap">
 				<div class="auth">
@@ -85,7 +89,7 @@ templ AuthPage(title string) {
 }
 
 templ toasts() {
-	<div class="toasts" id="toasts" aria-live="polite">
+	<div class="toasts" id="toasts" aria-live="polite" data-copied={ i18n.T(ctx, "common.copied") } data-copy-error={ i18n.T(ctx, "common.copy_error") } data-load-error={ i18n.T(ctx, "common.load_error") }>
 		if f := flash.From(ctx); f != nil {
 			<div class={ "toast", "toast--" + toastKind(f.Kind) } role="status" data-toast-auto>
 				@ui.Sig(toastKind(f.Kind))
@@ -119,7 +123,7 @@ templ bar(s Shell) {
 			@orgCrumb(s)
 			if s.Env != nil {
 				<span class="sep" aria-hidden="true">/</span>
-				<a class="crumb" href={ templ.SafeURL(projectURL(s.Org.ID, s.Env.Project.ID)) }>{ s.Env.Project.Name }</a>
+				<span class="crumb">{ s.Env.Project.Name }</span>
 				@envPicker(s)
 			}
 		</nav>
@@ -129,11 +133,11 @@ templ bar(s Shell) {
 					<a href={ templ.SafeURL(t.Href) } { ariaCurrent(t.Key == s.Tab, "page")... }>{ t.Label }</a>
 				}
 				<span class="tabs-sep">{ s.Org.Name }</span>
-				for _, t := range orgTabs(ctx, s.Org.ID, s.Role) {
+				for _, t := range OrgTabs(ctx, s.Org.ID, s.Role) {
 					<a class="tab--org" href={ templ.SafeURL(t.Href) }>{ t.Label }</a>
 				}
 			} else {
-				for _, t := range orgTabs(ctx, s.Org.ID, s.Role) {
+				for _, t := range OrgTabs(ctx, s.Org.ID, s.Role) {
 					<a href={ templ.SafeURL(t.Href) } { ariaCurrent(t.Key == currentOrgTab(ctx, s), "page")... }>
 						{ t.Label }
 						if t.Key == "settings" && auth.IsInstanceAdmin(ctx) && nav.UpdateAvailable(ctx) != "" {
@@ -144,7 +148,7 @@ templ bar(s Shell) {
 			}
 		</nav>
 		<div class="bar-end">
-			<button type="button" class="pill pill--search" data-palette-open aria-haspopup="dialog">
+			<button type="button" class="pill pill--search" data-palette-open aria-haspopup="dialog" aria-label={ i18n.T(ctx, "palette.search") }>
 				@ui.Icon("i-search")
 				<span>{ i18n.T(ctx, "palette.search") }</span>
 				<kbd>⌘K</kbd>
@@ -155,7 +159,7 @@ templ bar(s Shell) {
 				<span data-choice="light">{ i18n.T(ctx, "mode.light") }</span>
 				<span data-choice="dark">{ i18n.T(ctx, "mode.dark") }</span>
 			</button>
-			if isAdmin(s.Role) {
+			if isAdmin(s.Role) && !s.HideCreate {
 				if s.Env != nil {
 					<a class="btn btn--primary" href={ templ.SafeURL(envURL(s.Org.ID, s.Env.Project.ID, s.Env.Env.ID) + "?new=app") } aria-label={ i18n.T(ctx, "project.new_app") }>
 						@ui.Icon("i-plus")
@@ -179,7 +183,7 @@ templ bar(s Shell) {
 		// environment's); on narrow screens they stay in the bar's menu.
 		<nav class="orgrow" aria-label={ i18n.T(ctx, "nav.org_tabs") }>
 			<span class="orgrow-name">{ s.Org.Name }</span>
-			for _, t := range orgTabs(ctx, s.Org.ID, s.Role) {
+			for _, t := range OrgTabs(ctx, s.Org.ID, s.Role) {
 				<a href={ templ.SafeURL(t.Href) }>
 					{ t.Label }
 					if t.Key == "settings" && auth.IsInstanceAdmin(ctx) && nav.UpdateAvailable(ctx) != "" {
@@ -203,7 +207,7 @@ templ orgCrumb(s Shell) {
 		</summary>
 		<div class="envmenu envmenu--org">
 			<div class="envmenu-group" role="group" aria-label={ i18n.T(ctx, "nav.org_sections") }>
-				for _, t := range orgTabs(ctx, s.Org.ID, s.Role) {
+				for _, t := range OrgTabs(ctx, s.Org.ID, s.Role) {
 					<a href={ templ.SafeURL(t.Href) } { ariaCurrent(s.Env == nil && t.Key == currentOrgTab(ctx, s), "page")... }>
 						{ t.Label }
 						if t.Key == "settings" && auth.IsInstanceAdmin(ctx) && nav.UpdateAvailable(ctx) != "" {
@@ -260,7 +264,7 @@ templ palette(s Shell) {
 				aria-label={ i18n.T(ctx, "palette.search") }
 				aria-controls="palette-results"
 				hx-get={ orgURL(s.Org.ID) + "/search" }
-				hx-trigger="input changed delay:120ms, palette-open"
+				hx-trigger="input delay:120ms, palette-open"
 				hx-target="#palette-results"
 				hx-swap="innerHTML"
 				hx-sync="this:replace"

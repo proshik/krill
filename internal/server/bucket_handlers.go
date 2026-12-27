@@ -271,7 +271,7 @@ func (s *Server) bucketDetail(w http.ResponseWriter, r *http.Request) {
 		appName[l.ApplicationID] = l.AppName
 	}
 	for _, id := range order {
-		v.Users = append(v.Users, templates.UsedBy{Name: appName[id], Href: envURL(c.Org.ID, c.Project.ID, c.Env.ID) + "/apps/" + strconv.FormatInt(id, 10) + "?tab=variables", Note: strings.Join(vars[id], ", ")})
+		v.Users = append(v.Users, templates.UsedBy{Name: appName[id], Href: usedByAppURL(ctx, envURL(c.Org.ID, c.Project.ID, c.Env.ID)+"/apps/"+strconv.FormatInt(id, 10)), Note: strings.Join(vars[id], ", ")})
 	}
 	if c.Role == "owner" || c.Role == "admin" {
 		dests, err := s.q.ListDestinationsByOrg(ctx, c.Org.ID)

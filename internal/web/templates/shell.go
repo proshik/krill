@@ -22,7 +22,8 @@ type Shell struct {
 	// "topology", "monitoring", "settings") or, with Env set, an environment tab
 	// key ("canvas", "databases", "settings"). Empty derives the org tab from
 	// the request path.
-	Tab string
+	Tab        string
+	HideCreate bool
 	// Env switches the bar to the environment variant.
 	Env *EnvBar
 	// Body is the body class: "page" (a document page), "is-canvas" (the
@@ -62,10 +63,10 @@ func envURL(orgID, projID, envID int64) string {
 	return projectURL(orgID, projID) + "/environments/" + itoa(envID)
 }
 
-// orgTabs lists the organization tabs the viewer may open. Instance-wide pages
+// OrgTabs lists the organization tabs the viewer may open. Instance-wide pages
 // (nodes, monitoring) are shown to instance operators only and topology to
 // organization admins, matching the route gates.
-func orgTabs(ctx context.Context, orgID int64, role string) []OrgTab {
+func OrgTabs(ctx context.Context, orgID int64, role string) []OrgTab {
 	base := orgURL(orgID)
 	tabs := []OrgTab{
 		{"projects", i18n.T(ctx, "nav.projects"), base},
@@ -153,10 +154,10 @@ type SettingsGroup struct {
 	You   bool // the group of the person's own account: ends with sign out
 }
 
-// settingsGroups lists the settings pages the viewer may open, grouped as the
+// SettingsGroups lists the settings pages the viewer may open, grouped as the
 // sub-navigation shows them. Notifications and the organization's write pages
 // follow the route gates: admins only; the instance pages are for operators.
-func settingsGroups(ctx context.Context, orgID int64, role string) []SettingsGroup {
+func SettingsGroups(ctx context.Context, orgID int64, role string) []SettingsGroup {
 	base := orgURL(orgID)
 	org := []OrgTab{{"overview", i18n.T(ctx, "settings.overview"), base + "/settings"}}
 	org = append(org, OrgTab{"members", i18n.T(ctx, "nav.members"), base + "/members"})

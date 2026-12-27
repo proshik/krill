@@ -194,8 +194,8 @@ func topoView(ctx context.Context, orgID int64, g topology.Graph, project string
 		if n.ID == "ingress" {
 			lane.Ingress = true
 		} else if n.ID != "unplaced" {
-			if auth.IsInstanceAdmin(ctx) { // the Nodes page is theirs only
-				lane.Href = "/orgs/" + strconv.FormatInt(orgID, 10) + "/nodes#node-" + n.Name
+			if auth.IsInstanceAdmin(ctx) && n.ID != "" { // the Nodes page is theirs only
+				lane.Href = "/orgs/" + strconv.FormatInt(orgID, 10) + "/nodes#swarm-" + n.ID
 			}
 			if n.State == "ready" {
 				lane.StateKind, lane.StateText = "ok", i18n.T(ctx, "nodes.state_ready")

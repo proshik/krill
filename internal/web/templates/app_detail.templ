@@ -592,6 +592,7 @@ templ deploymentLog(c AppCtx, dep db.Deployment) {
 		</div>
 		<div
 			class="term"
+			hx-history="false"
 			data-term-log={ c.base() + "/deployments/" + itoa(dep.ID) + "/logs" }
 			data-i18n-closed={ i18n.T(ctx, "term.log_closed") }
 			data-i18n-empty={ i18n.T(ctx, "term.log_empty") }
@@ -608,7 +609,7 @@ templ logsTab(c AppCtx) {
 
 // logViewer is the structured log viewer bound to a log WebSocket.
 templ logViewer(wsPath string) {
-	<section class="sec" data-logs={ wsPath } data-empty={ i18n.T(ctx, "log.empty") } data-waiting={ i18n.T(ctx, "log.waiting") } data-error={ i18n.T(ctx, "log.error") } aria-labelledby="lg-h">
+	<section class="sec" hx-history="false" data-logs={ wsPath } data-empty={ i18n.T(ctx, "log.empty") } data-waiting={ i18n.T(ctx, "log.waiting") } data-error={ i18n.T(ctx, "log.error") } aria-labelledby="lg-h">
 		<div class="sec-head">
 			<h3 id="lg-h">{ i18n.T(ctx, "log.runtime") }</h3>
 			<div class="sec-keys" role="group" aria-label={ i18n.T(ctx, "log.level") }>
@@ -644,6 +645,7 @@ templ terminalTab(c AppCtx) {
 		<p id="term-status" class="hint" aria-live="polite"></p>
 		<div
 			class="term"
+			hx-history="false"
 			data-term-ws={ c.base() + "/terminal/ws" }
 			data-i18n-connecting={ i18n.T(ctx, "term.connecting") }
 			data-i18n-ended={ i18n.T(ctx, "term.ended") }

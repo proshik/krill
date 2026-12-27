@@ -76,7 +76,7 @@ func (s *Server) addAppPort(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("app port published", "app_id", c.App.ID, "host_port", hostPort, "container_port", containerPort, "protocol", protocol)
 	s.flashOK(w, r, "flash.ok.port_added")
-	http.Redirect(w, r, appURL(c)+"?tab=advanced", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-ports", http.StatusSeeOther)
 }
 
 // deleteAppPort removes a published port. It stops being published on the next
@@ -97,7 +97,7 @@ func (s *Server) deleteAppPort(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("app port removed", "app_id", c.App.ID, "port_id", p.ID, "host_port", p.HostPort)
 	s.flashOK(w, r, "flash.ok.port_removed")
-	http.Redirect(w, r, appURL(c)+"?tab=advanced", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-ports", http.StatusSeeOther)
 }
 
 // loadPort parses {portID} and verifies it belongs to the given application

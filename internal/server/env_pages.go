@@ -228,7 +228,7 @@ func (s *Server) canvasFor(ctx context.Context, o db.Organization, role string, 
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].Key < all[j].Key })
 	v.Plane = topology.LayoutCanvas(d.view, all)
-	v.Empty = len(d.apps) == 0 && len(all) == 0
+	v.Empty = len(d.apps) == 0 && len(all) == 0 && len(d.view.Systems) == 0
 
 	// Apps.
 	appIDs := make([]int64, 0, len(d.apps))
@@ -346,7 +346,7 @@ func (s *Server) canvasFor(ctx context.Context, o db.Organization, role string, 
 		}
 	}
 	for _, n := range nodes {
-		if !operator && count[n.ID] == 0 {
+		if len(v.Cards) == 0 || (!operator && count[n.ID] == 0) {
 			continue
 		}
 		name := nodeDisplayName(n, labels)
@@ -356,7 +356,9 @@ func (s *Server) canvasFor(ctx context.Context, o db.Organization, role string, 
 	if s.cloner != nil {
 		if notice, err := s.q.EnvironmentCloneNotice(ctx, &env.ID); err == nil {
 			v.Cloned, v.ClonePending = notice.Cloned, notice.Pending
-			v.SettingsURL = base + "/settings"
+			if isAdminRole(role) {
+				v.SettingsURL = base + "/settings"
+			}
 		} else {
 			slog.Warn("canvasFor: clone notice lookup failed", "environment_id", env.ID)
 		}
@@ -411,6 +413,13 @@ func engineLabel(engine string) string {
 
 func isAdminRole(role string) bool { return role == "owner" || role == "admin" }
 
+func usedByAppURL(ctx context.Context, base string) string {
+	if auth.RoleOf(ctx).AtLeast(auth.RoleAdmin) {
+		return base + "?tab=variables"
+	}
+	return base
+}
+
 // projectPage renders a project's environment as the canvas (the first
 // environment when the path names none), with the new-app sheet on ?new=app.
 func (s *Server) projectPage(w http.ResponseWriter, r *http.Request) {
@@ -454,6 +463,7 @@ func (s *Server) projectPage(w http.ResponseWriter, r *http.Request) {
 	shell := s.envShell(r.Context(), o, role, p, active, envs, p.Name+", "+active.Name, "canvas", body)
 	d := s.loadEnvData(r.Context(), o.ID, p.ID, active)
 	cv := s.canvasFor(r.Context(), o, role, p, active, d, "", newApp)
+	shell.HideCreate = cv.Empty || newApp
 	s.markPending(r.Context(), &cv, d.apps)
 	if !newApp {
 		renderPanel(w, r, templates.EnvCanvas(shell, cv))
@@ -500,7 +510,7 @@ func (s *Server) envDatabasesPage(w http.ResponseWriter, r *http.Request) {
 	for _, sy := range append(d.view.Systems, d.view.Ungrouped) {
 		for _, rv := range sy.Resources {
 			for _, id := range rv.Users {
-				users[rv.Key] = append(users[rv.Key], templates.UsedBy{Name: appName[id], Href: base + "/apps/" + strconv.FormatInt(id, 10) + "?tab=variables"})
+				users[rv.Key] = append(users[rv.Key], templates.UsedBy{Name: appName[id], Href: usedByAppURL(ctx, base+"/apps/"+strconv.FormatInt(id, 10))})
 			}
 		}
 	}

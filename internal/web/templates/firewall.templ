@@ -20,6 +20,7 @@ type ControlPlaneFirewall struct {
 
 // FirewallNode is one node's firewall as read from the host on this render.
 type FirewallNode struct {
+	SwarmID      string
 	Name         string
 	ControlPlane bool
 	Managed      bool // worker: Krill recorded a confirmed lockdown
@@ -115,7 +116,11 @@ templ Firewall(org db.Organization, role string, nodes []FirewallNode, cp Contro
 			<ul class="fw">
 				for _, n := range nodes {
 					<li class="fw-node">
-						<a class="run-node" href={ templ.SafeURL(orgURL(org.ID) + "/nodes#node-" + n.Name) }>{ n.Name }</a>
+						if n.SwarmID != "" {
+							<a class="run-node" href={ templ.SafeURL(orgURL(org.ID) + "/nodes#swarm-" + n.SwarmID) }>{ n.Name }</a>
+						} else {
+							<span class="run-node">{ n.Name }</span>
+						}
 						@firewallBadge(n.State)
 						<span class="run-meta">{ firewallNet(n) }</span>
 						for _, d := range n.Drift {

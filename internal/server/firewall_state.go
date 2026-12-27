@@ -32,6 +32,11 @@ func workerCheckKey(id int64) string { return "node-" + strconv.FormatInt(id, 10
 // likely (only the known nodes are checked), and an unbound ruleset is the
 // safe direction.
 func (s *Server) swarmAddrs(ctx context.Context) (cp net.IP, byNode map[string]net.IP, all []net.IP) {
+	cp, byNode, all, _ = s.swarmSnapshot(ctx)
+	return cp, byNode, all
+}
+
+func (s *Server) swarmSnapshot(ctx context.Context) (cp net.IP, byNode map[string]net.IP, all []net.IP, live []docker.SwarmNode) {
 	if s.cfg.AdvertiseAddr != "" {
 		if ips, err := resolveHostIPs(ctx, s.cfg.AdvertiseAddr); err == nil && len(ips) > 0 {
 			cp = ips[0]
@@ -48,14 +53,16 @@ func (s *Server) swarmAddrs(ctx context.Context) (cp net.IP, byNode map[string]n
 		if cp != nil {
 			all = []net.IP{cp}
 		}
-		return cp, byNode, all
+		return cp, byNode, all, nil
 	}
 	nodes, err := s.engine.Nodes(ctx)
 	if err != nil {
 		slog.Warn("firewall: list swarm nodes for their addresses failed", "err", err)
+	} else {
+		live = nodes
 	}
 	byNode, all = swarmAddrSet(cp, nodes, err)
-	return cp, byNode, all
+	return cp, byNode, all, live
 }
 
 // swarmAddrSet maps nodes to their swarm addresses and returns the full list
@@ -161,7 +168,18 @@ func classifyFirewall(h firewall.Host, expectedID string, managed bool) (string,
 // parallel and bounded by firewallStatusTimeout per node.
 func (s *Server) firewallNodes(r *http.Request, rows []db.ClusterNode) []templates.FirewallNode {
 	ctx := r.Context()
-	cpAddr, byNode, all := s.swarmAddrs(ctx)
+	cpAddr, byNode, all, live := s.swarmSnapshot(ctx)
+	// The control plane is not a cluster_nodes row. With several managers
+	// even the leader is not necessarily the local host.
+	var managers []string
+	workers := make(map[string]bool)
+	for _, n := range live {
+		if n.Role == "manager" || n.Leader {
+			managers = append(managers, n.ID)
+		} else {
+			workers[n.ID] = true
+		}
+	}
 	ips, ipErr := s.clusterIPs(r)
 	panelRow, panelErr := s.panelRow(ctx)
 	checks := map[string]time.Time{}
@@ -175,6 +193,7 @@ func (s *Server) firewallNodes(r *http.Request, rows []db.ClusterNode) []templat
 
 	type job struct {
 		key     string
+		swarmID string
 		name    string
 		runner  firewall.Runner
 		addr    net.IP
@@ -194,9 +213,15 @@ func (s *Server) firewallNodes(r *http.Request, rows []db.ClusterNode) []templat
 			cp.baseOK = true
 		}
 	}
+	if len(managers) == 1 {
+		cp.swarmID = managers[0]
+	}
 	jobs = append(jobs, cp)
 	for _, n := range rows {
 		j := job{key: workerCheckKey(n.ID), name: n.Name, addr: byNode[n.SwarmNodeID], managed: n.FirewallManaged}
+		if workers[n.SwarmNodeID] {
+			j.swarmID = n.SwarmNodeID
+		}
 		if rr, err := firewallRunner(n); err == nil {
 			j.runner = rr
 		}
@@ -210,7 +235,7 @@ func (s *Server) firewallNodes(r *http.Request, rows []db.ClusterNode) []templat
 	out := make([]templates.FirewallNode, len(jobs))
 	var wg sync.WaitGroup
 	for i, j := range jobs {
-		out[i] = templates.FirewallNode{Name: j.name, ControlPlane: j.key == controlPlaneCheckKey, Managed: j.managed}
+		out[i] = templates.FirewallNode{SwarmID: j.swarmID, Name: j.name, ControlPlane: j.key == controlPlaneCheckKey, Managed: j.managed}
 		if t, ok := checks[j.key]; ok {
 			out[i].LastOK = t
 		}

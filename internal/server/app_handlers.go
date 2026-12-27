@@ -170,7 +170,7 @@ func (s *Server) setAppRegistry(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("application registry set", "app_id", c.App.ID, "registry_id", registryID)
 	s.flashOK(w, r, "flash.ok.registry_updated")
-	http.Redirect(w, r, appURL(c), http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-source", http.StatusSeeOther)
 }
 
 // setAppGitCredential selects (or clears) the git credential used to clone a
@@ -201,7 +201,7 @@ func (s *Server) setAppGitCredential(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("application git credential set", "app_id", c.App.ID, "git_credential_id", gcID)
 	s.flashOK(w, r, "flash.ok.gitcred_updated")
-	http.Redirect(w, r, appURL(c), http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-source", http.StatusSeeOther)
 }
 
 var buildArgKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -260,7 +260,7 @@ func (s *Server) saveBuild(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("application build settings saved", "app_id", c.App.ID)
 	s.flashOK(w, r, "flash.ok.build_saved")
-	http.Redirect(w, r, appURL(c)+"?tab=advanced", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-source", http.StatusSeeOther)
 }
 
 // reconcilePlacementLabels makes the per-app krill.place.<appID> node label
@@ -376,7 +376,7 @@ func (s *Server) savePlacement(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.flashOK(w, r, "flash.ok.placement_saved")
 	}
-	http.Redirect(w, r, appURL(c)+"?tab=advanced", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-place", http.StatusSeeOther)
 }
 
 // appTab maps a requested tab onto the sheet's tabs. The names of the
@@ -1092,7 +1092,7 @@ func (s *Server) saveAdvanced(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("advanced settings updated", "app_id", c.App.ID, "app_name", c.App.Name)
 	s.flashOK(w, r, "flash.ok.advanced_saved")
-	http.Redirect(w, r, appURL(c)+"?tab=advanced", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-res", http.StatusSeeOther)
 }
 
 func nilIfEmpty(s string) *string {

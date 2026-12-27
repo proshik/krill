@@ -1,13 +1,12 @@
 package server
 
 import (
-	"context"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/proshik/krill/internal/auth"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/web/i18n"
 	"github.com/proshik/krill/internal/web/templates"
@@ -65,42 +64,45 @@ func (s *Server) orgSearch(w http.ResponseWriter, r *http.Request) {
 	byName := func(ids []int64) {
 		sort.SliceStable(ids, func(i, j int) bool { return ix.appByID[ids[i]].Name < ix.appByID[ids[j]].Name })
 	}
-	capped := func(ids []int64) []int64 {
-		if len(ids) > paletteMax {
-			return ids[:paletteMax]
-		}
-		return ids
-	}
+	var actions []templates.PaletteItem
 	var envID int64 = -1
 	var envApps, orgApps []int64
 	if id, err := strconv.ParseInt(r.URL.Query().Get("env"), 10, 64); err == nil {
 		if _, ok := ix.envs[id]; ok {
 			envID = id
+			envBase := ix.envURL(envID)
+			if admin {
+				for _, it := range []templates.PaletteItem{
+					{Label: i18n.T(ctx, "project.new_app"), Href: envBase + "?new=app", Glyph: "i-plus"},
+					{Label: i18n.T(ctx, "db.new"), Href: envBase + "/databases?new=database", Glyph: "i-plus"},
+					{Label: i18n.T(ctx, "bucket.new"), Href: envBase + "/databases?new=bucket", Glyph: "i-plus"},
+				} {
+					if match(it.Label) {
+						actions = append(actions, it)
+					}
+				}
+			}
 			for _, a := range ix.apps {
 				if a.EnvironmentID == id && match(a.Name) {
 					envApps = append(envApps, a.ID)
 				}
 			}
 			byName(envApps)
-			envApps = capped(envApps)
+			envApps = envApps[:min(len(envApps), paletteMax-len(actions))]
 		}
 	}
 	if q != "" {
 		for _, a := range ix.apps {
-			if match(a.Name, ix.envLabel(a.EnvironmentID)) {
+			if !slices.Contains(envApps, a.ID) && match(a.Name, ix.envLabel(a.EnvironmentID)) {
 				orgApps = append(orgApps, a.ID)
 			}
 		}
 		byName(orgApps)
-		orgApps = capped(orgApps)
+		orgApps = orgApps[:min(len(orgApps), paletteMax)]
 	}
 	var shown []indexApp
-	seen := map[int64]bool{}
-	for _, id := range append(append([]int64{}, envApps...), orgApps...) {
-		if !seen[id] {
-			seen[id] = true
-			shown = append(shown, ix.appByID[id])
-		}
+	for _, id := range slices.Concat(envApps, orgApps) {
+		shown = append(shown, ix.appByID[id])
 	}
 	s.liveIndexStatuses(ctx, shown)
 	live := map[int64]indexApp{}
@@ -118,19 +120,7 @@ func (s *Server) orgSearch(w http.ResponseWriter, r *http.Request) {
 
 	// The environment the palette was opened in.
 	if envID >= 0 {
-		g := templates.PaletteGroup{Title: ix.envLabel(envID)}
-		envBase := ix.envURL(envID)
-		if admin {
-			for _, it := range []templates.PaletteItem{
-				{Label: i18n.T(ctx, "project.new_app"), Href: envBase + "?new=app", Glyph: "i-plus"},
-				{Label: i18n.T(ctx, "db.new"), Href: envBase + "/databases?new=database", Glyph: "i-plus"},
-				{Label: i18n.T(ctx, "bucket.new"), Href: envBase + "/databases?new=bucket", Glyph: "i-plus"},
-			} {
-				if match(it.Label) {
-					g.Items = append(g.Items, it)
-				}
-			}
-		}
+		g := templates.PaletteGroup{Title: ix.envLabel(envID), Items: actions}
 		for _, id := range envApps {
 			g.Items = append(g.Items, appItem(id))
 		}
@@ -186,7 +176,7 @@ func (s *Server) orgSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, sy := range syss {
 			if _, ok := ix.envs[sy.EnvironmentID]; ok {
-				g.Items = append(g.Items, templates.PaletteItem{Label: sy.Name, Sub: ix.envLabel(sy.EnvironmentID), Href: ix.envURL(sy.EnvironmentID), Glyph: "i-app"})
+				g.Items = append(g.Items, templates.PaletteItem{Label: sy.Name, Sub: ix.envLabel(sy.EnvironmentID), Href: ix.envURL(sy.EnvironmentID) + "#system-" + strconv.FormatInt(sy.ID, 10), Glyph: "i-app"})
 			}
 		}
 		add(g)
@@ -208,6 +198,11 @@ func (s *Server) orgSearch(w http.ResponseWriter, r *http.Request) {
 	// Projects and environments.
 	{
 		g := templates.PaletteGroup{Title: i18n.T(ctx, "nav.projects")}
+		for _, p := range ix.projects {
+			if p.EnvCount == 0 && match(p.Name) {
+				g.Items = append(g.Items, templates.PaletteItem{Label: p.Name, Sub: i18n.T(ctx, "project.no_envs"), Href: base + "/projects/" + strconv.FormatInt(p.ID, 10)})
+			}
+		}
 		envs := make([]int64, 0, len(ix.envs))
 		for id := range ix.envs {
 			envs = append(envs, id)
@@ -223,14 +218,16 @@ func (s *Server) orgSearch(w http.ResponseWriter, r *http.Request) {
 
 	// Pages.
 	g := templates.PaletteGroup{Title: i18n.T(ctx, "palette.go_to")}
-	for _, t := range paletteTabs(ctx, base, role) {
+	for _, t := range templates.OrgTabs(ctx, o.ID, role) {
 		if match(t.Label) {
 			g.Items = append(g.Items, templates.PaletteItem{Label: t.Label, Href: t.Href})
 		}
 	}
-	for _, sg := range paletteSettings(ctx, base, role) {
-		if match(sg.Label, i18n.T(ctx, "nav.settings")) {
-			g.Items = append(g.Items, templates.PaletteItem{Label: sg.Label, Sub: i18n.T(ctx, "nav.settings"), Href: sg.Href})
+	for _, group := range templates.SettingsGroups(ctx, o.ID, role) {
+		for _, t := range group.Items {
+			if t.Key != "overview" && match(t.Label, i18n.T(ctx, "nav.settings")) {
+				g.Items = append(g.Items, templates.PaletteItem{Label: t.Label, Sub: i18n.T(ctx, "nav.settings"), Href: t.Href})
+			}
 		}
 	}
 	if match(i18n.T(ctx, "nav.logout")) {
@@ -240,49 +237,4 @@ func (s *Server) orgSearch(w http.ResponseWriter, r *http.Request) {
 		groups = append(groups, g) // not capped: the pages are the palette's map
 	}
 	render(w, r, http.StatusOK, templates.PaletteResults(groups))
-}
-
-type paletteLink struct{ Label, Href string }
-
-// paletteTabs are the organization's tabs, with the bar's gates.
-func paletteTabs(ctx context.Context, base, role string) []paletteLink {
-	out := []paletteLink{
-		{i18n.T(ctx, "nav.projects"), base},
-		{i18n.T(ctx, "nav.dbservers"), base + "/db-servers"},
-	}
-	if auth.IsInstanceAdmin(ctx) {
-		out = append(out, paletteLink{i18n.T(ctx, "nav.nodes"), base + "/nodes"})
-	}
-	if isAdminRole(role) {
-		out = append(out, paletteLink{i18n.T(ctx, "nav.topology"), base + "/topology"})
-	}
-	if auth.IsInstanceAdmin(ctx) {
-		out = append(out, paletteLink{i18n.T(ctx, "nav.monitoring"), base + "/monitoring"})
-	}
-	return append(out, paletteLink{i18n.T(ctx, "nav.settings"), base + "/settings"})
-}
-
-// paletteSettings are the settings pages, with the sub-navigation's gates.
-func paletteSettings(ctx context.Context, base, role string) []paletteLink {
-	out := []paletteLink{
-		{i18n.T(ctx, "nav.members"), base + "/members"},
-		{i18n.T(ctx, "reg.link"), base + "/registries"},
-		{i18n.T(ctx, "gitcred.link"), base + "/git-credentials"},
-		{i18n.T(ctx, "dest.link"), base + "/destinations"},
-		{i18n.T(ctx, "api_tokens.link"), base + "/api-tokens"},
-		{i18n.T(ctx, "settings.password"), base + "/account/password"},
-	}
-	if isAdminRole(role) {
-		out = append(out, paletteLink{i18n.T(ctx, "notif.link"), base + "/notifications"})
-	}
-	if auth.IsInstanceAdmin(ctx) {
-		out = append(out,
-			paletteLink{i18n.T(ctx, "panel.link"), base + "/panel-domain"},
-			paletteLink{i18n.T(ctx, "firewall.link"), base + "/firewall"},
-			paletteLink{i18n.T(ctx, "obs.link"), base + "/observability"},
-			paletteLink{i18n.T(ctx, "sbk.link"), base + "/krill-backups"},
-			paletteLink{i18n.T(ctx, "update.link"), base + "/updates"},
-		)
-	}
-	return out
 }

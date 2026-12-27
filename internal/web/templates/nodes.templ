@@ -60,7 +60,7 @@ templ Nodes(org db.Organization, role string, lanes []NodeLane, newNode bool) {
 						@ui.Icon("i-lock")
 						{ i18n.T(ctx, "firewall.link") }
 					</a>
-					if isAdmin(role) {
+					if isAdmin(role) && !newNode {
 						<a class="btn btn--primary" href={ templ.SafeURL(orgURL(org.ID) + "/nodes?new=node") }>
 							@ui.Icon("i-plus")
 							{ i18n.T(ctx, "nodes.add") }
@@ -74,7 +74,7 @@ templ Nodes(org db.Organization, role string, lanes []NodeLane, newNode bool) {
 				<div class="lanemap" style={ templ.SafeCSS(laneCols(len(lanes))) }>
 					<svg class="wires" aria-hidden="true"></svg>
 					for _, l := range lanes {
-						<section class={ "lane", templ.KV("lane--warn", laneWarn(l)) } id={ "node-" + l.Name } aria-label={ l.Name }>
+						<section class={ "lane", templ.KV("lane--warn", laneWarn(l)) } id={ "swarm-" + l.Node.ID } aria-label={ l.Name }>
 							<header class="lane-head">
 								<div class="lane-title">
 									<h2>{ l.Name }</h2>

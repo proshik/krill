@@ -57,10 +57,10 @@ func TestNodeLanesFindMetricsByNodeID(t *testing.T) {
 	}
 	o, _ := orgSvc.CreateOrg(ctx, u, "NodeMetrics")
 	body := getWithCookie(t, h, "/orgs/"+i64(o.ID)+"/nodes", loginAs(t, q, "nm-op@k.local")).Body.String()
-	lane := func(name string) string {
-		i := strings.Index(body, `id="node-`+name+`"`)
+	lane := func(id string) string {
+		i := strings.Index(body, `id="swarm-`+id+`"`)
 		if i < 0 {
-			t.Fatalf("no lane %s", name)
+			t.Fatalf("no lane %s", id)
 		}
 		end := strings.Index(body[i+1:], `<section class="lane`)
 		if end < 0 {
@@ -68,10 +68,10 @@ func TestNodeLanesFindMetricsByNodeID(t *testing.T) {
 		}
 		return body[i : i+1+end]
 	}
-	if !strings.Contains(lane("beta"), "6.0 GiB") {
+	if !strings.Contains(lane("n2"), "6.0 GiB") {
 		t.Error("worker n2 (label beta, sampled as alpha) lost its metrics")
 	}
-	if strings.Contains(lane("alpha"), "6.0 GiB") {
+	if strings.Contains(lane("n3"), "6.0 GiB") {
 		t.Error("worker n3, labelled alpha, shows another worker's metrics")
 	}
 }

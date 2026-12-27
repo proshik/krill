@@ -119,12 +119,12 @@ func (s *Server) addBackup(w http.ResponseWriter, r *http.Request) {
 		s.reloadBackups()
 	}
 	s.flashOK(w, r, "flash.ok.backup_created")
-	http.Redirect(w, r, s.backURL(r), http.StatusSeeOther)
+	http.Redirect(w, r, s.dbBase(r, ld.ID)+"#backups", http.StatusSeeOther)
 }
 
 // deleteBackup removes a backup config (admin-only).
 func (s *Server) deleteBackup(w http.ResponseWriter, r *http.Request) {
-	b, _, ok := s.loadBackupChain(w, r)
+	b, base, ok := s.loadBackupChain(w, r)
 	if !ok {
 		return
 	}
@@ -138,12 +138,12 @@ func (s *Server) deleteBackup(w http.ResponseWriter, r *http.Request) {
 		s.reloadBackups()
 	}
 	s.flashOK(w, r, "flash.ok.backup_deleted")
-	http.Redirect(w, r, s.backURL(r), http.StatusSeeOther)
+	http.Redirect(w, r, base+"#backups", http.StatusSeeOther)
 }
 
 // toggleBackup pauses or resumes a backup config (admin-only).
 func (s *Server) toggleBackup(w http.ResponseWriter, r *http.Request) {
-	b, _, ok := s.loadBackupChain(w, r)
+	b, base, ok := s.loadBackupChain(w, r)
 	if !ok {
 		return
 	}
@@ -161,13 +161,13 @@ func (s *Server) toggleBackup(w http.ResponseWriter, r *http.Request) {
 		s.reloadBackups()
 	}
 	s.flashOK(w, r, "flash.ok.backup_updated")
-	http.Redirect(w, r, s.backURL(r), http.StatusSeeOther)
+	http.Redirect(w, r, base+"#backups", http.StatusSeeOther)
 }
 
 // runBackupNow triggers an immediate backup run (admin-only). The outcome is
 // recorded on the row's last_status; the handler always redirects.
 func (s *Server) runBackupNow(w http.ResponseWriter, r *http.Request) {
-	b, _, ok := s.loadBackupChain(w, r)
+	b, base, ok := s.loadBackupChain(w, r)
 	if !ok {
 		return
 	}
@@ -185,12 +185,12 @@ func (s *Server) runBackupNow(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("backup run started", "backup_id", b.ID, "db_id", b.LogicalDatabaseID)
 	s.flashOK(w, r, "flash.ok.backup_started")
-	http.Redirect(w, r, s.backURL(r), http.StatusSeeOther)
+	http.Redirect(w, r, base+"#backups", http.StatusSeeOther)
 }
 
 // restoreBackup restores a stored object into the DB (admin-only).
 func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
-	b, _, ok := s.loadBackupChain(w, r)
+	b, base, ok := s.loadBackupChain(w, r)
 	if !ok {
 		return
 	}
@@ -212,7 +212,7 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("backup restore started", "backup_id", b.ID, "db_id", b.LogicalDatabaseID, "key", key)
 	s.flashOK(w, r, "flash.ok.restore_started")
-	http.Redirect(w, r, s.backURL(r), http.StatusSeeOther)
+	http.Redirect(w, r, base+"#backups", http.StatusSeeOther)
 }
 
 // backupObjects renders the stored objects of a backup config (HTMX partial, admin-only).

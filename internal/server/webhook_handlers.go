@@ -122,7 +122,7 @@ func (s *Server) enableAutoDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("auto-deploy enabled", "app_id", c.App.ID)
 	s.flashOK(w, r, "flash.ok.autodeploy_enabled")
-	http.Redirect(w, r, appURL(c)+"?tab=general", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-auto", http.StatusSeeOther)
 }
 
 // disableAutoDeploy turns off the toggle; the secret is kept (the endpoint 404s
@@ -139,7 +139,7 @@ func (s *Server) disableAutoDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("auto-deploy disabled", "app_id", c.App.ID)
 	s.flashOK(w, r, "flash.ok.autodeploy_disabled")
-	http.Redirect(w, r, appURL(c)+"?tab=general", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-auto", http.StatusSeeOther)
 }
 
 // regenerateWebhookSecret rotates the secret (the user must update GitHub).
@@ -157,7 +157,7 @@ func (s *Server) regenerateWebhookSecret(w http.ResponseWriter, r *http.Request)
 	}
 	logFrom(r).Info("webhook secret regenerated", "app_id", c.App.ID)
 	s.flashOK(w, r, "flash.ok.autodeploy_regenerated")
-	http.Redirect(w, r, appURL(c)+"?tab=general", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-auto", http.StatusSeeOther)
 }
 
 // deployHook handles generic CI deploy hooks for image apps.

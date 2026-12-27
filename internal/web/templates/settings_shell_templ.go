@@ -130,7 +130,7 @@ func settingsSubnav(orgID int64, role, current string) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		for _, g := range settingsGroups(ctx, orgID, role) {
+		for _, g := range SettingsGroups(ctx, orgID, role) {
 			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "<h2>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
@@ -192,7 +192,7 @@ func settingsSubnav(orgID int64, role, current string) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			if g.You {
+			if g.You && current != "overview" {
 				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 14, "<form method=\"post\" action=\"/logout\" hx-boost=\"false\"><button type=\"submit\" class=\"subnav-out\">")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err

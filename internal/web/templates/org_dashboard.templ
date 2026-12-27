@@ -25,20 +25,20 @@ type ProjectEnv struct {
 // ClusterNode is one node of the cluster strip (instance operators only).
 type ClusterNode struct {
 	Name      string
-	CPU, Mem  int
+	CPU, Mem  string
 	StateKind string
 	StateText string
 }
 
 templ OrgDashboard(org db.Organization, role string, projects []ProjectCard, cluster []ClusterNode, newProject bool) {
-	@Page(Shell{Title: i18n.Sentence(i18n.T(ctx, "projects.page_title")), Org: org, Role: role, Tab: "projects", Body: dashBody(newProject)}) {
+	@Page(Shell{Title: i18n.Sentence(i18n.T(ctx, "projects.page_title")), Org: org, Role: role, Tab: "projects", Body: dashBody(newProject), HideCreate: newProject || len(projects) == 0}) {
 		<main class="wrap wrap--wide">
 			<div class="page-head"><h1>{ i18n.T(ctx, "projects.title") }</h1></div>
 			if len(projects) == 0 {
 				<div class="empty-card">
 					<p class="empty-title">{ i18n.T(ctx, "projects.empty") }</p>
 					<p class="hint">{ i18n.T(ctx, "projects.empty_hint") }</p>
-					if isAdmin(role) {
+					if isAdmin(role) && !newProject {
 						<a class="btn btn--primary" href={ templ.SafeURL(orgURL(org.ID) + "?new=project") }>
 							@ui.Icon("i-plus")
 							{ i18n.T(ctx, "projects.new") }
@@ -49,17 +49,23 @@ templ OrgDashboard(org db.Organization, role string, projects []ProjectCard, clu
 				<ul class="projects">
 					for _, pc := range projects {
 						<li class="project">
-							<a class="project-main" href={ templ.SafeURL(projectURL(org.ID, pc.Project.ID)) }>
+							<div class="project-main">
 								<span class="mini" aria-hidden="true">
 									for _, k := range pc.Mini {
 										<span class={ "mini-svc", "mini-svc--" + k }></span>
 									}
 								</span>
-								<span class="project-name">{ pc.Project.Name }</span>
+								<h2 class="project-name">
+									if len(pc.Envs) == 0 {
+										<a href={ templ.SafeURL(projectURL(org.ID, pc.Project.ID)) }>{ pc.Project.Name }</a>
+									} else {
+										{ pc.Project.Name }
+									}
+								</h2>
 								if pc.Project.Description != "" {
 									<span class="run-meta project-desc">{ pc.Project.Description }</span>
 								}
-							</a>
+							</div>
 							if len(pc.Envs) == 0 {
 								<p class="empty project-none">{ i18n.T(ctx, "project.no_envs") }</p>
 							} else {
@@ -80,18 +86,30 @@ templ OrgDashboard(org db.Organization, role string, projects []ProjectCard, clu
 			}
 			if len(cluster) > 0 {
 				<section class="nodes-strip" aria-labelledby="cluster-h">
-					<h2 id="cluster-h">{ i18n.T(ctx, "projects.cluster") }</h2>
-					<ul>
-						for _, n := range cluster {
-							<li>
-								<a href={ templ.SafeURL(orgURL(org.ID) + "/nodes#node-" + n.Name) }>
-									<span class="run-node">{ n.Name }</span>
-									<span class="run-meta">{ i18n.Tf(ctx, "projects.node_use", n.CPU, n.Mem) }</span>
-									@ui.State(n.StateKind, n.StateText)
-								</a>
-							</li>
-						}
-					</ul>
+					<header>
+						<h2 id="cluster-h">{ i18n.T(ctx, "projects.cluster") }</h2>
+						<a href={ templ.SafeURL(orgURL(org.ID) + "/nodes") }>{ i18n.T(ctx, "mon.all_nodes") }</a>
+					</header>
+					<table aria-labelledby="cluster-h">
+						<thead>
+							<tr>
+								<th scope="col">{ i18n.T(ctx, "mon.node") }</th>
+								<th scope="col">{ i18n.T(ctx, "mon.cpu") }</th>
+								<th scope="col">{ i18n.T(ctx, "mon.memory") }</th>
+								<th scope="col">{ i18n.T(ctx, "projects.node_state") }</th>
+							</tr>
+						</thead>
+						<tbody>
+							for _, n := range cluster {
+								<tr>
+									<th scope="row">{ n.Name }</th>
+									<td>{ n.CPU }</td>
+									<td>{ n.Mem }</td>
+									<td>@ui.State(n.StateKind, n.StateText)</td>
+								</tr>
+							}
+						</tbody>
+					</table>
 				</section>
 			}
 		</main>

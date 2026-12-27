@@ -101,7 +101,7 @@ func (s *Server) addVolumeBackup(w http.ResponseWriter, r *http.Request) {
 		s.reloadVolumeBackups()
 	}
 	s.flashOK(w, r, "flash.ok.backup_created")
-	http.Redirect(w, r, appURL(c)+"?tab=volumes", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
 }
 
 // deleteVolumeBackup removes a backup config (admin-only).
@@ -120,7 +120,7 @@ func (s *Server) deleteVolumeBackup(w http.ResponseWriter, r *http.Request) {
 		s.reloadVolumeBackups()
 	}
 	s.flashOK(w, r, "flash.ok.backup_deleted")
-	http.Redirect(w, r, appURL(c)+"?tab=volumes", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
 }
 
 // toggleVolumeBackup pauses or resumes a backup config (admin-only).
@@ -143,7 +143,7 @@ func (s *Server) toggleVolumeBackup(w http.ResponseWriter, r *http.Request) {
 		s.reloadVolumeBackups()
 	}
 	s.flashOK(w, r, "flash.ok.backup_updated")
-	http.Redirect(w, r, appURL(c)+"?tab=volumes", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
 }
 
 // runVolumeBackupNow triggers an immediate backup run (admin-only). The run is
@@ -164,7 +164,7 @@ func (s *Server) runVolumeBackupNow(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("volume backup run started", "vb_id", vb.ID)
 	s.flashOK(w, r, "flash.ok.backup_started")
-	http.Redirect(w, r, appURL(c)+"?tab=volumes", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
 }
 
 // restoreVolumeBackup restores a stored object into the volume (admin-only). The
@@ -190,7 +190,7 @@ func (s *Server) restoreVolumeBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	logFrom(r).Info("volume backup restore started", "vb_id", vb.ID, "key", key)
 	s.flashOK(w, r, "flash.ok.restore_started")
-	http.Redirect(w, r, appURL(c)+"?tab=volumes", http.StatusSeeOther)
+	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
 }
 
 // volumeBackupObjects renders the stored objects of a backup config (HTMX partial, admin-only).
