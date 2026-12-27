@@ -26,12 +26,15 @@ func TestShellQuote(t *testing.T) {
 }
 
 func TestRevertScript_DefaultPaths(t *testing.T) {
-	got := revertScript("/usr/local/bin/krill", "/run", "krill.service", "v0.2.0")
+	got := revertScript("/usr/local/bin/krill", "/run", "krill.service")
 	want := `[ -e '/run/krill-update-pending' ] || exit 0; ` +
-		`if [ -e '/usr/local/bin/krill.prev' ]; then mv -f '/usr/local/bin/krill.prev' '/usr/local/bin/krill'; fi; ` +
-		`rm -f '/run/krill-update-pending'; ` +
-		`echo 'v0.2.0' > '/run/krill-update-reverted'; ` +
-		`systemctl reset-failed 'krill.service'; ` +
+		`umask 077; exec 9>>'/run/krill-update.lock'; flock 9 || exit 1; ` +
+		`[ -e '/run/krill-update-pending' ] || exit 0; ` +
+		`mv -f '/run/krill-update-pending' '/run/krill-update-reverting' || exit 1; ` +
+		`if [ ! -f '/usr/local/bin/krill.prev' ] || [ -L '/usr/local/bin/krill.prev' ] || [ -d '/usr/local/bin/krill' ] || ! mv -f '/usr/local/bin/krill.prev' '/usr/local/bin/krill'; then echo revert_failed >&2; ` +
+		`mv -f '/run/krill-update-reverting' '/run/krill-update-revert-failed'; exit 1; fi; ` +
+		`mv -f '/run/krill-update-reverting' '/run/krill-update-reverted' || exit 1; ` +
+		`exec 9>&-; systemctl reset-failed 'krill.service'; ` +
 		`systemctl restart 'krill.service'`
 	if got != want {
 		t.Errorf("revertScript() =\n%s\nwant\n%s", got, want)
@@ -43,12 +46,15 @@ func TestRevertScript_DefaultPaths(t *testing.T) {
 }
 
 func TestRevertScript_QuotesPaths(t *testing.T) {
-	got := revertScript("/opt/it's here/krill", "/var/run dir", "krill.service", "v1.2.3")
+	got := revertScript("/opt/it's here/krill", "/var/run dir", "krill.service")
 	want := `[ -e '/var/run dir/krill-update-pending' ] || exit 0; ` +
-		`if [ -e '/opt/it'\''s here/krill.prev' ]; then mv -f '/opt/it'\''s here/krill.prev' '/opt/it'\''s here/krill'; fi; ` +
-		`rm -f '/var/run dir/krill-update-pending'; ` +
-		`echo 'v1.2.3' > '/var/run dir/krill-update-reverted'; ` +
-		`systemctl reset-failed 'krill.service'; ` +
+		`umask 077; exec 9>>'/var/run dir/krill-update.lock'; flock 9 || exit 1; ` +
+		`[ -e '/var/run dir/krill-update-pending' ] || exit 0; ` +
+		`mv -f '/var/run dir/krill-update-pending' '/var/run dir/krill-update-reverting' || exit 1; ` +
+		`if [ ! -f '/opt/it'\''s here/krill.prev' ] || [ -L '/opt/it'\''s here/krill.prev' ] || [ -d '/opt/it'\''s here/krill' ] || ! mv -f '/opt/it'\''s here/krill.prev' '/opt/it'\''s here/krill'; then echo revert_failed >&2; ` +
+		`mv -f '/var/run dir/krill-update-reverting' '/var/run dir/krill-update-revert-failed'; exit 1; fi; ` +
+		`mv -f '/var/run dir/krill-update-reverting' '/var/run dir/krill-update-reverted' || exit 1; ` +
+		`exec 9>&-; systemctl reset-failed 'krill.service'; ` +
 		`systemctl restart 'krill.service'`
 	if got != want {
 		t.Errorf("revertScript() =\n%s\nwant\n%s", got, want)
@@ -58,20 +64,38 @@ func TestRevertScript_QuotesPaths(t *testing.T) {
 // The script travels to systemd-run as a single `sh -c` argument, so the
 // whole thing is quoted once more; pin that form too.
 func TestRevertScript_QuotedForShell(t *testing.T) {
-	got := shellQuote(revertScript("/usr/local/bin/krill", "/run", "krill.service", "v0.2.0"))
+	got := shellQuote(revertScript("/usr/local/bin/krill", "/run", "krill.service"))
 	want := `'[ -e '\''/run/krill-update-pending'\'' ] || exit 0; ` +
-		`if [ -e '\''/usr/local/bin/krill.prev'\'' ]; then mv -f '\''/usr/local/bin/krill.prev'\'' '\''/usr/local/bin/krill'\''; fi; ` +
-		`rm -f '\''/run/krill-update-pending'\''; ` +
-		`echo '\''v0.2.0'\'' > '\''/run/krill-update-reverted'\''; ` +
-		`systemctl reset-failed '\''krill.service'\''; ` +
+		`umask 077; exec 9>>'\''/run/krill-update.lock'\''; flock 9 || exit 1; ` +
+		`[ -e '\''/run/krill-update-pending'\'' ] || exit 0; ` +
+		`mv -f '\''/run/krill-update-pending'\'' '\''/run/krill-update-reverting'\'' || exit 1; ` +
+		`if [ ! -f '\''/usr/local/bin/krill.prev'\'' ] || [ -L '\''/usr/local/bin/krill.prev'\'' ] || [ -d '\''/usr/local/bin/krill'\'' ] || ! mv -f '\''/usr/local/bin/krill.prev'\'' '\''/usr/local/bin/krill'\''; then echo revert_failed >&2; ` +
+		`mv -f '\''/run/krill-update-reverting'\'' '\''/run/krill-update-revert-failed'\''; exit 1; fi; ` +
+		`mv -f '\''/run/krill-update-reverting'\'' '\''/run/krill-update-reverted'\'' || exit 1; ` +
+		`exec 9>&-; systemctl reset-failed '\''krill.service'\''; ` +
 		`systemctl restart '\''krill.service'\'''`
 	if got != want {
 		t.Errorf("shellQuote(revertScript()) =\n%s\nwant\n%s", got, want)
 	}
 }
 
+// Never fall back to the host's systemctl if a temporary mount is noexec.
+func revertTestEnv(t *testing.T, dir string, commands ...string) []string {
+	t.Helper()
+	for _, name := range commands {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Skipf("requires %s", name)
+		}
+		if err := os.Symlink(path, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return []string{"PATH=" + dir}
+}
+
 // runRevert executes the quoted script the way the timer does (a shell
-// running `sh -c <script>`), with a fake systemctl on PATH that logs its
+// running `sh -c <script>`), with a shell function for systemctl that logs its
 // arguments. It returns what systemctl was asked to do.
 func runRevert(t *testing.T, bin, runDir string) string {
 	t.Helper()
@@ -81,12 +105,9 @@ func runRevert(t *testing.T, bin, runDir string) string {
 	}
 	fake := t.TempDir()
 	log := filepath.Join(fake, "systemctl.log")
-	stub := "#!/bin/sh\necho \"$*\" >> " + shellQuote(log) + "\n"
-	if err := os.WriteFile(filepath.Join(fake, "systemctl"), []byte(stub), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(sh, "-c", "sh -c "+shellQuote(revertScript(bin, runDir, "krill.service", "v0.2.0")))
-	cmd.Env = []string{"PATH=" + fake + string(os.PathListSeparator) + os.Getenv("PATH")}
+	stub := "systemctl() { echo \"$*\" >> " + shellQuote(log) + "; }; "
+	cmd := exec.Command(sh, "-c", shellQuote(sh)+" -c "+shellQuote(stub+revertScript(bin, runDir, "krill.service")))
+	cmd.Env = revertTestEnv(t, fake, "flock", "mv")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("revert script failed: %v: %s", err, out)
 	}
@@ -154,21 +175,73 @@ func TestRevertScript_RunsInShell(t *testing.T) {
 		if _, err := os.Stat(pending); !os.IsNotExist(err) {
 			t.Errorf("pending marker still present (stat err %v)", err)
 		}
-		if got := read(reverted); got != "v0.2.0\n" {
-			t.Errorf("reverted marker = %q, want %q", got, "v0.2.0\n")
+		if got := read(reverted); got != "{}" {
+			t.Errorf("reverted marker = %q, want %q", got, "{}")
 		}
 	})
+}
 
-	t.Run("pending marker without prev still restarts", func(t *testing.T) {
-		_ = os.Remove(reverted)
-		write(bin, "current")
-		write(pending, "{}")
-		calls := runRevert(t, bin, runDir)
-		if !strings.Contains(calls, "restart krill.service") {
-			t.Errorf("systemctl calls = %q, want a restart", calls)
-		}
-		if got := read(bin); got != "current" {
-			t.Errorf("bin = %q, want current", got)
-		}
-	})
+func TestRevertFailureKeepsOperation(t *testing.T) {
+	for _, fault := range []string{"missing", "rename"} {
+		t.Run(fault, func(t *testing.T) {
+			h := newHarness(t)
+			if _, _, err := h.u.StartOperation(t.Context(), updateID, "install", testTag, testAdmission); err != nil {
+				t.Fatal(err)
+			}
+			h.u.wg.Wait()
+			shim := `systemctl() { echo unexpected-systemctl; }; `
+			if fault == "missing" {
+				if err := os.Remove(h.prev); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				shim += `mv() { if [ "$2" = ` + shellQuote(h.prev) + ` ]; then return 1; fi; command mv "$@"; }; `
+			}
+			cmd := exec.CommandContext(t.Context(), "sh", "-c", shim+revertScript(h.bin, h.runDir, testUnit))
+			cmd.Env = revertTestEnv(t, t.TempDir(), "flock", "mv")
+			if out, err := cmd.CombinedOutput(); err == nil || strings.Contains(string(out), "unexpected-systemctl") || !strings.Contains(string(out), "revert_failed") {
+				t.Errorf("restore failure: err=%v output=%q", err, out)
+			}
+			candidate := nextProcess(t, h, testTag)
+			candidate.ConfirmStartup(t.Context())
+			failed := candidate.markerPath("krill-update-revert-failed")
+			var m pendingMarker
+			if err := readJSONMarker(failed, &m); err != nil || m.OperationID != updateID || markerExists(candidate.markerPath(revertedMarkerName)) {
+				t.Fatalf("lost failure marker or reported replacement: %+v %v", m, err)
+			}
+			if op, err := candidate.Operation(updateID); err != nil || op.Status != "unknown" || op.Reason != "revert_failed" {
+				t.Fatalf("failed restore: %+v %v", op, err)
+			}
+			if candidate.InstallerState() != InstallerWait || candidate.Rollback() != ErrPending {
+				t.Fatal("unresolved restore did not fence new work")
+			}
+			if fault == "missing" {
+				writeFile(t, h.prev, oldContent)
+			}
+			lock, err := lockHostUpdates(h.runDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if err := os.Rename(h.prev, h.bin); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(failed, candidate.markerPath(revertedMarkerName)); err != nil {
+				t.Fatal(err)
+			}
+			lock.Close()
+			if calls := runRevert(t, h.bin, h.runDir); calls != "" {
+				t.Fatalf("second restore: %s", calls)
+			}
+			restored := nextProcess(t, h, testCurrent)
+			restored.ConfirmStartup(t.Context())
+			if op, err := restored.Operation(updateID); err != nil || op.Status != "reverted" || op.Reason != "" {
+				t.Fatalf("after repair: %+v %v", op, err)
+			}
+			if err := restored.Start(testTag); err != nil {
+				t.Fatalf("still blocked after repair: %v", err)
+			}
+			restored.wg.Wait()
+		})
+	}
 }

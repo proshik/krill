@@ -180,15 +180,22 @@ and added `KRILL_GATEWAY_ACCESS_LOG` is such a release, even with the access log
 
 ### With the installer
 
-**Wait for any UI update, rollback, restart or recovery to finish first.** `install.sh`
-replaces the binary and removes `krill.prev` without taking the UI update lock. If an old
+**Agree a maintenance window with all operators first.** Prevent new updates and
+rollbacks from the UI and API (including automation) until the installer finishes.
+Check **Settings → Updates** or `krill-cli update status` on the intended instance.
+Wait for any active phase (`downloading`, `verifying`, `backing_up`, `installing`,
+`restarting`), rollback or recovery to finish. A job may already be running before
+any marker or timer exists. Resolve any uncertain operation by ID and check the
+host before proceeding. `install.sh` replaces the binary and removes `krill.prev`
+without taking the managed update lock. If an old
 updater installed only the binary, let the new process confirm startup or let the automatic
 rollback complete (the timer can take 10 minutes). Do not stop the timer or remove markers
 to make the installer run sooner.
 
 On the server, check `systemctl list-units --all 'krill-update-*'` for pending or running
 restart and revert timers and services. Confirm `/run/krill-update-pending`,
-`/run/krill-update-rolledback` and `/run/krill-update-reverted` are absent. Reload **Updates**
+`/run/krill-update-rolledback`, `/run/krill-update-reverting`, `/run/krill-update-revert-failed`
+and `/run/krill-update-reverted` are absent (see [recovery](#recover-a-stalled-update)). Reload **Updates**
 and compare the running version with `/usr/local/bin/krill --version`. If the service is not
 healthy, the versions differ or the outcome is unclear, stop and inspect `journalctl -u krill`
 before proceeding. A binary-only upgrade may still need host changes even if its version is
@@ -215,7 +222,8 @@ releases old by then, so the **Roll back** button disappears until the next upda
 
 ### Rollback
 
-**Automatic:** a UI update arms a 10-minute timer before it restarts. If the new binary has
+**Automatic:** UI and API updates require `flock` (util-linux) and arm a 10-minute
+systemd timer before restarting. If the new binary has
 not taken over serving the UI by the time the timer fires, the timer puts `krill.prev` back
 and restarts Krill; the Updates page then reports the update as rolled back. Rebooting inside
 that window clears the timer — the new binary then starts unguarded, and `krill.prev` stays in
@@ -295,6 +303,43 @@ by default; a `kill -9` or a crash does not.) Recovery is manual and careful:
    verifying the schema matches version N, `UPDATE schema_migrations SET dirty = false;` — or,
    to have migration N run again, `UPDATE schema_migrations SET version = <N-1>, dirty = false;`.
 5. `systemctl restart krill`.
+
+### Recover a stalled update
+
+Use independent host access. Pause changes through the panel, API and SSH. Do not
+run the installer, submit a new UUID, clear markers or reboot. Check the running
+version, the original operation ID (if any), `journalctl -u krill -u krill-update-revert
+-u krill-update-restart`, `systemctl list-jobs` and `systemctl list-units --all 'krill-update-*'`.
+Wait for both transient services to finish. **Do not interrupt an armed recovery.**
+Only after the attempt has actually failed, stop any elapsed update timers still
+loaded and verify no update timer, service or job can still run. Respect the
+[ingress restrictions](#before-manually-replacing-the-binary-on-an-active-fixed-ingress-client).
+
+For the default paths, use a root shell in a coordinated maintenance window. Hold
+`flock -x /run/krill-update.lock` (for example, `flock -x /run/krill-update.lock sh`)
+through inspection and any renames, **not** through restart. Under the lock recheck
+the units, the single JSON marker in `/run`, its `operation_id`, `from` and `to`,
+and the installed files. Verify regular non-symlink binaries against the trusted
+release checksums before checking `--version`. If evidence conflicts, stop.
+
+- `krill-update-rolledback`: if `krill` is already `to`, the manual swap happened.
+  Fix the restart refusal; **do not swap again**. The receipt can be `unknown`
+  after 30 seconds even though the source process still says `restarting`.
+- `krill-update-revert-failed`: the automatic restore failed (`revert_failed`);
+  no restart was requested by that attempt. `krill-update-reverting` left by a
+  stopped service means the restore may have been interrupted. If `krill` is
+  still `to`, restore write access and, if missing, stage a verified executable
+  for `from` at `/usr/local/bin/krill.prev`. Move that file over `/usr/local/bin/krill`
+  once. If `krill` already matches `from`, skip the move. **Only after verifying
+  `from` in place**, rename the same marker to `/run/krill-update-reverted`.
+  Preserve the JSON; do not recreate `pending`.
+- `krill-update-reverted`: verify `krill` is `from`; only the restart remains.
+
+Exit the locked shell. With the marker still in place, restart `krill.service`
+from the host, check readiness and marker consumption, and reread the original
+UUID. Expect `confirmed` for the manual rollback or `reverted` for the failed
+install. An older binary may leave the outcome unknown; never infer success
+from the version alone.
 
 ### Upgrading an install from before v0.1.0
 

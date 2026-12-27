@@ -202,6 +202,9 @@ func ToolNames() []string {
 	for i, t := range toolRegistrations {
 		names[i] = t.name
 	}
+	for verb := range updateTools {
+		names = append(names, updatePrefix+verb)
+	}
 	return append(names, toolStateBackupOverview, toolStateBackupStatus, toolStateBackupRun)
 }
 

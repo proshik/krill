@@ -87,7 +87,7 @@ func (u *Updater) install(ctx context.Context, checked CheckState) (err error) {
 		}
 		if timerArmed {
 			if serr := u.runCmd(cctx, u.stopTimerCmd()); serr != nil {
-				slog.Error("self-update: cancelling the revert timer failed", "unit", u.revertUnit, "err", serr)
+				slog.Error("self-update: cancelling the revert timer failed", "unit", u.revertUnit, "detail", FailureDetail(serr))
 			}
 		}
 		if markerWritten {
@@ -105,7 +105,7 @@ func (u *Updater) install(ctx context.Context, checked CheckState) (err error) {
 	}
 	u.setPhase(PhaseVerifying)
 	if got != want {
-		return fmt.Errorf("checksum mismatch for %s", asset)
+		return fmt.Errorf("%w for %s", errChecksumMismatch, asset)
 	}
 	if err := os.Chmod(tmp, 0o755); err != nil {
 		return fmt.Errorf("making the new binary executable: %w", err)
@@ -116,13 +116,13 @@ func (u *Updater) install(ctx context.Context, checked CheckState) (err error) {
 
 	// 5. It must start and report exactly the release we asked for.
 	if err := u.smokeTest(ctx, tmp, tag); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errSmokeTest, err)
 	}
 
 	// Start checked for work a restart would cut short, but the download
 	// took a while and a deploy or a restore may have begun since. This is
 	// the last moment nothing on the host has changed yet, so ask again.
-	if reason := u.busyReason(); reason != "" {
+	if reason := u.busyReason(ctx); reason != "" {
 		return &BusyError{Reason: reason}
 	}
 
@@ -139,9 +139,14 @@ func (u *Updater) install(ctx context.Context, checked CheckState) (err error) {
 		}
 		// A deploy may have started during the dump. The snapshot has
 		// released its own busy slot by now, so it cannot trip this.
-		if reason := u.busyReason(); reason != "" {
+		if reason := u.busyReason(ctx); reason != "" {
 			return &BusyError{Reason: reason}
 		}
+	}
+
+	// Discovery can change during the download or a long snapshot.
+	if err := u.checker.State().InstallError(u.current, tag); err != nil {
+		return err
 	}
 
 	// 6. From here on the host changes. A revert or restart unit left from an
@@ -167,7 +172,7 @@ func (u *Updater) install(ctx context.Context, checked CheckState) (err error) {
 	// 7. The dead-man switch. Counted as armed from the attempt on: a
 	// runner that timed out may still have created the unit.
 	timerArmed = true
-	if err := u.runCmd(ctx, u.armTimerCmd(tag)); err != nil {
+	if err := u.runCmd(ctx, u.armTimerCmd()); err != nil {
 		return fmt.Errorf("arming the revert timer: %w", err)
 	}
 
@@ -176,9 +181,10 @@ func (u *Updater) install(ctx context.Context, checked CheckState) (err error) {
 	// and confirms itself instead of being reverted.
 	markerWritten = true
 	if err := writeJSONMarker(pending, pendingMarker{
-		From:      u.current,
-		To:        tag,
-		StartedAt: u.Status().StartedAt.UTC().Format(time.RFC3339),
+		OperationID: u.Status().OperationID,
+		From:        u.current,
+		To:          tag,
+		StartedAt:   u.Status().StartedAt.UTC().Format(time.RFC3339),
 	}); err != nil {
 		return fmt.Errorf("writing the pending marker: %w", err)
 	}
@@ -234,7 +240,8 @@ func (u *Updater) runSnapshot(ctx context.Context, snapshot SnapshotFunc, tag st
 
 // rollback is the Rollback job: swap bin and .prev, leave a marker for the
 // next process, restart. A failure puts both names back where they were.
-func (u *Updater) rollback(ctx context.Context, version string) (err error) {
+func (u *Updater) rollback(ctx context.Context, previous prevVersionCache) (err error) {
+	version := previous.version
 	bin := u.binPath
 	prev := bin + prevSuffix
 	tmp := filepath.Join(filepath.Dir(bin), ".krill-rollback.tmp")
@@ -253,7 +260,7 @@ func (u *Updater) rollback(ctx context.Context, version string) (err error) {
 			cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 			defer cancel()
 			if serr := u.runCmd(cctx, u.stopTimerCmd()); serr != nil {
-				slog.Error("self-update: cancelling the restart timer failed", "unit", u.restartUnit, "err", serr)
+				slog.Error("self-update: cancelling the restart timer failed", "unit", u.restartUnit, "detail", FailureDetail(serr))
 			}
 		}
 		undoSwap(bin, prev, tmp, stage)
@@ -269,15 +276,24 @@ func (u *Updater) rollback(ctx context.Context, version string) (err error) {
 	}
 	// Work may have started since Rollback checked; the swap is the first
 	// change, so this is the last moment to back out cleanly.
-	if reason := u.busyReason(); reason != "" {
+	if reason := u.busyReason(ctx); reason != "" {
 		return &BusyError{Reason: reason}
+	}
+	fi, err := os.Lstat(prev)
+	if err != nil || !previous.matches(fi) {
+		return ErrTargetChanged
 	}
 	stage, err = swapWithPrev(bin, prev, tmp)
 	if err != nil {
 		return fmt.Errorf("swapping in the previous binary: %w", err)
 	}
+	fi, err = os.Lstat(bin)
+	if err != nil || !previous.matches(fi) {
+		// Unlike a pre-swap rejection, compensation may fail; no definitive receipt.
+		return errSwapUnverified
+	}
 	markerWritten = true
-	if err := writeJSONMarker(marker, rolledbackMarker{From: u.current, To: version}); err != nil {
+	if err := writeJSONMarker(marker, rolledbackMarker{OperationID: u.Status().OperationID, From: u.current, To: version}); err != nil {
 		return fmt.Errorf("writing the rollback marker: %w", err)
 	}
 	u.setPhase(PhaseRestarting)
@@ -285,11 +301,44 @@ func (u *Updater) rollback(ctx context.Context, version string) (err error) {
 	if err := u.runCmd(ctx, u.restartCmd()); err != nil {
 		return fmt.Errorf("scheduling the restart of %s: %w", u.unit, err)
 	}
+	// systemd-run acknowledges the timer, not the later restart. Bound only
+	// the running receipt; the job slot and marker still prevent a second swap.
+	u.mu.Lock()
+	u.status.restartDeadline = u.now().Add(30 * time.Second)
+	u.mu.Unlock()
 	slog.Info("self-update rollback installed, restart scheduled", "from", u.current, "to", version, "unit", u.unit)
 	return nil
 }
 
-var errAssetMissing = errors.New("release asset not found")
+var (
+	errAssetMissing     = errors.New("release asset not found")
+	errChecksumMismatch = errors.New("checksum mismatch")
+	errSmokeTest        = errors.New("candidate verification failed")
+	errSwapUnverified   = errors.New("cannot verify swapped rollback binary")
+)
+
+// FailureDetail is safe for logs even when the cause includes a redirect URL,
+// a command or untrusted output from a candidate binary.
+func FailureDetail(err error) string {
+	switch {
+	case errors.Is(err, errChecksumMismatch):
+		return "checksum_mismatch"
+	case errors.Is(err, errSmokeTest):
+		return "smoke_test"
+	case errors.Is(err, errSwapUnverified):
+		return "swap_unverified"
+	case errors.Is(err, ErrNoRelease):
+		return "no_release"
+	case errors.Is(err, errAssetMissing):
+		return "asset_missing"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, fs.ErrPermission):
+		return "permission_denied"
+	default:
+		return FailureReason(err)
+	}
+}
 
 // get performs a GET that must answer 200. Errors name the requested file,
 // not the URL a redirect led to.

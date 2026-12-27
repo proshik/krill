@@ -56,7 +56,7 @@ func (u *Updater) InstallerState() InstallerState {
 	u.mu.Lock()
 	busy := u.claimed || u.status.Phase.Active()
 	u.mu.Unlock()
-	if busy || markerExists(u.markerPath(pendingMarkerName)) || markerExists(u.markerPath(rolledbackMarkerName)) || markerExists(u.markerPath(revertedMarkerName)) {
+	if busy || updatePending(u.runDir) {
 		return InstallerWait
 	}
 	for _, path := range []string{".dockerenv", "run/.containerenv"} {
@@ -210,9 +210,9 @@ func (u *Updater) stopTimerCmd() string {
 }
 
 // armTimerCmd schedules the revert script revertDelay from now.
-func (u *Updater) armTimerCmd(tag string) string {
-	return fmt.Sprintf("systemd-run --on-active=%d --timer-property=AccuracySec=1s --unit=%s sh -c %s",
-		int64(u.revertDelay/time.Second), u.revertUnit, shellQuote(revertScript(u.binPath, u.runDir, u.unit, tag)))
+func (u *Updater) armTimerCmd() string {
+	return fmt.Sprintf("command -v flock >/dev/null && systemd-run --on-active=%d --timer-property=AccuracySec=1s --unit=%s sh -c %s",
+		int64(u.revertDelay/time.Second), u.revertUnit, shellQuote(revertScript(u.binPath, u.runDir, u.unit)))
 }
 
 // restartCmd schedules the unit's restart from outside its own cgroup: a

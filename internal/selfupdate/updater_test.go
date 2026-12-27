@@ -272,8 +272,8 @@ func (h *harness) execCount() int {
 }
 
 func (h *harness) systemdRunCmd() string {
-	return "systemd-run --on-active=600 --timer-property=AccuracySec=1s --unit=krill-update-revert sh -c " +
-		shellQuote(revertScript(h.bin, h.runDir, testUnit, testTag))
+	return "command -v flock >/dev/null && systemd-run --on-active=600 --timer-property=AccuracySec=1s --unit=krill-update-revert sh -c " +
+		shellQuote(revertScript(h.bin, h.runDir, testUnit))
 }
 
 // startAndWait starts an update of testTag and waits for the job to end.
@@ -361,7 +361,7 @@ func (h *harness) assertUntouched(t *testing.T) {
 
 // armRevertPrefix starts the command that arms the revert timer (the
 // restart request is a systemd-run too, with a different unit).
-const armRevertPrefix = "systemd-run --on-active=600 "
+const armRevertPrefix = "command -v flock >/dev/null && systemd-run --on-active=600 "
 
 // assertNoTimer checks the revert timer was never armed.
 func (h *harness) assertNoTimer(t *testing.T) {
@@ -733,7 +733,7 @@ func TestStart_RestartFails(t *testing.T) {
 func TestStart_RenameFails(t *testing.T) {
 	h := newHarness(t)
 	h.runner.onRun = func(cmd string) {
-		if strings.HasPrefix(cmd, "systemd-run") {
+		if strings.HasPrefix(cmd, armRevertPrefix) || cmd == restartCmd {
 			_ = os.Remove(filepath.Join(h.binDir, ".krill-"+testTag+".tmp"))
 		}
 	}
@@ -882,7 +882,7 @@ func TestStart_BusyAgainBeforeInstalling(t *testing.T) {
 	h.assertUntouched(t)
 	h.assertNoTimer(t)
 	for _, c := range h.runner.cmds() {
-		if strings.HasPrefix(c, "systemd-run") {
+		if strings.HasPrefix(c, armRevertPrefix) || c == restartCmd {
 			t.Errorf("unexpected command %q", c)
 		}
 	}
@@ -1433,7 +1433,7 @@ func TestRollback_BusyAgainBeforeTheSwap(t *testing.T) {
 	assertSameFile(t, h.bin, h.origBin)
 	assertSameFile(t, h.prev, origPrev)
 	for _, c := range h.runner.cmds() {
-		if strings.HasPrefix(c, "systemd-run") {
+		if strings.HasPrefix(c, armRevertPrefix) || c == restartCmd {
 			t.Errorf("unexpected command %q", c)
 		}
 	}

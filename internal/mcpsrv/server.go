@@ -54,10 +54,11 @@ type Server struct {
 // sessionTimeout bounds how long an idle session is kept before the handler
 // closes it (see the SessionTimeout comment in New's options literal below);
 // 0 means "never close an idle session", the SDK's zero-value behavior.
-func New(svc *api.Service, stateBackups *api.StateBackups, sessionTimeout time.Duration) *Server {
+func New(svc *api.Service, stateBackups *api.StateBackups, updates *api.Updates, sessionTimeout time.Duration) *Server {
 	return newServer(sessionTimeout, func(srv *mcp.Server) {
 		registerTools(srv, svc)
 		registerStateBackupTools(srv, stateBackups)
+		registerUpdateTools(srv, updates)
 	})
 }
 

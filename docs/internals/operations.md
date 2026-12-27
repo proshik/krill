@@ -4,7 +4,64 @@ Everything that keeps a running install observable and upgradable, plus the rele
 
 ## Self-update
 
-an instance admin installs a newer Krill release from **Settings → Updates** without touching the host. `internal/buildinfo.Version` (linker-stamped by `release.yml` and by `make build`'s `git describe`) is what `buildinfo.IsRelease`/`selfupdate.Newer` compare against a `selfupdate.Checker`, which discovers the latest tag via GitHub's unauthenticated `releases/latest` redirect (no API, no rate limit) on a timer (`KRILL_UPDATE_CHECK_INTERVAL`) and on demand, throttled to once a minute. `selfupdate.Updater.Start` downloads and sha256-verifies that release's `krill-linux-<arch>` binary against its own `checksums.txt`, smoke-tests it with `--version` and an empty environment, keeps the running binary as `<bin>.prev` (a hard link, so there is never a moment with no binary at all), writes a `10-krill-update.conf` drop-in (`StartLimitIntervalSec=0`, so a crash-looping new binary keeps restarting instead of landing in `failed`), arms a 10-minute `krill-update-revert` transient timer, and asks systemd to restart the unit from a separate `krill-update-restart` transient unit — never `systemctl restart` directly, which would run inside `krill.service`'s own cgroup and be SIGTERMed by the very stop it requested. Coordination between the old and new process runs through marker files in `/run` (`krill-update-pending`/`-reverted`/`-rolledback`, cleared on reboot along with the transient timers they coordinate with): `Updater.ConfirmStartup`, called once the new process is serving, finds the pending marker, deletes it and cancels the revert timer — which is why a broken new binary that never gets that far is put back automatically. Whenever it reports a result (an update confirmed, interrupted or reverted, or a rollback completed), it also runs one `Checker.Check` in the background (`refreshLatest`, outside the job slot, skipped when `KRILL_UPDATE_CHECK_INTERVAL` is 0; `Check`, not `CheckNow`, so a failed lookup does not take the manual button's once-a-minute allowance), since the checker's state is in memory and its loop waits a minute before the first check — Updates used to say "not checked yet" for that minute right after an update. `server.StartupGate` answers a 503 "Krill is starting" page on the listener from the moment it opens (before migrations even run) until the router is swapped in, so the browser — and the Updates page's own poll — sees progress across the restart instead of a refused connection. `internal/server/update_handlers.go` + `templates/updates.templ` render the page and the install/rollback/status endpoints (`RequireInstanceAdmin`); `cmd/krill/selfupdate.go`'s `updateBusy` refuses to restart while a deploy, a backup/restore or a DB-instance node move is in flight — asked when the request arrives and again by the job itself right before it changes anything on the host (after the download and smoke test; before the swap for a rollback), failing the job with a `*selfupdate.BusyError` if work started meanwhile. `Previous`/`Rollback` only offer a `<bin>.prev` whose version is a release strictly older than the running one, and `install.sh` deletes `krill.prev` whenever it installs a binary, since an old one may be several releases behind. Offered only to a release build (`buildinfo.IsRelease`) — a `git describe` build from source is a semver prerelease and never "newer" than anything. The whole mechanism only works because migrations stay additive across a release ([the migration compatibility policy](code-map.md#migrations-must-keep-the-previous-release-bootable-expandcontract), checked by squawk via `make lint-migrations` in CI and read by reviewers): a binary rolled back after a failed update must still be able to start against whatever schema the newer one already applied, which `database.RunMigrations` allows by skipping `Up()` (with a warning) when the recorded version is ahead of what it embeds.
+an instance admin installs a newer Krill release from **Settings → Updates** without touching the host. `internal/buildinfo.Version` (linker-stamped by `release.yml` and by `make build`'s `git describe`) is what `buildinfo.IsRelease`/`selfupdate.Newer` compare against a `selfupdate.Checker`, which discovers the latest tag via GitHub's unauthenticated `releases/latest` redirect (no API, no rate limit) on a timer (`KRILL_UPDATE_CHECK_INTERVAL`) and on demand, throttled to once a minute. `selfupdate.Updater.Start` downloads and sha256-verifies that release's `krill-linux-<arch>` binary against its own `checksums.txt`, smoke-tests it with `--version` and an empty environment, keeps the running binary as `<bin>.prev` (a hard link, so there is never a moment with no binary at all), writes a `10-krill-update.conf` drop-in (`StartLimitIntervalSec=0`, so a crash-looping new binary keeps restarting instead of landing in `failed`), arms a 10-minute `krill-update-revert` transient timer, and asks systemd to restart the unit from a separate `krill-update-restart` transient unit — never `systemctl restart` directly, which would run inside `krill.service`'s own cgroup and be SIGTERMed by the very stop it requested. Coordination between the old and new process runs through marker files in `/run` (`krill-update-pending`/`-reverting`/`-revert-failed`/`-reverted`/`-rolledback`, cleared on reboot along with the transient timers they coordinate with): `Updater.ConfirmStartup`, called once the new process is serving, finds the pending marker, deletes it and cancels the revert timer — which is why a broken new binary that never gets that far is put back automatically. Whenever it reports a result (an update confirmed, interrupted or reverted, or a rollback completed), it also runs one `Checker.Check` in the background (`refreshLatest`, outside the job slot, skipped when `KRILL_UPDATE_CHECK_INTERVAL` is 0; `Check`, not `CheckNow`, so a failed lookup does not take the manual button's once-a-minute allowance), since the checker's state is in memory and its loop waits a minute before the first check — Updates used to say "not checked yet" for that minute right after an update. `server.StartupGate` answers a 503 "Krill is starting" page on the listener from the moment it opens (before migrations even run) until the router is swapped in, so the browser — and the Updates page's own poll — sees progress across the restart instead of a refused connection. `internal/server/update_handlers.go` + `templates/updates.templ` render the page and the install/rollback/status endpoints (`RequireInstanceAdmin`); `cmd/krill/selfupdate.go`'s `updateBusy` refuses to restart while a deploy, a backup/restore or a DB-instance node move is in flight — asked when the request arrives and again by the job itself right before it changes anything on the host (after the download and smoke test; before the swap for a rollback), failing the job with a `*selfupdate.BusyError` if work started meanwhile. `Previous`/`Rollback` only offer a `<bin>.prev` whose version is a release strictly older than the running one, and `install.sh` deletes `krill.prev` whenever it installs a binary, since an old one may be several releases behind. Offered only to a release build (`buildinfo.IsRelease`) — a `git describe` build from source is a semver prerelease and never "newer" than anything. The whole mechanism only works because migrations stay additive across a release ([the migration compatibility policy](code-map.md#migrations-must-keep-the-previous-release-bootable-expandcontract), checked by squawk via `make lint-migrations` in CI and read by reviewers): a binary rolled back after a failed update must still be able to start against whatever schema the newer one already applied, which `database.RunMigrations` allows by skipping `Up()` (with a warning) when the recorded version is ahead of what it embeds.
+
+### Instance update receipts
+
+The [operator API](agent-api.md#instance-updates-krl-053) and Settings share the
+same checker, `Updater.begin`, job slot, `krill-update.lock` (also held by the
+installed ingress transition), snapshot hook, busy rechecks and systemd units.
+The API serializes replay lookup through admission, not through the whole job.
+The request can cancel the wait, the `.prev` probe and the preflight busy check.
+After preflight, a transaction on the same `pgxpool.Pool` as authentication takes
+`FOR SHARE` locks on token, user and membership in ingress order and checks
+expiry against `clock_timestamp()` after lock waits. The locks cover UUID
+reservation. A cancelled request cannot start a reservation; after persistence,
+commit and the job are independent of the client connection. On a commit error
+no job starts and a persisted reservation stays `unknown`, even on replay. Install
+checks the cached tag again at admission, verifies fresh requirements before
+downloading and checks the discovery state once more after the snapshot.
+Rollback smoke-tests `.prev` under the lock, compares the requested version
+and verifies file identity, size and modification time before and after the
+swap. It does not download a release or restore state.
+
+Before launching an API job the updater atomically writes and syncs
+`<resolved-bin>.updates/<uuid>.json` (private directory 0700, files 0600).
+Keep these small per-installation reservations across upgrades and rollbacks;
+**deleting them or moving the executable without them loses retry protection**.
+They are local to that installation, not part of the PostgreSQL state backup.
+Each holds the ID, action, source and destination versions, outcome and optional
+failure category, never diagnostic output. Only the process owning the live
+slot reports `running`. For a manual rollback that indication expires 30 seconds
+after `systemd-run` acknowledges the restart timer, not after job admission.
+The original process retains the `restarting` phase and blocks new work until
+replaced. The marker remains valid for [late confirmation](../install.md#recover-a-stalled-update).
+The initial on-disk outcome is `unknown`, so a crash,
+a reboot clearing `/run`, or an unrecorded result cannot imply success or
+cause replay to launch another job.
+
+For API operations the existing pending and manual rollback JSON markers
+carry an optional `operation_id`. `ConfirmStartup` records `confirmed` only
+when consuming the matching marker for the running target; a legacy binary
+can consume it without recording a receipt. The timer requires `flock` and
+shares `krill-update.lock` with admission and startup. Under the lock it
+rechecks pending and renames it to `krill-update-reverting`. Missing or invalid
+`.prev` or a failed rename leaves the same JSON in `krill-update-revert-failed`:
+the service exits nonzero without requesting restart. The matching receipt
+stays open (`unknown`, live reason `revert_failed`). Only a successful binary
+replacement promotes the claim to `krill-update-reverted`. If marker promotion
+itself fails, the claim still fences writes; inspect both files before recovery.
+All three markers exclude UI/API admission, installer readiness and ingress
+cutover. The script releases the lock before `systemctl restart`; startup releases it
+before stopping timers. The candidate must leave the claimed marker intact.
+Only startup of the original `from` version records `reverted` for this ID.
+Legacy tag-only revert markers still work for UI reporting, not as operation
+receipts. A pending update found by the source version is `interrupted`.
+Ambiguous swap or restart errors leave the result unknown unless startup
+supplies evidence. A later successful boot or UI update alone never fills in a
+missing result. On failure, correlate `operation_id` in the service journal
+with the receipt. `detail` distinguishes e.g. `checksum_mismatch`, `smoke_test`
+and `swap_unverified` without logging raw output or release URLs.
 
 ### Installer-required releases
 
@@ -32,7 +89,7 @@ if the checker still holds the revision that authorized this job. A later discov
 for the same tag. Neither a fresh refusal nor an error allows the current job to proceed.
 
 `Updater.InstallerState` also checks the job slot (including startup confirmation), active
-phase and pending, reverted and rolled-back markers. While these or the busy check indicate
+phase and all update markers, including a claimed or failed revert. While these or the busy check indicate
 unfinished work, the page says to wait. The host command is only for supported upstream
 installs with the stock executable, cgroup, service and environment file. Both the script URL
 and `KRILL_VERSION` use the checked release tag. Neither release text nor the configurable

@@ -66,6 +66,7 @@ type Server struct {
 	apiAuth        *api.Authenticator
 	apiSvc         *api.Service
 	stateBackupAPI api.StateBackups
+	updateAPI      api.Updates
 	apiLimiter     *tokenLimiter
 
 	// mcpHandler serves the MCP adapter (see internal/mcpsrv). It is built once,
@@ -287,7 +288,7 @@ func (s *Server) SetAPI(a *api.Authenticator, svc *api.Service) {
 		svc.SetGateway(apiGateway{s: s})
 		svc.SetDomainSettings(s.domainSettings)
 		svc.SetLink(s.link, s.egressGate)
-		s.mcpHandler = mcpsrv.New(svc, &s.stateBackupAPI, s.cfg.MCPSessionTimeout).Handler()
+		s.mcpHandler = mcpsrv.New(svc, &s.stateBackupAPI, &s.updateAPI, s.cfg.MCPSessionTimeout).Handler()
 	}
 }
 
@@ -419,6 +420,11 @@ func (s *Server) Router() http.Handler {
 			r.Get("/deployments/{deployID}", s.apiDeploymentStatus)
 			r.Get("/backups", s.apiListBackups)
 			r.Post("/backups/{kind}/{backupID}/run", s.apiBackupNow)
+			r.Get("/updates", s.updateHandler("status"))
+			r.Get("/updates/operations/{id}", s.updateHandler("operation"))
+			for _, verb := range []string{"check", "install", "rollback"} {
+				r.Post("/updates/"+verb, s.updateHandler(verb))
+			}
 			r.Get("/state-backup", linkRead(s.stateBackupAPI.Overview))
 			r.Get("/state-backup/runs/{id}", s.apiStateBackupStatus)
 			r.Post("/state-backup/runs", s.apiStateBackupStart)

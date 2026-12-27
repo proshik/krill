@@ -692,7 +692,7 @@ func run() error {
 	}
 	updater := selfupdate.NewUpdater(firewall.LocalRunner{Timeout: 60 * time.Second}, updateChecker,
 		cfg.UpdateRepo, cfg.AllowPrivateEgress, busy.reason)
-	app.SetSelfUpdate(updateChecker, updater)
+	app.SetInstanceUpdates(updateChecker, updater, pool)
 
 	if stateSvc != nil {
 		updater.SetSnapshot(snapshotHook(stateSvc))
