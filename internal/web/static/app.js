@@ -899,6 +899,16 @@ window.krillEnvMode = function (mode) {
 // re-executed app.js does not stack duplicate listeners.
 if (!window.__krillEnhanceInit) {
   window.__krillEnhanceInit = true;
+  // A late poll resolves OOB targets in the detached sheet or canvas. Its
+  // beforeOnLoad no longer bubbles to document, so listen on the source itself.
+  const discardStalePoll = function (e) {
+    if (e.target === e.currentTarget && !e.target.isConnected) e.preventDefault();
+  };
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    if (e.target.matches('[data-canvas-poll], #app-state[hx-get], [hx-get$="/deployments-list"]')) {
+      e.target.addEventListener("htmx:beforeOnLoad", discardStalePoll);
+    }
+  });
   document.addEventListener("DOMContentLoaded", window.krillEnhance);
   document.addEventListener("htmx:afterSettle", window.krillEnhance);
   document.addEventListener("htmx:beforeHistorySave", window.krillApplyEnvReveal);
