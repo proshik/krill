@@ -1,6 +1,9 @@
 package templates
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/proshik/krill/internal/web/i18n"
 	"github.com/proshik/krill/internal/web/templates/ui"
 )
@@ -26,6 +29,7 @@ templ canvasView(v CanvasView) {
 	<main class="canvas" aria-label={ v.Title } data-canvas>
 		<h1 class="visually-hidden">{ v.Title }</h1>
 		if v.StatusURL != "" {
+			@versionMarker("canvas-live", initialCanvasPart(ctx, v), false)
 			<div hidden data-canvas-poll hx-get={ v.StatusURL } hx-trigger="every 10s" hx-swap="none"></div>
 		}
 		if len(v.Nodes) > 0 {
@@ -205,7 +209,8 @@ templ canvasNodeCount(n CanvasNode, oob bool) {
 // placement, and the node chips' counts, from one snapshot.
 templ CanvasRefresh(v CanvasView) {
 	@canvasNotice(v, true)
-	for _, c := range v.Cards {
+	for _, key := range slices.Sorted(maps.Keys(v.Cards)) {
+		{{ c := v.Cards[key] }}
 		if c.StateID != "" {
 			@ui.StateID(c.StateID, c.StateKind, c.StateText, true)
 		}

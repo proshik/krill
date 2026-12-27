@@ -1,8 +1,12 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/proshik/krill/internal/web"
@@ -66,6 +70,91 @@ func TestStaticRevalidation(t *testing.T) {
 		}
 		if rec := serveStatic(t, target, http.Header{"If-None-Match": {`"other"`}}); rec.Code != http.StatusOK {
 			t.Errorf("%s: a different ETag gave %d, want 200", target, rec.Code)
+		}
+	}
+}
+
+func TestStaticRepresentations(t *testing.T) {
+	h, err := embeddedStatic()
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, encoding, tag, byteRange string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/app.js?v="+web.AssetVersion, nil)
+		r.Header.Set("Accept-Encoding", encoding)
+		if tag != "" {
+			r.Header.Set("If-None-Match", tag)
+		}
+		if byteRange != "" {
+			r.Header.Set("Range", byteRange)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		wantCache := cacheImmutable
+		if byteRange != "" {
+			wantCache = "no-store"
+		}
+		if w.Header().Get("Vary") != "Accept-Encoding" || (w.Code != 406 && w.Header().Get("Cache-Control") != wantCache) {
+			t.Errorf("missing cache policy for %s %q: %v", method, encoding, w.Header())
+		}
+		return w
+	}
+	plain := request("GET", "*;q=1, gzip;q=0", "", "")
+	etag := plain.Header().Get("ETag")
+	zip := request("GET", "br, GZip; q=0.8", etag, "")
+	zTag := zip.Header().Get("ETag")
+	if plain.Header().Get("Content-Encoding") != "" || zip.Code != 200 || zip.Header().Get("Content-Encoding") != "gzip" || zTag == etag || zTag == "" {
+		t.Fatalf("variants: identity %v, gzip %v (%d)", plain.Header(), zip.Header(), zip.Code)
+	}
+	length := strconv.Itoa(zip.Body.Len())
+	if zip.Header().Get("Content-Length") != length || zip.Body.Len() >= plain.Body.Len() {
+		t.Error("invalid gzip length")
+	}
+	zr, err := gzip.NewReader(zip.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	if data, err := io.ReadAll(zr); err != nil || !bytes.Equal(data, plain.Body.Bytes()) {
+		t.Fatalf("gzip content: %v", err)
+	}
+	if w := request("GET", "gzip", zTag, ""); w.Code != 304 || w.Body.Len() != 0 || w.Header().Get("ETag") != zTag {
+		t.Error("gzip failed revalidation")
+	}
+	if w := request("HEAD", "*", "", ""); w.Body.Len() != 0 || w.Header().Get("Content-Length") != length || w.Header().Get("ETag") != zTag {
+		t.Error("HEAD disagrees with GET")
+	}
+	if w := request("GET", "gzip", "", "bytes=4-8"); w.Code != 206 || w.Body.String() != plain.Body.String()[4:9] || w.Header().Get("ETag") != etag {
+		t.Error("expected range of original script")
+	}
+	if w := request("GET", "gzip;q=0, identity;q=0", "", ""); w.Code != 406 || w.Body.Len() != 0 {
+		t.Error("neither variant is acceptable")
+	}
+	for _, enc := range []string{"xgzip", "gzip;q=0.000", "identity;q=1, gzip;q=0.5"} {
+		if w := request("GET", enc, zTag, ""); w.Code != 200 || w.Header().Get("ETag") != etag {
+			t.Errorf("expected identity for %q", enc)
+		}
+	}
+}
+
+func TestStaticForcedIdentityCannotReplaceGzip(t *testing.T) {
+	target := "/static/app.js?v=" + web.AssetVersion
+	plain := serveStatic(t, target, nil)
+	zip := serveStatic(t, target, http.Header{"Accept-Encoding": {"gzip"}})
+	if zip.Header().Get("Content-Encoding") != "gzip" || zip.Header().Get("Cache-Control") != cacheImmutable {
+		t.Fatal("ordinary GET must cache the gzip representation")
+	}
+	for name, headers := range map[string]http.Header{
+		"gzip If-Range": {"Range": {"bytes=4-8"}, "If-Range": {zip.Header().Get("ETag")}},
+		"upgrade":       {"Upgrade": {"websocket"}, "Connection": {"Upgrade"}},
+	} {
+		headers.Set("Accept-Encoding", "gzip")
+		w := serveStatic(t, target, headers)
+		if w.Code != 200 || w.Header().Get("Content-Encoding") != "" || w.Header().Get("ETag") != plain.Header().Get("ETag") || !bytes.Equal(w.Body.Bytes(), plain.Body.Bytes()) {
+			t.Errorf("%s: expected full identity representation, got %d %v", name, w.Code, w.Header())
+		}
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s: forced identity could be reused for a gzip GET: Cache-Control %q", name, got)
 		}
 	}
 }

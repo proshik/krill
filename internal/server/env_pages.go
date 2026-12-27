@@ -443,7 +443,7 @@ func (s *Server) projectPage(w http.ResponseWriter, r *http.Request) {
 		active = envs[0]
 	}
 	if active.ID == 0 {
-		render(w, r, http.StatusOK, templates.ProjectNoEnv(templates.Shell{Title: p.Name, Org: o, Role: role, Tab: "projects"}, p))
+		renderPanel(w, r, templates.ProjectNoEnv(templates.Shell{Title: p.Name, Org: o, Role: role, Tab: "projects"}, p))
 		return
 	}
 	newApp := r.URL.Query().Get("new") == "app" && isAdminRole(role)
@@ -456,7 +456,7 @@ func (s *Server) projectPage(w http.ResponseWriter, r *http.Request) {
 	cv := s.canvasFor(r.Context(), o, role, p, active, d, "", newApp)
 	s.markPending(r.Context(), &cv, d.apps)
 	if !newApp {
-		render(w, r, http.StatusOK, templates.EnvCanvas(shell, cv))
+		renderPanel(w, r, templates.EnvCanvas(shell, cv))
 		return
 	}
 	registries, err := s.q.ListRegistriesByOrg(r.Context(), o.ID)

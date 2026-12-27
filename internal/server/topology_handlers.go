@@ -33,7 +33,7 @@ func (s *Server) topology(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	render(w, r, http.StatusOK, templates.Topology(o, role, topoView(r.Context(), o.ID, graph, r.URL.Query().Get("project"))))
+	renderPanel(w, r, templates.Topology(o, role, topoView(r.Context(), o.ID, graph, r.URL.Query().Get("project"))))
 }
 
 // topologyData serves the org-scoped cluster topology as JSON (nodes, the org's

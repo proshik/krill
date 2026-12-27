@@ -41,7 +41,12 @@ func (s *Server) listDeployments(w http.ResponseWriter, r *http.Request) {
 		s.fillNodeNames(r.Context(), &c, live.nodes, live.nodesOK)
 	}
 	c.Pending = s.appPending(r.Context(), c.App)
-	render(w, r, http.StatusOK, templates.DeploymentsPoll(c, deps))
+	c.Deps = deps
+	body, oobOnly := templates.DeploymentsPoll(r.Context(), c, r.Header.Get("X-Krill-History"), r.Header.Get("X-Krill-Summary"), r.Header.Get("X-Krill-Live"))
+	if oobOnly {
+		w.Header().Set("HX-Reswap", "none")
+	}
+	renderPanelHTML(w, r, body, !c.PrivateSource())
 }
 
 // deploymentLogPage — xterm page for a specific deployment.
