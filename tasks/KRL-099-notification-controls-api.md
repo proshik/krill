@@ -1,0 +1,91 @@
+---
+id: KRL-099
+title: Настраивать Telegram-уведомления и проверять сводку организации
+kind: feature
+status: backlog
+priority: 3
+component: krill
+depends_on: []
+needs_person: true
+touches:
+  - tasks/KRL-099-notification-controls-api.md
+  - internal/api/notifications*.go
+  - internal/api/service.go
+  - internal/server/server.go
+  - internal/server/api_notifications*.go
+  - internal/server/notification_handlers.go
+  - internal/notify/digest.go
+  - internal/notify/store.go
+  - internal/database/queries/notifications.sql
+  - internal/database/gen/notifications.sql.go
+  - internal/database/gen/querier.go
+  - docs/guides/notifications.md
+  - docs/internals/security.md
+  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/notifications*.go
+  - internal/mcpsrv/server_test.go
+  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/notifications*.go
+  - internal/krillcli/client/notifications*.go
+  - internal/krillcli/client/client_drift_test.go
+  - internal/server/krillcli_client_test.go
+  - docs/internals/operations.md
+  - docs/internals/agent-api.md
+  - docs/internals/agent-api-coverage.md
+  - docs/guides/agent-api.md
+  - docs/guides/krill-cli.md
+  - skills/krill-deploy/SKILL.md
+harness: any
+reviews: {spec: 1, code: 2}
+created: "2026-12-28"
+---
+
+## Goal
+
+Сохранить разделение обычных событий и операторских данных при управлении каналом без
+браузера.
+
+Сначала согласовать с владельцем допустимые действия, способ подтверждения и отказы. До
+решения не открывать рискованные операции; нерешённый вопрос записать в карточке, не считать
+её выполненной.
+
+## Acceptance
+
+- [ ] WHEN действующий администратор с согласованным доступом сохраняет канал THEN
+      настраиваются состояние, deploy failure/success, backup, health, язык, время и зона
+      digest; токен вводится вне модели, его пропуск не стирает и не перенаправляет его.
+- [ ] WHEN клиент запрашивает или меняет инфраструктурные события, пороги диска/памяти либо
+      сводку с узлами THEN нужен operator и обе живые роли; обычная правка не стирает эти поля
+      и не меняет адресата операторских данных.
+- [ ] WHEN запрошены preview, тест или отправка digest сейчас THEN просмотр ничего не
+      отправляет; фактическая отправка требует явного подтверждения получателя и содержания,
+      лимита и защиты от дублей после потери ответа.
+- [ ] WHEN объект вне организации токена или нарушена цепочка родителей THEN при достаточном
+      уровне — 404; недостаточный уровень или утрата живой роли admin/owner блокируют запись
+      до поиска объекта, включая открытую MCP-сессию.
+- [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
+      `internal/api`; тесты паритета, матрица, руководства, internals и
+      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+
+## Checks
+
+- На временном приёмнике Telegram API проверить состав сообщений для двух ролей, неверную
+  зону, устаревшую ревизию, повтор и таймаут. Не отправлять в реальные чаты.
+- На локальном изолированном сервере с тестовой PostgreSQL сопоставить REST, MCP и собранный
+  krill-cli по данным и ошибкам; проверить отзыв роли, чужой ID и отказ при активном ingress.
+- После изменения SQL — `make generate`. `make test`, `taskmoor validate`.
+
+## Limits / non-goals
+
+Не менять транспорт, прокси, Link (KRL-003) или типы каналов (KRL-026, KRL-027, KRL-045).
+Не заменять
+KRL-021. Не показывать bot token и закрытые идентификаторы.
+Не расширять автоматически права `write`/`provision`. Не расширять список разрешений
+активного ingress. Не возвращать и не журналировать секреты.
+
+## Context
+
+`internal/server/notification_handlers.go:32–88` — форма и preview;
+`internal/server/notification_handlers.go:155–220` — события и пороги;
+`internal/server/notification_handlers.go:288–363` — две отправки и лимит.
+База `78e56cb`: сверено по исходникам, живой сценарий не проверен.

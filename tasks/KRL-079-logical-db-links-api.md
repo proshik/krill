@@ -1,0 +1,89 @@
+---
+id: KRL-079
+title: Показывать логические БД, диагностику PostgreSQL и снимать связи с приложениями
+kind: feature
+status: backlog
+priority: 3
+component: krill
+depends_on: []
+touches:
+  - tasks/KRL-079-logical-db-links-api.md
+  - internal/api/logical_db*.go
+  - internal/api/service.go
+  - internal/server/server.go
+  - internal/server/api_logical_db*.go
+  - internal/server/db_handlers.go
+  - internal/server/db_link_handlers.go
+  - internal/server/env_pages.go
+  - internal/api/config.go
+  - internal/database/queries/db_links.sql
+  - internal/database/gen/db_links.sql.go
+  - internal/database/gen/querier.go
+  - internal/database/queries/logical_databases.sql
+  - internal/database/gen/logical_databases.sql.go
+  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/logical_db*.go
+  - internal/mcpsrv/server_test.go
+  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/logical_db*.go
+  - internal/krillcli/client/logical_db*.go
+  - internal/krillcli/client/client_drift_test.go
+  - internal/server/krillcli_client_test.go
+  - docs/internals/databases.md
+  - docs/internals/agent-api.md
+  - docs/internals/agent-api-coverage.md
+  - docs/guides/agent-api.md
+  - docs/guides/krill-cli.md
+  - skills/krill-deploy/SKILL.md
+harness: any
+reviews: {spec: 1, code: 2}
+created: "2026-12-28"
+---
+
+## Goal
+
+Отличать ресурс окружения от его сервера и безопасно отключать конкретную инъекцию
+переменной, не удаляя базу.
+
+До реализации зафиксировать с владельцем минимальный уровень каждой операции и последствия
+для ранее выданных токенов.
+
+## Acceptance
+
+- [ ] WHEN запрошен список или карточка THEN видны в том числе непривязанные базы, сервер и
+      потребители; статистика бюджета подключений и advisory locks доступна только
+      действующему администратору с разрешённым уровнем, недоступность не равна нулю.
+- [ ] WHEN по приложению запрошены связи THEN видны устойчивый ID, переменная, поле и цель для
+      logical DB и server без значений; подтверждённый unlink меняет только выбранную связь и
+      pending, не запуская deploy.
+- [ ] WHEN переменная уже перепривязана или база одновременно удаляется THEN проверяются
+      цепочка и актуальная привязка под блокировкой, повтор не удаляет новую связь, конфликт
+      не меняет env.
+- [ ] WHEN объект вне организации токена или нарушена цепочка родителей THEN при достаточном
+      уровне — 404; недостаточный уровень или утрата живой роли admin/owner блокируют запись
+      до поиска объекта, включая открытую MCP-сессию.
+- [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
+      `internal/api`; тесты паритета, матрица, руководства, internals и
+      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+
+## Checks
+
+- На временном Postgres удержать advisory lock, проверить доступ разных ролей, два окружения,
+  повтор unlink и следующий deploy; отдельно проверить связь Redis.
+- На локальном изолированном сервере с тестовой PostgreSQL сопоставить REST, MCP и собранный
+  krill-cli по данным и ошибкам; проверить отзыв роли, чужой ID и отказ при активном ingress.
+- После изменения SQL — `make generate`. `make test`, `taskmoor validate`.
+
+## Limits / non-goals
+
+Без DROP, паролей, текста запросов и произвольного SQL. Создание базы и связи уже есть,
+недостающие команды — KRL-101. Бакеты — KRL-080.
+Не расширять автоматически права `write`/`provision`. Не расширять список разрешений
+активного ingress. Не возвращать и не журналировать секреты.
+
+## Context
+
+`internal/server/db_handlers.go:136–223` — детали и статистика;
+`internal/server/db_link_handlers.go:121–141` — снятие; `internal/api/provision.go:98–112` —
+создание; `internal/api/config.go:104–109` — чтение.
+База `78e56cb`: сверено по исходникам, живой сценарий не проверен.

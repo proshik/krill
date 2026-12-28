@@ -1,0 +1,90 @@
+---
+id: KRL-090
+title: Управлять членством существующих пользователей без повышения собственных прав
+kind: feature
+status: backlog
+priority: 3
+component: krill
+depends_on: []
+needs_person: true
+touches:
+  - tasks/KRL-090-org-members-api.md
+  - internal/api/members*.go
+  - internal/api/service.go
+  - internal/server/server.go
+  - internal/server/api_members*.go
+  - internal/server/org_handlers.go
+  - internal/org/service.go
+  - internal/api/identity.go
+  - internal/database/queries/members.sql
+  - internal/database/gen/members.sql.go
+  - internal/database/gen/querier.go
+  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/members*.go
+  - internal/mcpsrv/server_test.go
+  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/members*.go
+  - internal/krillcli/client/members*.go
+  - internal/krillcli/client/client_drift_test.go
+  - internal/server/krillcli_client_test.go
+  - docs/internals/security.md
+  - docs/internals/agent-api.md
+  - docs/internals/agent-api-coverage.md
+  - docs/guides/agent-api.md
+  - docs/guides/krill-cli.md
+  - skills/krill-deploy/SKILL.md
+harness: any
+reviews: {spec: 1, code: 2}
+created: "2026-12-28"
+---
+
+## Goal
+
+Дать ограниченный контракт для состава текущей организации, не превращая приложение с
+токеном в администратора всей установки.
+
+Сначала согласовать с владельцем допустимые действия, способ подтверждения и отказы. До
+решения не открывать рискованные операции; нерешённый вопрос записать в карточке, не считать
+её выполненной.
+
+## Acceptance
+
+- [ ] WHEN владелец одобрил конкретные полномочия для членства THEN доступен минимальный
+      список участников; добавление существующего пользователя, смена member/admin и удаление
+      требуют отдельного допуска и подтверждения цели, без выдачи существования чужой учётной
+      записи.
+- [ ] WHEN попытались повысить себя, изменить владельца, удалить последнего владельца или
+      использовать доступ после понижения THEN отказ под блокировкой, включая конкурирующие
+      изменения и уже открытую сессию MCP.
+- [ ] WHEN запись повторена после изменения членства THEN свежая идентичная цель не дублирует
+      участника, устаревший запрос не затрагивает повторно добавленного человека; отзыв
+      членства прекращает доступ.
+- [ ] WHEN объект вне организации токена или нарушена цепочка родителей THEN при достаточном
+      уровне — 404; недостаточный уровень или утрата живой роли admin/owner блокируют запись
+      до поиска объекта, включая открытую MCP-сессию.
+- [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
+      `internal/api`; тесты паритета, матрица, руководства, internals и
+      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+
+## Checks
+
+- На временной БД смоделировать две организации, повторную регистрацию членства, гонку ролей и
+  обращение старой MCP-сессии; проверить одинаковую защиту от перечисления аккаунтов.
+- На локальном изолированном сервере с тестовой PostgreSQL сопоставить REST, MCP и собранный
+  krill-cli по данным и ошибкам; проверить отзыв роли, чужой ID и отказ при активном ingress.
+- После изменения SQL — `make generate`. `make test`, `taskmoor validate`.
+
+## Limits / non-goals
+
+Не создавать организацию или аккаунт, не выпускать временный пароль, не делегировать owner
+или instance admin, не менять личный пароль. Токен приложения не получает эти права
+автоматически. KRL-031 решает другую задачу.
+Не расширять автоматически права `write`/`provision`. Не расширять список разрешений
+активного ingress. Не возвращать и не журналировать секреты.
+
+## Context
+
+`internal/server/org_handlers.go:243–299` — участники и временный пароль;
+`internal/server/org_handlers.go:314–409` — проверки и последний владелец;
+`internal/api/identity.go:55–66` — уровни токена.
+База `78e56cb`: сверено по исходникам, живой сценарий не проверен.

@@ -1,0 +1,98 @@
+---
+id: KRL-083
+title: Настраивать расписания и хранение копий БД, томов и бакетов
+kind: feature
+status: backlog
+priority: 3
+component: krill
+depends_on: []
+needs_person: true
+touches:
+  - tasks/KRL-083-backup-schedules-api.md
+  - internal/api/backup_schedules*.go
+  - internal/api/service.go
+  - internal/server/server.go
+  - internal/server/api_backup_schedules*.go
+  - internal/server/backup_handlers.go
+  - internal/server/volume_backup_handlers.go
+  - internal/server/bucket_backup_handlers.go
+  - internal/backup/schedule.go
+  - internal/backup/scheduler.go
+  - internal/api/backups.go
+  - internal/database/queries/backups.sql
+  - internal/database/gen/backups.sql.go
+  - internal/database/gen/querier.go
+  - internal/database/queries/volume_backups.sql
+  - internal/database/gen/volume_backups.sql.go
+  - internal/database/queries/bucket_backups.sql
+  - internal/database/gen/bucket_backups.sql.go
+  - docs/guides/backups.md
+  - docs/guides/buckets.md
+  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/backup_schedules*.go
+  - internal/mcpsrv/server_test.go
+  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/backup_schedules*.go
+  - internal/krillcli/client/backup_schedules*.go
+  - internal/krillcli/client/client_drift_test.go
+  - internal/server/krillcli_client_test.go
+  - docs/internals/databases.md
+  - docs/internals/agent-api.md
+  - docs/internals/agent-api-coverage.md
+  - docs/guides/agent-api.md
+  - docs/guides/krill-cli.md
+  - skills/krill-deploy/SKILL.md
+harness: any
+reviews: {spec: 1, code: 2}
+created: "2026-12-28"
+---
+
+## Goal
+
+Добавлять, приостанавливать, возобновлять и удалять конфигурации трёх видов копий с явными
+prefix, расписанием и retention.
+
+Сначала согласовать с владельцем допустимые действия, способ подтверждения и отказы. До
+решения не открывать рискованные операции; нерешённый вопрос записать в карточке, не считать
+её выполненной.
+
+## Acceptance
+
+- [ ] WHEN указаны тип, ресурс, назначение и preset либо cron THEN общая валидация UI и API
+      проверяет допустимые значения, границы префикса и запрет копирования бакета в себя;
+      точный повтор создаёт одну запись и одно задание.
+- [ ] WHEN расписание переключено или подтверждено снятие конкретной конфигурации THEN
+      применено желаемое состояние, планировщик перечитан, удаление конфигурации не удаляет
+      объекты; конфликт и активный запуск различимы.
+- [ ] WHEN невалидно хранение, пересекаются области очистки либо изменилась ревизия THEN
+      старое расписание сохранено; последствия retention видны до подтверждения, в том числе
+      для ручного запуска.
+- [ ] WHEN объект вне организации токена или нарушена цепочка родителей THEN при достаточном
+      уровне — 404; недостаточный уровень или утрата живой роли admin/owner блокируют запись
+      до поиска объекта, включая открытую MCP-сессию.
+- [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
+      `internal/api`; тесты паритета, матрица, руководства, internals и
+      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+
+## Checks
+
+- На временном S3 проверить три вида целей, custom cron, выключение, ошибку перезагрузки и
+  сохранность соседнего префикса после retention. Сравнить с существующими list/run.
+- На локальном изолированном сервере с тестовой PostgreSQL сопоставить REST, MCP и собранный
+  krill-cli по данным и ошибкам; проверить отзыв роли, чужой ID и отказ при активном ingress.
+- После изменения SQL — `make generate`. `make test`, `taskmoor validate`.
+
+## Limits / non-goals
+
+Не переписывать запуск из KRL-014, не добавлять движки KRL-035 или произвольное удаление
+копий. Настройка использует существующее назначение, KRL-082 не блокирует.
+Не расширять автоматически права `write`/`provision`. Не расширять список разрешений
+активного ingress. Не возвращать и не журналировать секреты.
+
+## Context
+
+`internal/server/backup_handlers.go:51–169`,
+`internal/server/volume_backup_handlers.go:44–151` и
+`internal/server/bucket_backup_handlers.go:82–194` — три формы; `internal/api/backups.go:94`
+и `internal/api/backups.go:233` — list/run.
+База `78e56cb`: сверено по исходникам, живой сценарий не проверен.
