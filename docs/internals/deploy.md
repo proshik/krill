@@ -102,6 +102,8 @@ per-app, opt-in (`applications.auto_deploy`, default false; migration 000026), *
 
 `app_volumes` table (migration 000018) + the Settings → Volumes section (`?tab=settings#s-vol`, admin); the deployer carries `Mounts` into `buildSpec` (fixes drift mount-loss on redeploy) and volumes are cleaned up on app/env/project delete. `docker.VolumeArchive`/`VolumeRestore` run a pinned-digest busybox sidecar (root, no network, ro archive) to tar a named volume → `volume_backups` + `internal/volume.VolumeService` (backup→gzip→S3 with count retention; restore quiesces the app first). A second `backup.Scheduler` drives cron; handlers are admin-gated with IDOR + cross-org destination checks. The live archive/restore path is verified on a real host (backup+restore round-trip of prod Readeck → MinIO).
 
+Archive, restore and chown inspect the exact BusyBox `tag@digest` on the selected node. Docker 28.5.2 can omit that reference from a filtered image list even when it is usable offline. Only a not-found result triggers a pull by digest; `ensureImageOn` checks the pull stream and inspects the same reference again before starting the sidecar.
+
 ## Pitfalls
 
 ### Changing `UpdateConfig.Order` itself takes effect in the very rollout that changes it, not the next one

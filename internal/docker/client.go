@@ -649,19 +649,46 @@ const busyboxImage = "busybox:1.37.0@sha256:9532d8c39891ca2ecde4d30d7710e01fb739
 
 // ensureImageOn pulls ref on the given client if it has no matching local image.
 func ensureImageOn(ctx context.Context, cli *client.Client, ref string) error {
-	imgs, err := cli.ImageList(ctx, image.ListOptions{
-		Filters: filters.NewArgs(filters.Arg("reference", ref)),
-	})
-	if err == nil && len(imgs) > 0 {
-		return nil
+	// Docker 28's image list filter can miss a locally usable tag@digest.
+	if _, err := cli.ImageInspect(ctx, ref); !errdefs.IsNotFound(err) {
+		return err
 	}
-	rc, perr := cli.ImagePull(ctx, ref, image.PullOptions{})
-	if perr != nil {
-		return perr
+	rc, err := cli.ImagePull(ctx, ref, image.PullOptions{})
+	if err != nil {
+		return err
 	}
-	defer rc.Close()
-	_, perr = io.Copy(io.Discard, rc)
-	return perr
+	readErr := readImagePull(rc)
+	closeErr := rc.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	_, err = cli.ImageInspect(ctx, ref)
+	return err
+}
+
+// Docker can report a pull failure in the progress stream after HTTP 200.
+func readImagePull(r io.Reader) error {
+	dec := json.NewDecoder(r)
+	for {
+		var msg struct {
+			Error       string                    `json:"error"`
+			ErrorDetail *struct{ Message string } `json:"errorDetail"`
+		}
+		if err := dec.Decode(&msg); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if msg.ErrorDetail != nil {
+			return fmt.Errorf("pull image: %s", msg.ErrorDetail.Message)
+		}
+		if msg.Error != "" {
+			return fmt.Errorf("pull image: %s", msg.Error)
+		}
+	}
 }
 
 // VolumeArchive streams a tar of the named volume's contents to out (raw tar;
