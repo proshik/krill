@@ -49,7 +49,7 @@ claude mcp add --transport http krill https://krill.example.com/mcp \
 | read | `krill_whoami`, `krill_list_apps`, `krill_app_status`, `krill_app_logs`, `krill_deployments`, `krill_deployment_status`, `krill_list_env`, `krill_app_config`, `krill_list_backups`, `krill_domain_status`, `krill_domain_settings`, `krill_app_link` (granted client org) |
 | write | `krill_deploy`, `krill_rebuild`, `krill_reload`, `krill_stop`, `krill_set_env`, `krill_batch_env`, `krill_set_domain`, `krill_backup_now`, `krill_app_set_egress` (granted client org; confirm production saves before calling) |
 | provision | `krill_create_database`, `krill_create_app`, `krill_add_domain`, `krill_link_database` |
-| operator | `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck`, `krill_set_resources`, `krill_link_status`, `krill_link_set_role`, `krill_link_pairing_code`, `krill_link_pair`, `krill_link_remove_peer`, `krill_link_unpair`, `krill_link_set_destinations`, `krill_link_set_org_grants` |
+| operator | `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck`, `krill_set_resources`, `krill_app_placement`, `krill_set_placement`, `krill_link_status`, `krill_link_set_role`, `krill_link_pairing_code`, `krill_link_pair`, `krill_link_remove_peer`, `krill_link_unpair`, `krill_link_set_destinations`, `krill_link_set_org_grants` |
 
 Apps are addressed by a `project/environment/app` path or a numeric id; `krill_list_apps`
 returns both.
@@ -97,6 +97,8 @@ command line.
 | `GET /api/v1/apps/{app}/deployments` | read | History, newest first. `?limit=` (default 20, max 50). |
 | `GET /api/v1/deployments/{id}` | read | One deployment and the last ~8 KB of its build log. `?wait=` (seconds, max 120) waits while it is still running and answers once it is done or failed, or when the time is up (plus at most a quarter second for the closing reads — give a client timeout of the wait plus a few seconds). `"settling": true` means the spec is applied and Swarm is still converging — still `running`, not done. |
 | `GET /api/v1/apps/{app}/config` | read | Saved settings, never a secret: source (image and tag, or git repository — scheme, host and path only, left out when it cannot be read safely —, branch, Dockerfile path, build args and secrets by name), resources (replicas, memory/CPU limits and whether they are the app's own or the instance default, restart policy, placement), healthcheck timing (not its command), ports, volumes with owners, [runtime revision](#save-runtime-settings), domains (paths, exposed, HTTPS, redirect, which protection kinds), links by variable, and `pending` — the settings sections saved but not applied yet. |
+| `GET /api/v1/apps/{app}/placement` | operator | [Saved selection, eligible IDs and placement revision](#change-application-placement). |
+| `PUT /api/v1/apps/{app}/placement` | operator | Save the complete selection and reconcile node labels. Check `label_sync.status`. |
 | `GET /api/v1/apps/{app}/domain-settings?host=HOST` | read | [Saved settings](../internals/agent-api.md#existing-app-domains-krl-059) of one existing domain, its revision, the primary host and how many apps share this host. |
 | `PUT /api/v1/apps/{app}/domain-settings` | write | Set one boolean with `host`, `setting`, `value` and `expected_revision`. Check `label_sync` separately from `changed`. |
 | `GET /api/v1/apps/{app}/domain-status` | read | For each domain: what DNS resolves it to from the control plane, whether that is one of the addresses Krill knows for its gateway — `KRILL_ADVERTISE_ADDR` and the node its gateway task runs on (`points_at_gateway`; `gateway_known` is false when Krill knows none, and the addresses themselves are not listed — they are the nodes'). Behind NAT or a private network, the public address can be none of them, and for an HTTPS domain the certificate the gateway serves for it — issuer, validity, `days_left`, `trusted`, `default_cert` (Traefik's own self-signed certificate: none issued yet). |
@@ -154,6 +156,51 @@ when the deployment ends, and the live log is on the app's Deploys tab. A deploy
 converges ends `error` with `⚠ service still starting` and `❌ service did not converge` in its
 log. While it is in that last phase the answer says `"settling": true`. An env
 edit changes the app's configuration but restarts nothing; it takes effect on the next deploy.
+
+### Change application placement
+
+`GET /api/v1/apps/{app}/placement` (`krill_app_placement` with `app`) returns
+`id`, saved `mode` and `node_ids`, `eligible_node_ids` (ready and active now)
+and `revision`. A saved ID can be missing from the choices. Use full Swarm IDs,
+not the display names in `config`. Both reading choices and writing require
+`operator` in this organization, including previously issued tokens, with live
+org admin/owner and instance admin on every call, even in an open MCP session.
+`read`, `write` and `provision` gain nothing. `config` remains an org read.
+
+**Confirm before saving.** Changing node labels can move or stop tasks immediately
+if the running service already requires the label. Switching to `any` may leave
+that service with no matching node until a rollout. If no task is running,
+Apply cannot start it: request approval for Deploy. Check local images, volume
+data and permissions first: this does not copy data, run chown, change the
+service mode or deploy.
+
+`PUT /api/v1/apps/{app}/placement` (`krill_set_placement` adds `app`) takes
+one exact object, at most 64 KiB, no extra, duplicate or null fields:
+
+```json
+{"expected_revision":"<placement revision>","mode":"pin","node_ids":["<eligible ID>"]}
+```
+
+- `pin` spreads replicas over selected nodes; `global` runs one task per
+  selected eligible node, ignoring the replica count. Both require at least one
+  distinct ID. Provide the whole set. `any` requires `[]` and allows all nodes;
+  owned volumes block it on a multi-node cluster.
+- Use the **placement** revision, not `config.revision`. A changed draft or
+  eligible set, a missing or unavailable selection or a busy placement is a
+  conflict (409). Invalid bodies and ambiguous paths are 400. Insufficient
+  rights are 403 before lookup; a foreign app is 404. Gateway transitions and
+  `via_relay` lock the operation (423). Fixed ingress hides GET (404), refuses
+  PUT (423) and omits both tools. A failed initial node lookup is 503.
+- Success returns the saved snapshot plus `label_sync`. Check `status` even on
+  HTTP 200: `complete` means Docker acknowledged each operation, including no-ops;
+  `partial` includes a failure to list nodes after saving. `set`, `cleared`,
+  `failed` and `skipped` list node IDs when known and nonempty. Failed removals
+  block additions. Acknowledgement is not proof of running tasks.
+- After `partial`, conflict or lost contact, read placement again and compare
+  intent, scope and eligibility. Only if still approved, repeat the full selection
+  with the current revision to reconcile labels. Never silently drop nodes or
+  switch to `any`. Check app status and `config.pending`; Apply or deploy the
+  service specification separately and verify the rollout.
 
 ### Save runtime settings
 

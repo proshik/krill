@@ -410,6 +410,7 @@ type Querier interface {
 	ListOrganizations(ctx context.Context) ([]Organization, error)
 	ListOrganizationsForUser(ctx context.Context, userID int64) ([]Organization, error)
 	ListPinnedApplications(ctx context.Context) ([]ListPinnedApplicationsRow, error)
+	ListPlacementRunningIDs(ctx context.Context, applicationID int64) ([]int64, error)
 	ListProjects(ctx context.Context, organizationID int64) ([]Project, error)
 	// One aggregate query for the org dashboard (replaces a 2N+1 per-project count
 	// loop). DISTINCT on environments because the app join multiplies env rows.

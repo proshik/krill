@@ -69,6 +69,7 @@ var apiVerbs = map[string]bool{
 	"ports":           true,
 	"healthcheck":     true,
 	"resources":       true,
+	"placement":       true,
 	"env-batch":       true,
 	"domain-settings": true,
 	"apply-settings":  true,
@@ -81,7 +82,7 @@ var apiVerbs = map[string]bool{
 // "config" keeps its path-form status route, acme/production/config.
 var refShapedVerbs = map[string]bool{
 	"config": true, "domain-status": true, "domain-settings": true, "link": true, "egress": true,
-	"volumes": true, "ports": true, "healthcheck": true, "resources": true, "env-batch": true,
+	"volumes": true, "ports": true, "healthcheck": true, "resources": true, "placement": true, "env-batch": true,
 }
 
 // wellFormedRef reports a numeric id or a three-segment path.
@@ -211,10 +212,10 @@ func (s *Server) dispatchAPIApp(w http.ResponseWriter, r *http.Request, installe
 	if r.URL.RawPath != "" {
 		decoded, err := url.PathUnescape(rest)
 		if err == nil && strings.Count(decoded, "/") == strings.Count(rest, "/") {
-			if target, action := SplitAppRef(decoded); action == "config" || action == "resources" {
+			if target, action := SplitAppRef(decoded); action == "config" || action == "resources" || action == "placement" {
 				ref, verb = target, action
 			}
-		} else if verb == "config" || verb == "resources" {
+		} else if verb == "config" || verb == "resources" || verb == "placement" {
 			ref = ""
 		}
 	}
@@ -251,6 +252,8 @@ func (s *Server) dispatchAPIApp(w http.ResponseWriter, r *http.Request, installe
 	case r.Method == http.MethodGet && verb == "config":
 		w.Header().Set("Cache-Control", "no-store")
 		s.apiAppConfig(w, r, ref)
+	case (r.Method == http.MethodGet || r.Method == http.MethodPut) && verb == "placement":
+		s.apiPlacement(w, r, ref)
 	case r.Method == http.MethodPut && verb == "resources":
 		s.apiResources(w, r, ref)
 	case r.Method == http.MethodPut && (verb == "volumes" || verb == "ports" || verb == "healthcheck" || verb == "env-batch"):

@@ -35,11 +35,11 @@ const noIdleTimeout = 0
 // The list only ever changes together with this test, deliberately.
 func TestToolListMatchesRegistry(t *testing.T) {
 	want := []string{
-		"krill_add_domain", "krill_app_config", "krill_app_link", "krill_app_logs", "krill_app_set_egress", "krill_app_status", "krill_apply_settings",
+		"krill_add_domain", "krill_app_config", "krill_app_link", "krill_app_logs", "krill_app_placement", "krill_app_set_egress", "krill_app_status", "krill_apply_settings",
 		"krill_backup_now", "krill_batch_env", "krill_create_app", "krill_create_database", "krill_deploy",
 		"krill_deployment_status", "krill_deployments", "krill_domain_settings", "krill_domain_status",
 		"krill_link_database", "krill_link_ingress_confirm", "krill_link_ingress_operation", "krill_link_ingress_prepare", "krill_link_ingress_release", "krill_link_ingress_reserve", "krill_link_ingress_return", "krill_link_ingress_start", "krill_link_ingress_status", "krill_link_pair", "krill_link_pairing_code", "krill_link_remove_peer", "krill_link_set_destinations", "krill_link_set_org_grants", "krill_link_set_role", "krill_link_status", "krill_link_traffic", "krill_link_unpair", "krill_list_apps", "krill_list_backups", "krill_list_env",
-		"krill_rebuild", "krill_reload", "krill_rollback", "krill_set_domain", "krill_set_env", "krill_set_healthcheck", "krill_set_port", "krill_set_resources", "krill_set_volume", "krill_state_backup_overview", "krill_state_backup_run", "krill_state_backup_status", "krill_stop", "krill_update_check", "krill_update_install", "krill_update_operation", "krill_update_rollback", "krill_update_status", "krill_whoami",
+		"krill_rebuild", "krill_reload", "krill_rollback", "krill_set_domain", "krill_set_env", "krill_set_healthcheck", "krill_set_placement", "krill_set_port", "krill_set_resources", "krill_set_volume", "krill_state_backup_overview", "krill_state_backup_run", "krill_state_backup_status", "krill_stop", "krill_update_check", "krill_update_install", "krill_update_operation", "krill_update_rollback", "krill_update_status", "krill_whoami",
 	}
 	got := mcpsrv.ToolNames()
 	sort.Strings(got)
@@ -665,6 +665,8 @@ func TestProvisionToolSchemasAreFlat(t *testing.T) {
 		"krill_set_healthcheck":       {"app", "expected_revision", "command", "interval", "timeout", "retries", "start_period"},
 		"krill_set_resources":         {"app", "expected_revision", "memory_limit", "cpu_limit", "replicas", "restart_condition", "restart_max_attempts"},
 		"krill_batch_env":             {"app", "expected_revision", "edits"},
+		"krill_app_placement":         {"app"},
+		"krill_set_placement":         {"app", "expected_revision", "mode", "node_ids"},
 		"krill_app_link":              {"app"},
 		"krill_app_set_egress":        {"app", "destinations"},
 	}

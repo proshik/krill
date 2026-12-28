@@ -81,7 +81,7 @@ Apple-silicon laptop and deployed to an amd64 server loads fine and dies on star
 ## Commands
 
 `deploy` (alias `up`) · `init` · `login` · `context [use|rm]` · `whoami` · `apps` · `status` ·
-`config` · `set-volume` · `set-port` · `set-healthcheck` · `set-resources` · `domains` · `logs` ·
+`config` · `placement` · `set-placement` · `set-volume` · `set-port` · `set-healthcheck` · `set-resources` · `domains` · `logs` ·
 `deployments` · `deployment ID [--watch]` · `env [set|rm|batch]` ·
 `backups [run]` · `stop` · `reload` · `rebuild` · `version` · `completion`
 
@@ -121,6 +121,30 @@ request the watch stops asking the server to hold and polls instead.
 **An older Krill.** `whoami` shows no instance, and `config`, `domains`, `backups`,
 `logs --since/--until/--contains` and `logs --wait-for` exit `2` saying the server needs an
 update — they never print a plausible answer the server did not actually filter.
+
+### Change placement
+
+```sh
+krill-cli -c prod placement acme/production/bot
+krill-cli -c prod set-placement acme/production/bot < "$REQUEST_FILE"
+krill-cli -c prod placement acme/production/bot
+krill-cli -c prod --json status acme/production/bot
+```
+
+Both commands require an explicit app and a live `operator` for its organization
+(org admin/owner **and** instance admin, including existing tokens). They print
+JSON. For a proxy that normalizes encoded dot segments in project names, use
+the verified numeric app ID. Review the [placement request](agent-api.md#change-application-placement)
+before writing: send `expected_revision` from **placement**, not config, `mode`
+and the entire `node_ids` array on stdin. No `app` in the body. No fixed ingress.
+
+**Labels can move or stop running tasks immediately**, even though this does
+not deploy. Exit 0 confirms saving, not scheduling. Inspect `label_sync.status`
+and check the actual tasks. For `partial`, a lost response or exit 3, re-read
+and compare before deciding whether to repeat the same selection with the
+current revision. Never fall back to `any`. Apply or deploy separately. With
+no tasks running after a switch to `any`, Apply is unavailable; a separately
+approved Deploy is needed.
 
 ### Save a runtime draft
 
