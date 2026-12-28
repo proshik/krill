@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/proshik/krill/internal/api"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/volume"
 	"github.com/proshik/krill/internal/web/i18n"
@@ -21,16 +22,17 @@ func (s *Server) flashValidation(w http.ResponseWriter, r *http.Request, err err
 	s.flashErr(w, r, err.Error())
 }
 
-// clusterHasWorkers reports whether the cluster has worker nodes (⟺ multi-node,
-// since cluster_nodes holds only workers). On a count error it logs and returns
-// false — the volume-owner placement guard is best-effort and fails open.
-func (s *Server) clusterHasWorkers(r *http.Request) bool {
-	n, err := s.q.CountClusterNodes(r.Context())
-	if err != nil {
-		logFrom(r).Warn("count cluster nodes failed; skipping volume-owner placement guard", "err", err)
+func (s *Server) allowVolumeOwner(w http.ResponseWriter, r *http.Request, app db.Application) bool {
+	if err := api.CheckVolumePlacement(r.Context(), s.q, s.engine, app); err != nil {
+		if errors.Is(err, api.ErrPlacementOwner) {
+			s.flashErrT(w, r, "flash.err.vol_owner_needs_pin")
+		} else {
+			logFrom(r).Error("volume owner: placement check failed", "app_id", app.ID)
+			s.flashErrT(w, r, "flash.err.internal")
+		}
 		return false
 	}
-	return n > 0
+	return true
 }
 
 // addVolume creates a named volume for the app. The mount is applied on the next
@@ -67,8 +69,7 @@ func (s *Server) addVolume(w http.ResponseWriter, r *http.Request) {
 		s.flashValidation(w, r, oerr)
 		return
 	}
-	if normOwner != "" && c.App.PlacementMode == "any" && s.clusterHasWorkers(r) {
-		s.flashErrT(w, r, "flash.err.vol_owner_needs_pin")
+	if normOwner != "" && !s.allowVolumeOwner(w, r, c.App) {
 		return
 	}
 	var ownerCol *string
@@ -126,8 +127,7 @@ func (s *Server) setVolumeOwner(w http.ResponseWriter, r *http.Request) {
 		s.flashValidation(w, r, oerr)
 		return
 	}
-	if normOwner != "" && c.App.PlacementMode == "any" && s.clusterHasWorkers(r) {
-		s.flashErrT(w, r, "flash.err.vol_owner_needs_pin")
+	if normOwner != "" && !s.allowVolumeOwner(w, r, c.App) {
 		return
 	}
 	var ownerCol *string

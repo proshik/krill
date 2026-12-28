@@ -55,7 +55,7 @@ explain the contracts; the [operator skill](../../skills/krill-deploy/SKILL.md) 
 | Publish/remove TCP/UDP host port | `PUT /apps/{ref}/ports` | `krill_set_port` | `set-port APP` | Available ([KRL-060]). Operator, config revision and JSON stdin. No firewall change. |
 | Change healthcheck | `PUT /apps/{ref}/healthcheck` | `krill_set_healthcheck` | `set-healthcheck APP` | Available ([KRL-060]). Operator, config revision and JSON stdin. Timings readable; command write-only. |
 | Set CPU, memory, replicas, restart condition/attempts | `PUT /apps/{ref}/resources` | `krill_set_resources` | `set-resources APP` | Available ([KRL-069]). Operator in this org, config revision, JSON stdin. Draft only; empty limit restores inheritance. Read effective values and sources via config, not live usage. |
-| Select any/pinned/global placement and nodes | `GET /apps/{ref}/config` | `krill_app_config` | `config` | Partial: no selection write or label reconciliation · [KRL-070]. |
+| Select any/pinned/global placement and reconcile node labels | `GET`, `PUT /apps/{ref}/placement` | `krill_app_placement`, `krill_set_placement` | `placement APP`, `set-placement APP` | Available ([KRL-070]). Both operator in this org. Use the placement revision and full eligible IDs, JSON stdin. Check `label_sync.status`: labels can move or stop tasks immediately; no deploy. |
 | Override container command or pre-deploy command | — | — | — | Excluded: arbitrary code on a later deploy, not ordinary resource fields. Never expose stored commands. |
 
 ## Routing and data
@@ -127,7 +127,7 @@ All instance Link and ingress operations require a live operator. App egress is 
 navigation, project/app views, logs, history, panel-domain read and draft env save. With the API enabled,
 REST and MCP allow only identity, app list/status/logs/config/env keys/history, deployment status,
 single env draft writes, ingress status, operation, start **replay**, confirm and return. Other agent
-requests are locked (REST 423 after auth; omitted MCP tools, locked calls). In particular there are
+requests are locked (REST hides GET with 404 and rejects writes with 423 after auth; omitted MCP tools, locked calls). In particular there are
 no update, state backup, ordinary release, provision or domain writes. Do not widen this allowlist.
 
 One deliberate **REST-only** exception is `POST /apps/{ref}/deploy` for the selected image app: a different,

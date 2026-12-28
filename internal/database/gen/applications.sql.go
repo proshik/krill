@@ -599,6 +599,30 @@ func (q *Queries) ListPinnedApplications(ctx context.Context) ([]ListPinnedAppli
 	return items, nil
 }
 
+const listPlacementRunningIDs = `-- name: ListPlacementRunningIDs :many
+SELECT id FROM deployments WHERE application_id = $1 AND status = 'running'
+`
+
+func (q *Queries) ListPlacementRunningIDs(ctx context.Context, applicationID int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listPlacementRunningIDs, applicationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStaleStoppedCandidateApplications = `-- name: ListStaleStoppedCandidateApplications :many
 SELECT a.id, a.status, a.updated_at,
        COALESCE((SELECT max(d.finished_at) FROM deployments d WHERE d.application_id = a.id), a.updated_at)::timestamptz AS last_finished

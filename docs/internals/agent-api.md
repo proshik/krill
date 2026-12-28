@@ -26,6 +26,31 @@ twelve agent-facing operations over apps that **already exist** (plus four creat
 - **Routes:** `config` and `domain-status` are `refShapedVerbs`: peeled off only after a well-formed reference (a numeric id or three segments), so an existing app named `config` keeps `GET …/proj/env/config`. See `docs/superpowers/specs/2026-11-26-agent-api-harness-gaps.md` (local).
 - **krill-cli parity (2026-11-26):** the CLI (`internal/krillcli`) reaches every diagnostic operation — `whoami`, `status` (tasks, health, usage; one extra deployment read for `settling` while the last deploy runs), `config`, `domains`, `logs --since/--until/--contains/--wait-for`, `backups [run --wait]` — and waits on deployments with `?wait=` (`deployflow.await`: 120 s per request — the log is saved only when a deployment ends, so a shorter window shows nothing sooner; long calls run on `client.long`, which has no 30 s `Client.Timeout`, bounded by wait + 30 s; the watch's requests and pauses run on a context ending at `--timeout` + 5 s, and a proxy's 502/504 is lost contact, exit 4; after a 504 on a held request the watch polls without `?wait=`). **An older server is detected, never guessed at:** an answer to `?wait=` back in under half the asked wait while `running` gets the old poll pause before the next request (an old server ignores the parameter and would otherwise be asked again at once, past 60/min); `config`/`domain-status` are sent only for well-formed refs, so a 400 "`<ref>/config` is neither a numeric id nor…" can only mean an older server (`client.refShaped`); a plain-text router 404 on `/backups` means an older server only once `whoami` works — otherwise the agent API is off (`client.routeMissing`); `--wait-for` is preceded by the same `whoami` probe (an older server's ordinary read can fail with a 500 before any shape shows) and an array answer is still an older server; the `/backups` probe returns whoami's own error unless it is the router 404 too, and a whoami that reports an instance means the route is blocked in between, not an old server; `--since/--until/--contains`, which an older server silently ignores, are preceded by a `whoami` probe (`instance.version` came in the same release). Each gives `client.OldServerError` → exit 2. `TestKrillCLIClientAgainstTheServer` (`internal/server`) drives the client against the real current handlers; the drift test now also compares nested objects.
 
+## Application placement (KRL-070)
+
+`GET` and `PUT /api/v1/apps/{app}/placement`, `krill_app_placement` and
+`krill_set_placement`, `krill-cli placement APP` and `set-placement APP` require
+an `operator` token for this organization, including previously issued tokens.
+Check both live org admin/owner and instance admin before lookup on every call,
+including an open MCP session. Foreign targets are 404 after the gate. No new
+rights for `read`, `write` or `provision`: `config` remains an org read. Neither
+operation is on the fixed-ingress allowlist. The panel retains cookie auth and
+org admin/owner access even when the Agent API is disabled. Shared placement
+code in `internal/api` saves before reconciling node labels; those can change
+scheduling immediately without enqueueing a deploy.
+
+Use the [placement request and recovery procedure](../guides/agent-api.md#change-application-placement).
+`placementRevision` covers `runtimeRevision` and sorted ready/active Swarm IDs.
+It is not a deployment ID, `config.revision` or a fingerprint of actual labels.
+`Service.AppPlacement` and `Service.SavePlacement` use the original arguments,
+`exactObject`, `validRuntimeUnicode`, the gateway fence and `WithConfigTx`.
+Lock the live grant, resolve and lock a unique tenant chain, fence existing
+children and reject `via_relay`. Repeat name and expiry checks after waiting.
+The API never filters a requested selection down to a subset. The form can
+filter stale checkboxes with a warning, but never save empty pin/global.
+See [label ordering](cluster.md#application-placement) and
+[deployment interaction](deploy.md#placement-changes).
+
 ## Application resource drafts (KRL-069)
 
 `config` stays an organization-scoped `read` but now refuses ambiguous paths

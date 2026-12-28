@@ -29,6 +29,7 @@ import (
 	"github.com/proshik/krill/internal/metrics"
 	"github.com/proshik/krill/internal/notify"
 	"github.com/proshik/krill/internal/observability"
+	"github.com/proshik/krill/internal/oplock"
 	"github.com/proshik/krill/internal/org"
 	"github.com/proshik/krill/internal/panel"
 	"github.com/proshik/krill/internal/volume"
@@ -649,9 +650,9 @@ func (s *Server) Router() http.Handler {
 					r.Post("/stop", s.stopApp)
 					r.Post("/env", s.saveEnv)
 					r.Post("/advanced", s.saveAdvanced)
-					r.Post("/volumes", s.addVolume)
+					r.Post("/volumes", s.reserveAppForm(oplock.AppPlacement, s.addVolume))
 					r.Post("/volumes/{volID}/delete", s.deleteVolume)
-					r.Post("/volumes/{volID}/owner", s.setVolumeOwner)
+					r.Post("/volumes/{volID}/owner", s.reserveAppForm(oplock.AppPlacement, s.setVolumeOwner))
 					r.Post("/db-links", s.reserveAppForm(api.EnvReservationLock, s.addDBLink))
 					r.Post("/db-links/{linkID}/delete", s.deleteDBLink)
 					r.Post("/bucket-links", s.reserveAppForm(api.EnvReservationLock, s.addBucketLink))

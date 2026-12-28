@@ -264,115 +264,79 @@ func (s *Server) saveBuild(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, appURL(c)+"?tab=settings#s-source", http.StatusSeeOther)
 }
 
-// reconcilePlacementLabels makes the per-app krill.place.<appID> node label
-// present on exactly the selected nodes (idempotent; best-effort per node).
-// Callers hold AppPlacement through persistence and these label mutations.
-// Returns the number of nodes whose label could not be set/cleared — a nonzero
-// count means a pinned app may be unschedulable until placement is re-saved.
-func (s *Server) reconcilePlacementLabels(r *http.Request, appID int64, selected []string) int {
-	if s.engine == nil {
-		return 0
-	}
-	key := fmt.Sprintf("krill.place.%d", appID)
-	sel := map[string]bool{}
-	for _, id := range selected {
-		sel[id] = true
-	}
-	nodes, err := s.engine.Nodes(r.Context())
-	if err != nil {
-		logFrom(r).Error("reconcilePlacementLabels: list nodes failed", "err", err, "app_id", appID)
-		return len(selected)
-	}
-	failed := 0
-	for _, n := range nodes {
-		if sel[n.ID] {
-			if e := s.engine.NodeSetLabel(r.Context(), n.ID, key, "1"); e != nil {
-				logFrom(r).Error("reconcilePlacementLabels: set label failed", "err", e, "node", n.ID, "app_id", appID)
-				failed++
-			}
-		} else if e := s.engine.NodeDeleteLabel(r.Context(), n.ID, key); e != nil {
-			logFrom(r).Error("reconcilePlacementLabels: delete label failed", "err", e, "node", n.ID, "app_id", appID)
-			failed++
-		}
-	}
-	return failed
-}
-
-// savePlacement sets an app's node placement (any | pin | global + selected
-// nodes) and reconciles the per-app node labels (admin-only).
 func (s *Server) savePlacement(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r, "appID")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.flashErrT(w, r, "flash.err.invalid_placement")
+		return
+	}
+	key := oplock.AppPlacement(id)
+	locked := oplock.TryAcquire(key)
+	if locked {
+		defer oplock.Release(key)
+	}
+	// Check the chain under the lock, and before exposing a busy app.
 	c, ok := s.loadAppCtx(w, r)
 	if !ok {
 		return
 	}
-	key := oplock.AppPlacement(c.App.ID)
-	if !oplock.TryAcquire(key) {
+	if !locked {
 		s.flashErrT(w, r, "flash.err.placement_busy")
 		return
 	}
-	defer oplock.Release(key)
-
-	mode := r.FormValue("placement_mode") // implicitly parses the form
-	if mode != "any" && mode != "pin" && mode != "global" {
-		s.flashErrT(w, r, "flash.err.invalid_placement")
-		return
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if s.apiSvc != nil {
+		release, err := s.apiSvc.LockResourceWrite(ctx)
+		if err != nil {
+			s.flashErrT(w, r, "flash.err.placement_busy")
+			return
+		}
+		defer release()
 	}
-	// Switching to "any" on a multi-node cluster would leave owned volumes chowned
-	// only on the control-plane, so a replica on a worker gets an unwritable volume.
-	if mode == "any" && s.clusterHasWorkers(r) {
-		vols, _ := s.q.ListVolumesByApplication(r.Context(), c.App.ID)
-		for _, v := range vols {
-			if v.Owner != nil {
-				s.flashErrT(w, r, "flash.err.placement_any_owned_volume")
-				return
+	nodes, err := api.PanelPlacementNodes(ctx, s.q, s.engine, c.App.ID)
+	change := api.PlacementChange{Mode: r.PostForm.Get("placement_mode")}
+	dropped := 0
+	if err == nil {
+		if change.Mode != "any" {
+			change.NodeIDs, dropped = filterLiveNodes(r.PostForm["placement_nodes"], nodes.Eligible)
+		}
+		err = change.Save(ctx, s.q, s.deployer, c.App.ID, nodes)
+	}
+	if err != nil {
+		message := "flash.err.internal"
+		switch err {
+		case api.ErrPlacementMode:
+			message = "flash.err.invalid_placement"
+		case api.ErrPlacementEmpty:
+			message = "flash.err.placement_no_nodes"
+			if dropped > 0 {
+				message = "flash.err.no_live_node"
 			}
+		case api.ErrPlacementBusy:
+			message = "flash.err.placement_busy"
+		case api.ErrPlacementOwner:
+			message = "flash.err.placement_any_owned_volume"
+		default:
+			logFrom(r).Error("savePlacement: save refused", "err_type", fmt.Sprintf("%T", err), "app_id", c.App.ID)
 		}
-	}
-	var nodes []string
-	if mode != "any" {
-		nodes = r.PostForm["placement_nodes"]
-		// pin/global with no nodes would emit no constraint and silently behave
-		// as "any" — reject so the stored mode matches the effective behavior.
-		if len(nodes) == 0 {
-			s.flashErrT(w, r, "flash.err.placement_no_nodes")
-			return
-		}
-	}
-	// Keep only submitted node IDs that exist in the live cluster; drop removed/
-	// unknown ones (a non-live ID can't schedule and labels nothing anyway).
-	droppedNodes := 0
-	if s.engine != nil && len(nodes) > 0 {
-		live, nerr := s.engine.Nodes(r.Context())
-		if nerr != nil {
-			// An unreadable list would drop every submitted node and report
-			// "no live node" — a misleading verdict on healthy nodes. Refuse
-			// instead of guessing.
-			logFrom(r).Error("savePlacement: node list unavailable, refusing to validate placement", "err", nerr, "app_id", c.App.ID)
-			s.flashErrT(w, r, "flash.err.internal")
-			return
-		}
-		nodes, droppedNodes = filterLiveNodes(nodes, live)
-		if mode != "any" && len(nodes) == 0 {
-			s.flashErrT(w, r, "flash.err.no_live_node")
-			return
-		}
-	}
-	if err := s.q.SetApplicationPlacement(r.Context(), db.SetApplicationPlacementParams{
-		ID: c.App.ID, PlacementMode: mode, PlacementNodes: strings.Join(nodes, ","),
-	}); err != nil {
-		logFrom(r).Error("savePlacement: update failed", "err", err, "app_id", c.App.ID)
-		s.flashErrT(w, r, "flash.err.internal")
+		s.flashErrT(w, r, message)
 		return
 	}
-	failed := s.reconcilePlacementLabels(r, c.App.ID, nodes)
-	logFrom(r).Info("application placement saved", "app_id", c.App.ID, "mode", mode, "nodes", len(nodes), "label_failures", failed)
-	if failed > 0 {
-		// Persisted, but some node labels did not apply — the app may not schedule
-		// onto every selected node until placement is re-saved. Surface it.
-		s.flashErrT(w, r, "flash.err.placement_label_partial")
-		return
+	logFrom(r).Info("application placement saved", "app_id", c.App.ID, "mode", change.Mode, "nodes", len(change.NodeIDs))
+	if s.engine != nil {
+		labels := api.ReconcilePanelPlacement(ctx, s.engine, c.App.ID, change.NodeIDs)
+		if labels.Status != "complete" {
+			logFrom(r).Error("placement label sync incomplete", "app_id", c.App.ID, "failures", len(labels.Failed))
+			s.flashErrT(w, r, "flash.err.placement_label_partial")
+			return
+		}
 	}
-	if droppedNodes > 0 {
+	if dropped > 0 {
 		s.flashOK(w, r, "flash.warn.dropped_dead_nodes")
 	} else {
 		s.flashOK(w, r, "flash.ok.placement_saved")
@@ -1169,7 +1133,9 @@ func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request) {
 		}
 		// Drop the per-app placement labels so removed apps don't orphan
 		// krill.place.<appID> labels on cluster nodes.
-		s.reconcilePlacementLabels(r, c.App.ID, nil)
+		if labels := api.ReconcilePanelPlacement(r.Context(), s.engine, c.App.ID, nil); labels.Status != "complete" {
+			logFrom(r).Error("deleteApp: placement label cleanup incomplete", "app_id", c.App.ID, "failures", len(labels.Failed))
+		}
 	}
 	if r.FormValue("destroy_data") == "on" {
 		vols, err := s.q.ListVolumesByApplication(r.Context(), c.App.ID)

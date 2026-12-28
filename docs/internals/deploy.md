@@ -38,6 +38,23 @@ The digests are HMAC-SHA256 under a subkey derived from `KRILL_SECRET_KEY` (`sec
 
 **Apply settings** (`POST …/apply-settings`, admin, `Deployer.EnqueueApplySettings`): a deploy (trigger `manual`, same caps and typed refusals, plus `ErrNothingToApply`, `ErrApplyNeedsDeploy`, `ErrApplyTargetMoved`, `ErrApplyStopped`) of the current settings on the image the newest `done` deployment runs, taken from its `image_tag`. It is offered only when the app runs, something changed, the `source` section is known and unchanged, and that image is content-addressed (`docker.IsImmutableImage`) and is what the service runs: an image app whose digest was resolved, or a Dockerfile build pinned to its local `sha256:` ID (which happens when `KRILL_SECRET_KEY` is set or a predeploy command exists). A build deployed by its `krill-<app>:<deployment>` tag (no key, no predeploy) or an image app deployed by a plain tag because the registry lookup failed gets no apply: deploy again is the highlighted action, as it is when the image or build settings changed. Admission refuses a deploy in flight first, then checks the live service (`checkApplyTarget`) and is refused while a Stop of the app runs (`Deployer.appStops`, counted under `admitMu` for the whole `StopApp`): an apply admitted in the Stop's window between collecting what to cancel and scaling could otherwise run its predeploy command on an app being stopped. The job carries the image, the deployment it comes from and the `source` digest it was accepted for (`job.applyImage`/`applyFrom`/`applySource`). The worker loads the app with its build settings (not `SkipBuild`, so the digest is comparable) and, before it changes anything — placement labels, the predeploy command, the volume chown — checks that the source did not change (`ErrApplyNeedsDeploy`), that the newest `done` deployment is still `applyFrom` and the settings still differ from it (`checkApplyFresh`: a second apply queued on the same history would rerun the predeploy command and roll the service again; settings put back meanwhile leave nothing to apply), that the live service runs, settled, with a task running and exactly the queued image (`checkApplyTarget`, `ServiceProgress.Image` — history can differ from Swarm after a rollout Swarm finished once the settle gave up, or a rollback whose confirmation failed), and that a local `sha256:` image is on every node the app is to run on (`validateApplyImage`: `ValidateRelease` without the mounts, since an apply may add a volume, and before the labels are reconciled without comparing them). The live checks run again under the routing lock right before `ServiceDeploy`, with the labels compared. A refusal on any of these is an `applySkip`: recorded as `error` with its reason, no alert, and the app's status read from its service again (`finishApplySkipped`, `idle` when it is at zero or gone) rather than set to `error`. A registry digest needs no image check (Swarm pulls it by digest where a node lacks it, which needs the registry). The apply does no `ResolveDigest`, no clone and no build, writes "→ apply settings on image … of deployment N (no pull of a tag, no build)" to the log and runs the predeploy command as a redeploy would. The version shown in notifications is that of the deployment whose image it reuses. The [agent API](agent-api.md#apply-settings-and-rollback-krl-058) uses the same path and records trigger `api`.
 
+### Placement changes
+
+[Placement saves](cluster.md#application-placement) share `oplock.AppPlacement`
+with the final phase of Deploy, Apply and rollback. A build can still lose to a
+save: the worker rechecks its captured placement before changing labels. A
+background settle no longer holds the lock, so both writers check the running
+IDs against `Deployer.Settling` under the lock and refuse edits until it ends.
+The stock gateway fence, when wired as for Advanced, covers label operations
+as well as the save. `via_relay` blocks saving even without the Agent API.
+
+Labels can affect a running constrained service immediately, including leaving
+it with no eligible node on a switch to `any`. They do not change service mode,
+prepare local images, move data or run chown. The deploy fingerprint already
+covers `placement`; `pending` is not a comparison with live labels. Apply still
+checks image availability and rollback requires compatible placement and labels.
+Global mode ignores the stored replica count. A placement save queues neither.
+
 ### Rollback uses a confirmed historical release
 
 `EnqueueRollback` requires an immutable image and a confirmed release snapshot
