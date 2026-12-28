@@ -1,7 +1,23 @@
 # Agent API (MCP + REST)
 
 The agent-facing API: operations, token auth, the MCP session binding, and provisioning.
-For current coverage across the panel, REST, MCP and `krill-cli`, see the [action matrix](agent-api-coverage.md).
+For current coverage across the panel, REST, MCP and `krill-cli`, see the [executable action matrix](agent-api-coverage.md#updating-the-contract).
+
+`internal/api` owns the agent operations, not the route list. For example, the app's Advanced
+form and `PUT /api/v1/apps/{ref}/resources` / `krill_set_resources` / `krill-cli set-resources APP`
+share resource validation and saving. The panel uses a cookie and org admin/owner, while the
+agent clients require a live operator and config revision. Both save a draft without deploying.
+Update the matrix in the same change as the action. Its tests compare actual registrations and
+probe handlers; they do not make these distinct access policies interchangeable.
+
+`TestAgentSurface` exercises stock, fixed and return-only with the API on and off. Stock off
+means **not calling SetAPI**, as in `cmd/krill`; the config flag alone only suppresses MCP if
+an authenticator was injected anyway. Fixed off takes a nil service, return-only off a 404
+handler. The app suffix check includes `apiVerbs` and probes method combinations, because chi
+itself sees only the wildcard. A special branch bypassing that dictionary needs its own probe.
+`TestCommandCoverage` includes aliases and runnable parent commands. `TestKrillCLISurface`
+checks the built binary against real handlers and a disposable database. These are local
+contract tests, not live acceptance. The dated sections below describe successive additions.
 
 ## Agent API — MCP + REST
 
@@ -291,24 +307,10 @@ is still bound to the initializing token and checks its owner's current role
 on every request. Before activating ingress, issue an organization token of the
 needed access level in **Settings → API tokens** and keep it in the agent's
 secret store. Token issuance and revocation in the UI require a verified return
-to stock Krill. Only these operations are enabled while ingress owns the client
-gateway:
-
-| MCP tool | REST route (`/api/v1` prefix) |
-|---|---|
-| `krill_whoami` | `GET /whoami` |
-| `krill_link_ingress_status` | `GET /link/ingress` (live operator only) |
-| `krill_link_ingress_operation` | `GET /link/ingress/operations/{id}` (live operator only) |
-| `krill_link_ingress_start`, `krill_link_ingress_confirm`, `krill_link_ingress_return` | `POST /link/ingress/{start,confirm,return}` (live operator only; start replay only) |
-| `krill_list_apps` | `GET /apps` |
-| `krill_app_status` | `GET /apps/{app}` |
-| `krill_app_logs` | `GET /apps/{app}/logs` |
-| `krill_app_config` | `GET /apps/{app}/config` |
-| `krill_list_env` | `GET /apps/{app}/env` |
-| `krill_deployments` | `GET /apps/{app}/deployments` |
-| `krill_deployment_status` | `GET /deployments/{id}` |
-| `krill_set_env` | `POST /apps/{app}/env` |
-| — | `POST /apps/{app}/deploy` (existing fixed-ingress Deploy only) |
+to stock Krill. Use the **F** entries of the [action matrix](agent-api-coverage.md)
+for the exact method, path, tool and CLI allowlist. Besides the listed reads, only a
+single-key env draft, ingress start replay, confirm and return are available to MCP.
+REST also has the special fixed-app Deploy; this is not the stock Deploy workflow.
 
 Saving env changes the draft only; it does not restart the app or rewrite the
 route. Fixed-ingress Deploy preserves the running environment; apply the draft

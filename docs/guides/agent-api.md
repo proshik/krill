@@ -3,7 +3,19 @@
 Krill exposes operations for AI agents and CI pipelines over two surfaces backed by the
 same code: **REST/JSON at `/api/v1`** for scripts, and an **MCP server (streamable HTTP) at
 `/mcp`** for agents. Both use the same organization-scoped bearer tokens and the same tenancy
-checks.
+checks. The [action matrix](../internals/agent-api-coverage.md) maps panel actions to REST,
+MCP and `krill-cli`, including unavailable clients and mode restrictions. For example, saving
+replicas on the app's Advanced form corresponds to `PUT /api/v1/apps/{ref}/resources`,
+`krill_set_resources` or `krill-cli -c NAME set-resources APP` with JSON stdin. The panel
+needs org admin/owner; all three agent paths require a live operator and a config revision.
+This saves a draft, not a deployment.
+
+The tables below cover common stock operations. See also [release actions](../internals/agent-api.md#apply-settings-and-rollback-krl-058),
+[updates](../internals/agent-api.md#instance-updates-krl-053), [state backups](../internals/agent-api.md#instance-state-backups-krl-054),
+[Link traffic](../internals/agent-api.md#link-traffic-krl-055) and [ingress](../internals/agent-api.md#link-ingress-lifecycle-krl-057).
+Fixed ingress has a [smaller allowlist](../internals/agent-api.md#agent-api-in-installed-fixed-ingress-krl-052),
+including a special REST-only Deploy that preserves the running environment. Return-only
+exposes just operation lookup and return. Switching the Agent API off disables both transports.
 
 You can **read and operate what already exists** — status (with Swarm tasks, container health and
 memory/CPU), logs (with a time window, a substring filter and waiting for a line), saved settings,
@@ -47,7 +59,7 @@ claude mcp add --transport http krill https://krill.example.com/mcp \
 | Level | Tools |
 |-------|-------|
 | read | `krill_whoami`, `krill_list_apps`, `krill_app_status`, `krill_app_logs`, `krill_deployments`, `krill_deployment_status`, `krill_list_env`, `krill_app_config`, `krill_list_backups`, `krill_domain_status`, `krill_domain_settings`, `krill_app_link` (granted client org) |
-| write | `krill_deploy`, `krill_rebuild`, `krill_reload`, `krill_stop`, `krill_set_env`, `krill_batch_env`, `krill_set_domain`, `krill_backup_now`, `krill_app_set_egress` (granted client org; confirm production saves before calling) |
+| write | `krill_deploy`, `krill_apply_settings`, `krill_rollback`, `krill_rebuild`, `krill_reload`, `krill_stop`, `krill_set_env`, `krill_batch_env`, `krill_set_domain`, `krill_backup_now`, `krill_app_set_egress` (granted client org; confirm production saves before calling) |
 | provision | `krill_create_database`, `krill_create_app`, `krill_add_domain`, `krill_link_database` |
 | operator | `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck`, `krill_set_resources`, `krill_app_placement`, `krill_set_placement`, `krill_link_status`, `krill_link_set_role`, `krill_link_pairing_code`, `krill_link_pair`, `krill_link_remove_peer`, `krill_link_unpair`, `krill_link_set_destinations`, `krill_link_set_org_grants` |
 
@@ -86,7 +98,9 @@ curl -sS -H "Authorization: Bearer $KRILL_TOKEN" \
 installation: `krill-cli -c prod --json status acme/production/bot`, `… logs --wait-for
 listening`, `… deployment $ID --watch` (it waits with `?wait=`), `… config`, `… domains`,
 `… backups`, `… backups run database 3 --wait`. The token stays in its config file, out of the
-command line.
+command line. It has no provisioning commands or general remote Deploy: even with both
+skip flags, CLI deploy is a local image workflow. When Reload must return the exact action
+and deployment ID, submit via REST or MCP rather than inferring it from CLI history.
 
 | Route | Level | Notes |
 |-------|-------|-------|

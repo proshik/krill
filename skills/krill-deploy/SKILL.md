@@ -41,6 +41,24 @@ An app is addressed as `project/environment/app` or by numeric id — `krill_lis
 
 **Several Krill installations.** App ids repeat across installations, so an id that is right on one is a different app on another. When more than one Krill is reachable (several MCP servers, or MCP plus REST), check `krill_whoami`'s `instance.url` against the installation the user means **before every write**, and address apps by `project/environment/app` path rather than by id. The URL identifies an installation only when it is its own public address: if two report the same one (an unconfigured `http://localhost`, say), you cannot tell them apart this way — ask the user which one before writing.
 
+## Choose the operation and client
+
+Check the [action matrix](../../docs/internals/agent-api-coverage.md) and the installation's
+actual tools. For example, changing replicas on the app's Advanced form corresponds to
+`PUT /api/v1/apps/{ref}/resources`, `krill_set_resources` or `krill-cli -c CONTEXT --json set-resources APP`
+with JSON stdin. The panel needs org admin/owner; all agent paths require a live operator
+and the config revision. Follow [Save runtime drafts](#save-runtime-drafts); do not deploy implicitly.
+
+- Provisioning, Link status, pairing, role, peer, grant, destination and app egress controls
+  have no CLI command. Link traffic and ingress do. For instance backup readiness use
+  `GET /api/v1/state-backup`, `krill_state_backup_overview` or `krill-cli -c CONTEXT --json state-backup status`;
+  add the UUID to check one run. Org backups are different.
+- In fixed ingress, single env edits remain drafts. Only the special **REST-only** Deploy
+  can change the selected image tag; it preserves the running environment. Do not substitute
+  `krill_deploy` or local delivery. In return-only recovery, even whoami and login are absent:
+  only operation lookup and return remain. Follow the [ingress procedure](#manage-installed-link-ingress)
+  with an independently verified installation. With the API off, neither transport works.
+
 ## Deploy and verify
 
 1. `krill_list_apps` — find the app, note its `source_type` and current `status`.
@@ -48,7 +66,7 @@ An app is addressed as `project/environment/app` or by numeric id — `krill_lis
 3. Pick the operation that matches the change:
    - **`krill_deploy`** for a normal deploy. An `image` app takes `tag` to move to a new tag; a `dockerfile` app is cloned and built with layer cache.
    - **`krill_rebuild`** when the build must not reuse cached layers (`dockerfile` apps only).
-   - **`krill_reload`** when nothing was rebuilt and the process just needs a bounce.
+   - **`krill_reload`** for a running app that just needs a restart. A stopped app can deploy instead. Confirm that outcome is authorized before calling; on `action: "deploy"` follow the returned ID as in step 4.
 4. `krill_deploy` and `krill_rebuild` are asynchronous: they return a `deployment_id` right away and the build runs on the server. Wait with `krill_deployment_status` and `wait: 120` (rule 1); repeat while it still says `running`. `settling: true` means the spec is applied and Swarm is still rolling it out — not done yet.
 5. On `done`, verify with `krill_app_status` that replicas read `n/n` and the status is `running`, and that `failed_since_deploy` is 0 and `health` (if any) is `healthy`. A green deployment with `0/1` replicas or failed tasks means the container started and died — go to the diagnose branch. To see the app's ready line (for example `listening`), look in three steps, so the gaps between calls are covered:
    1. `krill_app_logs` with `contains: "listening"` and `since` = the deployment's `started_at`. Found — go on.
@@ -135,7 +153,7 @@ Use the `krill-cli` command line when the krill MCP server is not connected, whe
 | `krill_rebuild` | `rebuild APP [--watch]` — the **no-cache** build, `dockerfile` apps only |
 | `krill_apply_settings` | `apply-settings APP --expected-latest-deployment-id ID` |
 | `krill_rollback` | `rollback APP DEPLOYMENT_ID --expected-latest-deployment-id ID` — `DEPLOYMENT_ID` is the historical target; follow the new ID with `deployment ID --watch` |
-| `krill_reload` | `reload APP`. It does not print the deployment a stopped app gets instead of a restart; find it with `deployments APP --limit 1` and watch that |
+| `krill_reload` | `reload APP` can deploy a stopped app but does not report the action or ID. If an exact receipt matters, submit via MCP or REST instead. After CLI use, inspect history and status; the newest deployment alone does not identify your request. Never resubmit just to obtain an ID. |
 | `krill_stop` | `stop APP` |
 | `krill_set_env` | legacy single edit; `env rm KEY APP` for removal. Use `env batch` for values instead of argv. |
 | `krill_batch_env` | `env batch APP` — REST body on protected stdin, including `expected_revision` |

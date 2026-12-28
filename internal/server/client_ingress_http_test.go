@@ -200,6 +200,11 @@ func TestInstalledIngressAgentDraftAndLockedMutations(t *testing.T) {
 		if w.Code != 200 || sid == "" {
 			t.Fatalf("MCP initialize: %d: %s", w.Code, w.Body.String())
 		}
+		t.Cleanup(func() {
+			r := mcpRequest("/mcp", "", token, sid)
+			r.Method = http.MethodDelete
+			h.ServeHTTP(httptest.NewRecorder(), r)
+		})
 		call := func(tool, args string) string {
 			t.Helper()
 			w := httptest.NewRecorder()
@@ -211,6 +216,10 @@ func TestInstalledIngressAgentDraftAndLockedMutations(t *testing.T) {
 			return string(decodeMCPEnvelope(t, w).Result)
 		}
 		if token == fx.token {
+			args := fmt.Sprintf(`{"app":%q,"tag":"next"}`, fx.path)
+			if got := call("krill_deploy", args); !strings.Contains(got, "ingress_gateway_locked:") || calls != 1 {
+				t.Fatal("fixed ingress Deploy must be REST-only")
+			}
 			listed := httptest.NewRecorder()
 			h.ServeHTTP(listed, mcpRequest("/mcp", `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`, token, sid))
 			body := string(decodeMCPEnvelope(t, listed).Result)

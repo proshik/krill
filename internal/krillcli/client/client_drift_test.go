@@ -2,12 +2,14 @@ package client_test
 
 import (
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/proshik/krill/internal/api"
 	"github.com/proshik/krill/internal/krillcli/client"
+	"github.com/proshik/krill/internal/selfupdate"
 )
 
 // TestResponseTypesMatchTheServer is the safety net for the decision not to
@@ -45,21 +47,31 @@ func TestResponseTypesMatchTheServer(t *testing.T) {
 		{"BackupStarted", client.BackupStarted{}, api.BackupStarted{}},
 		{"DomainStatus", client.DomainStatus{}, api.DomainStatusResult{}},
 		{"DomainSettings", client.DomainSettings{}, api.DomainSettingsResult{}},
+		{"RollbackAccepted", client.RollbackAccepted{}, api.RollbackAccepted{}},
+		{"StateBackupOverview", client.StateBackupOverview{}, api.StateBackupOverview{}},
+		{"StateBackupResult", client.StateBackupResult{}, api.StateBackupResult{}},
+		{"UpdateStatus", client.UpdateStatus{}, api.UpdateStatus{}},
+		{"UpdateOperation", client.UpdateOperation{}, selfupdate.Operation{}},
 	}
 	for _, p := range pairs {
 		t.Run(p.name, func(t *testing.T) {
 			cli := jsonTags(reflect.TypeOf(p.cliType))
 			srv := jsonTags(reflect.TypeOf(p.apiType))
-			if !reflect.DeepEqual(cli, srv) {
-				t.Fatalf("JSON shape drifted for %s:\n  cli: %v\n  api: %v\n"+
-					"update internal/krillcli/client to match, or the CLI will decode a field as its zero value",
-					p.name, cli, srv)
+			for _, field := range srv {
+				if !slices.Contains(cli, field) {
+					t.Errorf("missing CLI field %s.%s", p.name, field)
+				}
+			}
+			for _, field := range cli {
+				if !slices.Contains(srv, field) {
+					t.Errorf("unexpected CLI field %s.%s", p.name, field)
+				}
 			}
 		})
 	}
 }
 
-// jsonTags returns the flattened set of JSON field names a type serializes,
+// jsonTags returns the flattened set of JSON field paths and value kinds,
 // following anonymous embedded structs the way encoding/json does — both
 // sides use embedding, and a nested-vs-flat mismatch is exactly the kind of
 // drift worth catching. Named nested objects (a struct, a pointer to one, a
@@ -67,39 +79,63 @@ func TestResponseTypesMatchTheServer(t *testing.T) {
 // renamed inside a task or a domain check is caught like a top-level one.
 func jsonTags(t reflect.Type) []string {
 	var out []string
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if f.Anonymous && f.Type.Kind() == reflect.Struct {
-			out = append(out, jsonTags(f.Type)...)
+	for f := range t.Fields() {
+		name, options, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "-" || !f.IsExported() && !f.Anonymous {
 			continue
 		}
-		tag := f.Tag.Get("json")
-		if tag == "-" {
+		inner := f.Type
+		var prefix string
+		// Optional pointers (notably Whoami.Instance on older servers) do not
+		// change the shape of a present value. Arrays do.
+		for inner.Kind() == reflect.Pointer || inner.Kind() == reflect.Slice {
+			if inner.Kind() == reflect.Slice {
+				prefix += "[]"
+			}
+			inner = inner.Elem()
+		}
+		if name == "" && f.Anonymous && inner.Kind() == reflect.Struct {
+			out = append(out, jsonTags(inner)...)
 			continue
 		}
-		name, _, _ := strings.Cut(tag, ",")
 		if name == "" {
 			name = f.Name
 		}
-		out = append(out, name)
-		if inner := objectType(f.Type); inner != nil {
+		kind := inner.Kind().String()
+		if inner == reflect.TypeFor[time.Time]() {
+			kind = "string"
+		} else if inner.Kind() == reflect.Struct {
 			for _, sub := range jsonTags(inner) {
 				out = append(out, name+"."+sub)
 			}
+		} else if prefix == "" && slices.Contains(strings.Split(options, ","), "string") {
+			kind = "quoted(" + kind + ")"
 		}
+		out = append(out, name+":"+prefix+kind)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
-// objectType returns the struct a field serializes as a JSON object (or an
-// array of them), or nil for a scalar.
-func objectType(t reflect.Type) reflect.Type {
-	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {
-		t = t.Elem()
+func TestResponseDriftDetectsNestedChanges(t *testing.T) {
+	type before struct {
+		Nodes []struct {
+			ID int64 `json:"id"`
+		} `json:"nodes"`
 	}
-	if t.Kind() == reflect.Struct {
-		return t
+	type after struct {
+		Nodes []struct {
+			ID string `json:"id"`
+		} `json:"nodes"`
 	}
-	return nil
+	type quoted struct {
+		Nodes []struct {
+			ID int64 `json:"id,omitempty,string"`
+		} `json:"nodes"`
+	}
+	for _, changed := range []reflect.Type{reflect.TypeFor[after](), reflect.TypeFor[quoted]()} {
+		if slices.Equal(jsonTags(reflect.TypeFor[before]()), jsonTags(changed)) {
+			t.Errorf("missed nodes.id changing from a number to a string in %s", changed)
+		}
+	}
 }
