@@ -63,6 +63,15 @@ and the config revision. Follow [Save runtime drafts](#save-runtime-drafts); do 
 
 ## Deploy and verify
 
+For these app writes, send one flat object (64 KiB maximum). MCP requires a
+string `app`; REST puts it in the path instead. Rebuild, Reload and Stop take
+nothing else. Stock Deploy accepts only an optional string `tag`. These four
+accept `{}` or no body over REST. For Apply and Rollback send the exact integer
+IDs [below](#apply-saved-settings-or-roll-back), never rounded or quoted.
+Do not send nulls, extra fields, duplicates or trailing data. On `invalid`,
+check the [write format](../../docs/guides/agent-api.md#application-write-bodies)
+without printing the request or retrying with guessed values.
+
 1. `krill_list_apps` — find the app, note its `source_type` and current `status`.
 2. If it is a production environment, **ask before deploying** (rule 4).
 3. Pick the operation that matches the change:
@@ -77,7 +86,12 @@ and the config revision. Follow [Save runtime drafts](#save-runtime-drafts); do 
    Still nothing is inconclusive, not a failure, when the last read ended with a "log read incomplete" line or the wait said `incomplete`: say so and fall back on the status. A generic line can also come from the **previous** release's task during a rollout (`started_at` is when the deploy was queued): treat it as supporting evidence, and prove the new release with a line only it prints (its version) or with the status — replicas `n/n`, `failed_since_deploy` 0, `health` healthy.
 6. On `error`, read the `log_tail` the same call returned, name the cause, and stop (rule 2).
 
-`krill_set_env` writes the variable but does **not** restart anything: the app keeps running the old value until the next deploy. If the change should take effect on the current image, use Apply settings when eligible.
+`krill_set_env` saves a draft. Send `app`, `key` and an explicit single-line
+string `value`. `"value":""` **keeps an empty variable**. To remove it, send
+`remove:true` instead of `value`, never both. A missing value or `remove:false`
+alone is not an edit. Use protected REST or CLI batch stdin for secrets, not
+model arguments or argv. Saving does **not** restart anything. To apply a draft
+on the current image, use Apply settings when eligible and separately approved.
 
 ## Save runtime drafts
 

@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -146,7 +147,12 @@ func newServer(sessionTimeout time.Duration, register func(*mcp.Server)) *Server
 	})(sdk)
 	s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
-			w = safeRPCWriter{w}
+			body := &rpcPostBody{ReadCloser: http.MaxBytesReader(w, r.Body, mcp.DefaultMaxRequestBodyBytes)}
+			if r.Context().Value(http.ServerContextKey) != nil {
+				body.rc = http.NewResponseController(w)
+			}
+			r.Body = body
+			w = safeRPCWriter{w, body}
 		}
 		if _, ok := api.IdentityFrom(r.Context()); ok {
 			bound.ServeHTTP(w, r)
@@ -157,16 +163,59 @@ func newServer(sessionTimeout time.Duration, register func(*mcp.Server)) *Server
 	return s
 }
 
+// go-sdk v1.8.0 decodes a single message or batch without checking for a
+// suffix. Validate on first read so its header and session gates still run
+// first, but no prefix can reach its decoder. Keep the original argument bytes.
+type rpcPostBody struct {
+	io.ReadCloser
+	rc        *http.ResponseController
+	frame     *bytes.Reader
+	malformed bool
+}
+
+func (b *rpcPostBody) Read(p []byte) (int, error) {
+	if b.frame == nil {
+		b.frame = new(bytes.Reader)
+		if b.rc != nil {
+			if err := b.rc.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return 0, err
+			}
+		}
+		raw, err := io.ReadAll(b.ReadCloser)
+		if err != nil {
+			return 0, err
+		}
+		if b.rc != nil {
+			if err := b.rc.SetReadDeadline(time.Time{}); err != nil {
+				return 0, err
+			}
+		}
+		if len(raw) != 0 && !json.Valid(raw) {
+			b.malformed = true
+			return 0, errors.New("malformed payload")
+		}
+		b.frame.Reset(raw)
+	}
+	n, err := b.frame.Read(p)
+	if b.frame.Len() == 0 {
+		b.frame.Reset(nil) // Don't retain the POST during a long-running tool call.
+	}
+	return n, err
+}
+
 // The SDK quotes the entire params object on decoding errors, before any
 // tool or receiving middleware runs. The SDK writes one complete JSON-RPC
 // response, legacy batch or SSE frame per Write. Tool errors are results.
-type safeRPCWriter struct{ http.ResponseWriter }
+type safeRPCWriter struct {
+	http.ResponseWriter
+	body *rpcPostBody
+}
 
 func (w safeRPCWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w safeRPCWriter) Write(data []byte) (int, error) {
 	n := len(data)
-	if bytes.HasPrefix(data, []byte("malformed payload:")) {
+	if w.body.malformed || bytes.HasPrefix(data, []byte("malformed payload:")) {
 		data = []byte("malformed payload\n")
 	} else if bytes.Contains(data, []byte(`"error"`)) {
 		var err error

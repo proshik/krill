@@ -167,6 +167,8 @@ func TestInstalledIngressAgentDraftAndLockedMutations(t *testing.T) {
 		{"POST", path + "/env", `{"key":"DRAFT","value":"rest"}`, fx.token, 200, ""},
 		{"POST", path + "/deploy", `{"tag":"next"}`, readToken, 403, "forbidden"},
 		{"POST", path + "/deploy", `{"tag":"next"}`, foreign, 404, "not_found"},
+		{"POST", path + "/env", `{"key":"DRAFT"}`, fx.token, 400, "invalid"},
+		{"POST", path + "/deploy", `{"tag":"next","tag":"next"}`, fx.token, 400, "invalid"},
 		{"POST", path + "/deploy", `{"tag":"next"}`, fx.token, 200, ""},
 		{"POST", path + "/stop", `{}`, fx.token, 423, "ingress_gateway_locked"},
 		{"POST", path + "/%73top", `{}`, fx.token, 423, "ingress_gateway_locked"},
@@ -219,6 +221,12 @@ func TestInstalledIngressAgentDraftAndLockedMutations(t *testing.T) {
 			return string(decodeMCPEnvelope(t, w).Result)
 		}
 		if token == fx.token {
+			if got := call("krill_set_env", fmt.Sprintf(`{"app":%q,"key":"DRAFT"}`, fx.path)); !strings.Contains(got, "invalid:") {
+				t.Error("fixed ingress accepted missing value")
+			}
+			if got := call("krill_deploy", `{"tag":false}`); !strings.Contains(got, "ingress_gateway_locked:") {
+				t.Error("fixed ingress validated a locked tool")
+			}
 			args := fmt.Sprintf(`{"app":%q,"tag":"next"}`, fx.path)
 			if got := call("krill_deploy", args); !strings.Contains(got, "ingress_gateway_locked:") || calls != 1 {
 				t.Fatal("fixed ingress Deploy must be REST-only")

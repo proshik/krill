@@ -1,12 +1,22 @@
 package server_test
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/proshik/krill/internal/api"
 	db "github.com/proshik/krill/internal/database/gen"
@@ -171,7 +181,11 @@ func TestAPIRoutesRejectForeignOrgToken(t *testing.T) {
 	}
 	for _, rt := range routes {
 		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
-			req := httptest.NewRequest(rt.method, rt.path, strings.NewReader("{}"))
+			body := `{}`
+			if rt.method == http.MethodPost && strings.HasSuffix(rt.path, "/env") {
+				body = `{"key":"MODE","value":"test"}`
+			}
+			req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(body))
 			req.Header.Set("Authorization", "Bearer "+fx.foreignToken)
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
@@ -470,6 +484,314 @@ func TestAPIDeployReturnsDeploymentID(t *testing.T) {
 	}
 	if res.Status != "running" {
 		t.Errorf("Status = %q, want %q", res.Status, "running")
+	}
+}
+
+type writeLog struct {
+	sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *writeLog) Write(p []byte) (int, error) {
+	l.Lock()
+	defer l.Unlock()
+	return l.buf.Write(p)
+}
+
+type appWriteEngine struct {
+	appDeployAPIEngine
+	restarts, scales atomic.Int32
+}
+
+func (e *appWriteEngine) ServiceRestart(context.Context, string) error {
+	e.restarts.Add(1)
+	return errors.New("engine diagnostic: write-canary")
+}
+
+func (e *appWriteEngine) ServiceScale(context.Context, string, uint64) error {
+	e.scales.Add(1)
+	return nil
+}
+
+func TestAppWriteBodies(t *testing.T) {
+	eng := &appWriteEngine{}
+	f := placementServer(t, eng)
+	ctx := t.Context()
+	ref := i64(f.id)
+	path := "/api/v1/apps/" + ref + "/"
+	const initial = "# keep\nMODE=old\nOTHER=1"
+	if err := f.q.UpdateApplicationEnvClassified(ctx, db.UpdateApplicationEnvClassifiedParams{ID: f.id, EnvText: initial, EnvPublicKeys: []string{"MODE"}}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.revision(t)
+	var logs writeLog
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+	defer func() {
+		logs.Lock()
+		defer logs.Unlock()
+		if logs.buf.Len() == 0 || strings.Contains(logs.buf.String(), "write-canary") {
+			t.Error("missing logs or sensitive data in diagnostics/audit")
+		}
+	}()
+
+	post := func(route, token, sid, body string, want int) (string, http.Header) {
+		t.Helper()
+		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(requestCtx, "POST", f.URL+route, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = mcpRequest(route, "", token, sid).Header
+		res, err := f.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		if err != nil || bytes.Contains(raw, []byte("write-canary")) || bytes.Contains(raw, []byte("KEY_CANARY")) {
+			t.Fatalf("%s: unsafe or unreadable response", route)
+		}
+		if res.StatusCode != want {
+			t.Errorf("%s: HTTP %d, want %d", route, res.StatusCode, want)
+		}
+		return string(raw), res.Header
+	}
+	_, header := post("/mcp", f.operator, "", mcpInitializeBody, 200)
+	sid := header.Get("Mcp-Session-Id")
+	if sid == "" {
+		t.Fatal("missing session")
+	}
+	defer func() {
+		r := mcpRequest("/mcp", "", f.operator, sid)
+		r.Method = "DELETE"
+		f.Config.Handler.ServeHTTP(httptest.NewRecorder(), r)
+	}()
+	call := func(tool, args, want string) {
+		t.Helper()
+		raw, _ := post("/mcp", f.operator, sid, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"krill_`+tool+`","arguments":`+args+`}}`, 200)
+		var env struct{ Result mcpToolResult }
+		if json.Unmarshal([]byte(raw), &env) != nil || len(env.Result.Content) != 1 || env.Result.IsError != (want != "") || !strings.HasPrefix(env.Result.Content[0].Text, want) {
+			t.Errorf("%s: expected tool result with prefix %q", tool, want)
+		}
+	}
+	invalid := func(verb, body string) {
+		t.Helper()
+		raw, _ := post(path+verb, f.write, "", body, 400)
+		var out struct{ Code string }
+		if json.Unmarshal([]byte(raw), &out) != nil || out.Code != "invalid" {
+			t.Errorf("%s: expected invalid", verb)
+		}
+	}
+	app := `"app":"` + ref + `"`
+	for i, tc := range []struct{ verb, tool, fields string }{
+		{"env", "set_env", `"key":"MODE"`},
+		{"env", "set_env", `"value":"write-canary"`},
+		{"env", "set_env", `"key":"MODE","remove":"true"`},
+		{"env", "set_env", `"key":"MODE","remove":false`},
+		{"env", "set_env", `"key":"MODE","remove":true,"value":""`},
+		{"env", "set_env", `"key":"MODE","value":null`},
+		{"env", "set_env", `"key":"MODE","value":"write-canary","remove":null`},
+		{"env", "set_env", `"key":"MODE","Value":"write-canary"`},
+		{"env", "set_env", `"key":"MODE","vaule":"write-canary"`},
+		{"env", "set_env", `"key":"MODE","value":{"write-canary":true}`},
+		{"env", "set_env", `"key":"MODE","value":"write-canary","val\u0075e":"x"`},
+		{"env", "set_env", `"key":"MODE","value":"write-canary\ud800"`},
+		{"env", "set_env", `"key":"MODE","value":"write-canary` + "\xff" + `"`},
+		{"env", "set_env", `"key":"write-canary","value":"x"`},
+		{"env", "set_env", `"key":"MODE","value":"write-canary\n"`},
+		{"env", "set_env", `"key":"KEY_CANARY","value":"a\rb"`},
+		{"env", "set_env", `"key":"MODE","value":"write-canary\u0000"`},
+		{"deploy", "deploy", `"tag":null`},
+		{"deploy", "deploy", `"tag":"write-canary bad"`},
+		{"deploy", "deploy", `"tag":"first","tag":"write-canary"`},
+		{"deploy", "deploy", `"Tag":"write-canary"`},
+		{"rebuild", "rebuild", `"tag":"write-canary"`},
+		{"reload", "reload", `"force":false`},
+		{"stop", "stop", `"unexpected":"write-canary"`},
+		{"apply-settings", "apply_settings", `"expected_latest_deployment_id":0,"extra":"write-canary"`},
+		{"apply-settings", "apply_settings", `"expected_latest_deployment_id":null`},
+		{"apply-settings", "apply_settings", `"expected_latest_deployment_id":1.5`},
+		{"apply-settings", "apply_settings", `"expected_latest_deployment_id":1e0`},
+		{"rollback", "rollback", `"expected_latest_deployment_id":0`},
+		{"rollback", "rollback", `"source_deployment_id":1`},
+		{"apply-settings", "apply_settings", `"expected_latest_deployment_id":-1`},
+		{"rollback", "rollback", `"expected_latest_deployment_id":0,"source_deployment_id":9223372036854775808`},
+		{"rollback", "rollback", `"expected_latest_deployment_id":0,"source_deployment_id":1,"source_deployment_id":2`},
+		{"rollback", "rollback", `"expected_latest_deployment_id":0,"source_deployment_id":"1"`},
+		{"rollback", "rollback", `"expected_latest_deployment_id":0,"source_deployment_id":0`},
+	} {
+		t.Logf("%s case %d", tc.verb, i)
+		invalid(tc.verb, `{`+tc.fields+`}`)
+		call(tc.tool, `{`+app+`,`+tc.fields+`}`, "invalid:")
+	}
+	for _, body := range []string{"null", "[]", " ", `{` + app + `}`, `{} {}`, `{}garbage`, `{}` + strings.Repeat(" ", 64<<10)} {
+		invalid("deploy", body)
+	}
+	invalid("env", `{"key":"MODE","value":"write-canary"}[]`)
+	invalid("apply-settings", `{"expected_latest_deployment_id":0}null`)
+	for _, args := range []string{`{}`, `null`, `[]`, `{"App":"1"}`, `{` + app + `,"\u0061pp":"1"}`, `{` + app + strings.Repeat(" ", 64<<10) + `}`} {
+		call("stop", args, "invalid:")
+	}
+	bad := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"krill_set_env","_meta":false,"arguments":{"value":"write-canary"}}}`
+	// A second value inside arguments breaks the RPC frame before tool dispatch.
+	post("/mcp", f.operator, sid, `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"krill_set_env","arguments":{`+app+`,"key":"MODE","value":"write-canary"}{}}}`, 400)
+	valid := `{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"krill_set_env","arguments":{` + app + `,"key":"MODE","value":"write-canary"}}}`
+	for _, body := range []string{valid + `{}`, `[` + valid + `] null`, valid + `garbage`} {
+		if raw, _ := post("/mcp", f.operator, sid, body, 400); raw != "malformed payload\n" {
+			t.Error("expected redacted malformed frame response")
+		}
+	}
+	post("/mcp", f.write, sid, valid+`{}`, 403)
+	const frameLimit = 4 << 20
+	post("/mcp", f.operator, sid, valid+strings.Repeat(" ", frameLimit+1-len(valid)), 413)
+	large := strings.Replace(mcpWhoamiBody, `"arguments":{}`, `"arguments":{`+strings.Repeat(" ", frameLimit-len(mcpWhoamiBody))+`}`, 1)
+	raw, _ := post("/mcp/sub", f.operator, sid, large, 200)
+	var who struct{ Result mcpToolResult }
+	if json.Unmarshal([]byte(raw), &who) != nil || who.Result.IsError || len(who.Result.Content) != 1 {
+		t.Error("valid tool call at the MCP body limit failed")
+	}
+	raw, _ = post("/mcp", f.operator, sid, bad, 200)
+	if !strings.Contains(raw, `"error"`) {
+		t.Error("missing RPC error")
+	}
+	raw, _ = post("/mcp", f.operator, sid, `[`+mcpWhoamiBody+`,`+bad+`]`+"\r\n", 200)
+	var replies []mcpRPCEnvelope
+	if json.Unmarshal([]byte(raw), &replies) != nil || len(replies) != 2 || !strings.Contains(raw, `"result"`) || !strings.Contains(raw, "invalid MCP parameters") {
+		t.Error("missing result or redacted error in legacy JSON batch")
+	}
+	batch := `[{"jsonrpc":"2.0","id":4,"method":"subscriptions/listen","params":{"_meta":false}},` + bad + `,{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"krill_set_env","arguments":{` + app + `,"key":"MODE","value":["write-canary"]}}}]`
+	raw, header = post("/mcp", f.operator, sid, batch, 200)
+	if header.Get("Content-Type") != "text/event-stream" || !strings.Contains(raw, `"id":3`) || !strings.Contains(raw, "invalid:") {
+		t.Error("missing SSE errors")
+	}
+	a, err := f.q.GetApplication(ctx, f.id)
+	if err != nil || a.EnvText != initial || a.Tag != "alpine" || f.revision(t) != before || eng.updates.Load()+eng.restarts.Load()+eng.scales.Load() != 0 {
+		t.Fatal("invalid write reached the engine or changed the app")
+	}
+	call("set_env", `{`+app+`,"key":"MODE","value":"write-canary café \ud834\udd1e \\ud800"}`, "")
+	if a, err := f.q.GetApplication(ctx, f.id); err != nil || a.EnvText != "# keep\nMODE=write-canary café \U0001D11E \\ud800\nOTHER=1" {
+		t.Fatal("valid Unicode or literal escape did not survive the edit")
+	}
+	post(path+"env", f.write, "", `{"key":"MODE","value":"write-canary"}`, 200)
+	call("set_env", `{`+app+`,"key":"MODE","value":"","remove":false}`, "")
+	a, err = f.q.GetApplication(ctx, f.id)
+	if err != nil || a.EnvText != "# keep\nMODE=\nOTHER=1" || len(a.EnvPublicKeys) != 1 || a.EnvPublicKeys[0] != "MODE" {
+		t.Fatal("empty literal lost position or classification")
+	}
+	call("set_env", `{`+app+`,"key":"MODE","remove":true}`, "")
+	a, err = f.q.GetApplication(ctx, f.id)
+	if err != nil || a.EnvText != "# keep\nOTHER=1" || len(a.EnvPublicKeys) != 0 {
+		t.Fatal("removal changed other lines or left stale classification")
+	}
+	if rows, err := f.q.ListDeploymentsByApplication(ctx, f.id); err != nil || len(rows) != 0 {
+		t.Fatal("unexpected deployment")
+	}
+	post(path+"reload", f.write, "", "", 500)
+	call("reload", `{`+app+`}`, "internal error")
+	if eng.restarts.Load() != 2 {
+		t.Fatal("did not exercise engine failure")
+	}
+	for _, body := range []string{"", `{}`, `{"tag":""}`} {
+		raw, _ := post(path+"deploy", f.write, "", body, 200)
+		var out api.DeployAccepted
+		if json.Unmarshal([]byte(raw), &out) != nil || out.DeploymentID == 0 {
+			t.Fatal("missing deployment receipt")
+		}
+		waitDeployment(t, f.q, out.DeploymentID, "done")
+	}
+	post(path+"stop", f.write, "", "", 200)
+	if a, err := f.q.GetApplication(ctx, f.id); err != nil || a.Tag != "alpine" || eng.scales.Load() != 1 {
+		t.Fatal("untagged Deploy or empty Stop failed")
+	}
+}
+
+func TestAppWriteBodyGuards(t *testing.T) {
+	f := runtimeServer(t)
+	read := issueAPIToken(t, f.q, f.uid, f.orgID, api.LevelRead)
+	path := "/api/v1/apps/" + i64(f.id) + "/"
+	for _, verb := range []string{"env", "deploy", "rebuild", "reload", "stop", "apply-settings", "rollback"} {
+		body := strings.NewReader(`{`)
+		r := httptest.NewRequest("POST", path+verb, body)
+		r.Header.Set("Authorization", "Bearer "+read)
+		w := httptest.NewRecorder()
+		f.Config.Handler.ServeHTTP(w, r)
+		if w.Code != 403 || body.Len() != 1 {
+			t.Errorf("%s: expected refusal before reading body", verb)
+		}
+	}
+	// A complete object but one promised byte still missing. Never apply the prefix.
+	const prefix = `{"key":"MODE","value":"wrong"}`
+	sid := mcpInit(t, f.Config.Handler, f.write)
+	defer func() {
+		r := mcpRequest("/mcp", "", f.write, sid)
+		r.Method = http.MethodDelete
+		f.Config.Handler.ServeHTTP(httptest.NewRecorder(), r)
+	}()
+	frame := fmt.Sprintf(mcpSetEnvFmt, f.id, "MODE")
+	for _, tc := range []struct {
+		name, token, body, session string
+		truncate                   bool
+		status                     int
+		limit                      time.Duration
+	}{
+		{"read-only", read, "", "", false, 403, 3 * time.Second},
+		{"truncated", f.write, prefix, "", true, 400, 3 * time.Second},
+		{"stalled", f.write, prefix, "", false, 400, 9 * time.Second},
+		{"mcp-truncated", f.write, frame, sid, true, 400, 3 * time.Second},
+		{"mcp-stalled", f.write, frame, sid, false, 400, 9 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := net.DialTimeout("tcp", f.Listener.Addr().String(), 2*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if err := c.SetDeadline(time.Now().Add(tc.limit)); err != nil {
+				t.Fatal(err)
+			}
+			route := path + "env"
+			if tc.session != "" {
+				route = "/mcp"
+			}
+			header := mcpRequest(route, "", tc.token, tc.session).Header
+			header.Set("Host", "localhost")
+			header.Set("Content-Length", fmt.Sprint(len(tc.body)+1))
+			if _, err := fmt.Fprintf(c, "POST %s HTTP/1.1\r\n", route); err != nil {
+				t.Fatal(err)
+			}
+			if err := header.Write(c); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(c, "\r\n"+tc.body); err != nil {
+				t.Fatal(err)
+			}
+			if tc.truncate {
+				if err := c.(*net.TCPConn).CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader := bufio.NewReader(c)
+			res, err := http.ReadResponse(reader, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != tc.status {
+				t.Fatalf("incomplete body: HTTP %d", res.StatusCode)
+			}
+			if _, err := io.Copy(io.Discard, res.Body); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reader.ReadByte(); err != io.EOF {
+				t.Fatalf("connection not closed after refusal: %v", err)
+			}
+		})
+	}
+	if a, err := f.q.GetApplication(t.Context(), f.id); err != nil || a.EnvText != "" {
+		t.Fatal("accepted a partial write")
 	}
 }
 

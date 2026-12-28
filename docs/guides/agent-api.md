@@ -133,6 +133,8 @@ and deployment ID, submit via REST or MCP rather than inferring it from CLI hist
 | `POST /api/v1/apps/{app}/rebuild` | write | Build without cache; Dockerfile apps only. Returns `{deployment_id, status}`. |
 | `POST /api/v1/apps/{app}/reload` | write | Restart the tasks in place — same image, no build, no pull (`{"action":"restart","status":"ok"}`). A stopped app is deployed instead: `{"action":"deploy","status":"running","deployment_id":…}`. |
 | `POST /api/v1/apps/{app}/stop` | write | Scale to zero; a deploy brings it back. A deploy that has not applied its spec yet is cancelled — but a tag it carried is already the app's tag, so a later deploy without `tag` ships that one; pass the previous tag to go back. If Stop answers with an error, the service may already be scaled to zero while the cancelled deploy still reads `running` (its outcome could not be written); call Stop again before a new deploy — it retries the write. |
+| `POST /api/v1/apps/{app}/apply-settings` | write | `{"expected_latest_deployment_id":42}` — apply saved settings to the pinned image. |
+| `POST /api/v1/apps/{app}/rollback` | write | `{"expected_latest_deployment_id":42,"source_deployment_id":37}` — roll out a confirmed snapshot, not database or volume contents. |
 | `POST /api/v1/apps/{app}/env` | write | `{"key":"K","value":"V"}` or `{"key":"K","remove":true}` — one line, the rest untouched. The value must be a single line (base64-encode a PEM key or JSON). |
 | `POST /api/v1/backups/{kind}/{id}/run` | write | Start a configured backup now, like **Back up now** in the UI. It applies the backup's retention like a scheduled run, so it can delete the oldest stored copies (with retention 1, the only older one). Answers `{"status":"started","started_at":…}`; follow it in `GET /api/v1/backups` until `running` is false — its result is the one whose `last_run_at` equals `started_at` (a later one is a later run's; an earlier one means this run recorded nothing). `409` when a backup or restore of it is already running. |
 | `POST /api/v1/environments/{project}/{env}/databases` | provision | `{"name":"app","server":"main"}` (+ optional `db_name`, `username`) — a logical database and its owner user inside an existing Postgres server, which must be running. The password is never returned. |
@@ -181,6 +183,30 @@ when the deployment ends, and the live log is on the app's Deploys tab. A deploy
 converges ends `error` with `⚠ service still starting` and `❌ service did not converge` in its
 log. While it is in that last phase the answer says `"settling": true`. An env
 edit changes the app's configuration but restarts nothing; it takes effect on the next deploy.
+
+### Application write bodies
+
+For `env`, `deploy`, `rebuild`, `reload`, `stop`, `apply-settings` and `rollback`,
+send one flat JSON object, up to 64 KiB per REST body or MCP `arguments`.
+Only MCP adds a required string `app` to the same fields. Invalid Unicode, extra,
+repeated or differently cased keys, `null`, wrong types and trailing data are
+`invalid` (REST 400). A read-only token gets 403 before REST reads the body.
+
+Send one JSON-RPC message or supported batch per MCP POST (4 MiB total).
+Trailing JSON causes HTTP 400 without executing the first message. The server
+allows five seconds to read the REST body or MCP POST, not to run the tool.
+
+- `{"key":"MODE","value":""}` saves an empty literal, not a removal. Omit `value`
+  only for `{"key":"MODE","remove":true}`. `remove:false` alone is invalid.
+- Rebuild, Reload and Stop take no fields. Stock Deploy can omit `tag` or use
+  `"tag":""` to keep the saved source. For these four REST calls, `{}` or no
+  body is valid. Fixed ingress allows only single env drafts and its special
+  REST Deploy with a different preloaded local tag.
+- For [Apply and Rollback](../internals/agent-api.md#apply-settings-and-rollback-krl-058),
+  copy the newest attempt ID (including failures, `0` for empty history). For
+  rollback also supply the positive source ID. Use exact signed 64-bit JSON
+  integers, not strings, fractions or exponents. Never refresh the expected ID
+  automatically after a conflict.
 
 ### Change application placement
 

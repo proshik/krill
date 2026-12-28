@@ -148,6 +148,24 @@ request the watch stops asking the server to hold and polls instead.
 `logs --since/--until/--contains` and `logs --wait-for` exit `2` saying the server needs an
 update — they never print a plausible answer the server did not actually filter.
 
+### Single variables and application actions
+
+`krill-cli env set MODE=worker APP` writes a draft. `env set MODE= APP` sends
+`{"key":"MODE","value":""}` and **keeps the key**. `env rm MODE APP` sends
+`{"key":"MODE","remove":true}` without a value. A missing value is not an
+empty string. Use [batch stdin](#save-a-runtime-draft) for secrets, not argv.
+
+The CLI puts `APP` in the REST path, never in the body. `rebuild`, `reload` and
+`stop` send `{}`. Stock Deploy takes `{}` or a string `tag`; the CLI delivery
+flow sends the selected tag. All four routes also accept no body. For
+`apply-settings APP --expected-latest-deployment-id ID` and
+`rollback APP SOURCE --expected-latest-deployment-id ID`, copy the exact newest
+attempt ID (0 for empty history) and a positive source ID for rollback. The CLI
+sends integers `expected_latest_deployment_id` and, for rollback only,
+`source_deployment_id`. Do not update the expected ID automatically on retry.
+See [write formats and limits](agent-api.md#application-write-bodies). Fixed ingress
+keeps single edits as drafts; its special Deploy is REST-only.
+
 ### Change placement
 
 ```sh

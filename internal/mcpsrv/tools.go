@@ -8,6 +8,7 @@ import (
 	"log/slog"
 
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/proshik/krill/internal/api"
@@ -55,18 +56,10 @@ const (
 
 // --- Argument shapes -------------------------------------------------------
 //
-// Field names are chosen to match the REST adapter's JSON request bodies
-// exactly (apiDeployRequest.Tag and apiSetEnvRequest.{Key,Value,Remove} in
-// internal/server/api_handlers.go): two adapters fronting the same
-// operations that disagreed on field names would be a bug waiting to happen.
+// Application writes use the request types and exact decoders in internal/api.
 
 type appRefArgs struct {
 	App string `json:"app" jsonschema:"application reference: numeric id or project/environment/app path"`
-}
-
-type deployArgs struct {
-	App string `json:"app" jsonschema:"application reference: numeric id or project/environment/app path"`
-	Tag string `json:"tag,omitempty" jsonschema:"new image tag; image apps only"`
 }
 
 type logsArgs struct {
@@ -98,13 +91,6 @@ type deploymentsArgs struct {
 type deploymentArgs struct {
 	DeploymentID int64 `json:"deployment_id"`
 	Wait         int   `json:"wait,omitempty" jsonschema:"seconds to wait while the deployment is still running before answering, max 120; 0 answers at once"`
-}
-
-type setEnvArgs struct {
-	App    string `json:"app"`
-	Key    string `json:"key"`
-	Value  string `json:"value,omitempty"`
-	Remove bool   `json:"remove,omitempty" jsonschema:"delete the variable instead of setting it"`
 }
 
 type emptyArgs struct{}
@@ -464,95 +450,98 @@ func registerDeploymentStatus(srv *mcp.Server, svc *api.Service) {
 	})
 }
 
-func registerDeploy(srv *mcp.Server, svc *api.Service) {
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        toolDeploy,
-		Description: "Trigger a new deployment. Optionally retags an image app first (image apps only). Asynchronous: enqueues and returns immediately with a deployment id — poll krill_deployment_status.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in deployArgs) (*mcp.CallToolResult, any, error) {
-		ctx, id, errRes := callerIdentity(ctx, req)
-		if errRes != nil {
-			return errRes, nil, nil
+// The typed SDK wrapper validates through map[string]any, losing duplicate
+// keys and rounding release IDs. Use schema inference only for discovery.
+func addAppWrite[In interface{ AppRef() string }, Out any](srv *mcp.Server, name, description string,
+	decode func(string, []byte) (In, error), call func(context.Context, api.Identity, In) (Out, error),
+) {
+	schema, err := jsonschema.For[In](nil)
+	if err != nil {
+		panic(err)
+	}
+	// The service pointer distinguishes missing from zero, not a nullable ID.
+	if head := schema.Properties["expected_latest_deployment_id"]; head != nil {
+		head.Type, head.Types = "integer", nil
+	}
+	srv.AddTool(&mcp.Tool{Name: name, Description: description, InputSchema: schema}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		ctx, id, denied := callerIdentity(ctx, req)
+		if denied != nil {
+			return denied, nil
 		}
-		res, err := svc.Deploy(ctx, id, in.App, in.Tag)
+		if err := api.CheckAppWriteAccess(id); err != nil {
+			return toolError(ctx, err), nil
+		}
+		in, err := decode("", req.Params.Arguments)
 		if err != nil {
-			return toolError(ctx, err), nil, nil
+			return toolError(ctx, err), nil
 		}
-		slog.InfoContext(ctx, "mcp deploy requested", "app_ref", in.App, "deployment_id", res.DeploymentID, "token_id", id.TokenID, "user_id", id.UserID, "request_id", middleware.GetReqID(ctx))
-		return jsonResult(ctx, res), nil, nil
+		// Only release preflights follow the POST lifetime. A disconnect
+		// must not interrupt Stop between cancellation and scaling.
+		if name == toolApplySettings || name == toolRollback {
+			var cancel context.CancelFunc
+			ctx, cancel = requestScoped(ctx, req)
+			defer cancel()
+		}
+		out, err := call(ctx, id, in)
+		if err != nil {
+			return toolError(ctx, api.AppWriteError(err)), nil
+		}
+		audit := slog.With("tool", name, "app_ref", in.AppRef(), "token_id", id.TokenID,
+			"user_id", id.UserID, "org_id", id.OrgID, "request_id", middleware.GetReqID(ctx))
+		switch res := any(out).(type) {
+		case api.DeployAccepted:
+			audit = audit.With("deployment_id", res.DeploymentID)
+		case api.RollbackAccepted:
+			audit = audit.With("deployment_id", res.DeploymentID, "source_deployment_id", res.SourceDeploymentID)
+		case api.ReloadResult:
+			audit = audit.With("action", res.Action, "deployment_id", res.DeploymentID)
+		}
+		if edit, ok := any(in).(api.SetEnvRequest); ok {
+			audit = audit.With("key", edit.Key, "remove", edit.Remove)
+		}
+		audit.InfoContext(ctx, "application write accepted")
+		return jsonResult(ctx, out), nil
 	})
+}
+
+func registerDeploy(srv *mcp.Server, svc *api.Service) {
+	addAppWrite(srv, toolDeploy,
+		"Trigger a new deployment. Optionally retags an image app first (image apps only). Asynchronous: enqueues and returns immediately with a deployment id — poll krill_deployment_status.",
+		api.DecodeDeploy, func(ctx context.Context, id api.Identity, in api.DeployRequest) (api.DeployAccepted, error) {
+			return svc.Deploy(ctx, id, in.App, in.Tag)
+		})
 }
 
 func registerRebuild(srv *mcp.Server, svc *api.Service) {
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        toolRebuild,
-		Description: "Force a from-scratch build (--no-cache) of a dockerfile app. Asynchronous: enqueues and returns immediately with a deployment id — poll krill_deployment_status.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in appRefArgs) (*mcp.CallToolResult, any, error) {
-		ctx, id, errRes := callerIdentity(ctx, req)
-		if errRes != nil {
-			return errRes, nil, nil
-		}
-		res, err := svc.Rebuild(ctx, id, in.App)
-		if err != nil {
-			return toolError(ctx, err), nil, nil
-		}
-		slog.InfoContext(ctx, "mcp rebuild requested", "app_ref", in.App, "deployment_id", res.DeploymentID, "token_id", id.TokenID, "user_id", id.UserID, "request_id", middleware.GetReqID(ctx))
-		return jsonResult(ctx, res), nil, nil
-	})
+	addAppWrite(srv, toolRebuild,
+		"Force a from-scratch build (--no-cache) of a dockerfile app. Asynchronous: enqueues and returns immediately with a deployment id — poll krill_deployment_status.",
+		api.DecodeAppAction, func(ctx context.Context, id api.Identity, in api.AppAction) (api.DeployAccepted, error) {
+			return svc.Rebuild(ctx, id, in.App)
+		})
 }
 
 func registerReload(srv *mcp.Server, svc *api.Service) {
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        toolReload,
-		Description: "Force-restart the application's current tasks in place — same image, same config, no rebuild and no pull. A stopped app is deployed instead (action \"deploy\", with a deployment id — poll krill_deployment_status).",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in appRefArgs) (*mcp.CallToolResult, any, error) {
-		ctx, id, errRes := callerIdentity(ctx, req)
-		if errRes != nil {
-			return errRes, nil, nil
-		}
-		res, err := svc.Reload(ctx, id, in.App)
-		if err != nil {
-			return toolError(ctx, err), nil, nil
-		}
-		slog.InfoContext(ctx, "mcp reload requested", "app_ref", in.App, "action", res.Action, "deployment_id", res.DeploymentID, "token_id", id.TokenID, "user_id", id.UserID, "request_id", middleware.GetReqID(ctx))
-		return jsonResult(ctx, res), nil, nil
-	})
+	addAppWrite(srv, toolReload,
+		"Force-restart the application's current tasks in place — same image, same config, no rebuild and no pull. A stopped app is deployed instead (action \"deploy\", with a deployment id — poll krill_deployment_status).",
+		api.DecodeAppAction, func(ctx context.Context, id api.Identity, in api.AppAction) (api.ReloadResult, error) {
+			return svc.Reload(ctx, id, in.App)
+		})
 }
 
 func registerStop(srv *mcp.Server, svc *api.Service) {
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        toolStop,
-		Description: "Scale the application's service to zero replicas. A deploy of it that has not applied its service spec yet is cancelled first. krill_deploy brings it back up.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in appRefArgs) (*mcp.CallToolResult, any, error) {
-		ctx, id, errRes := callerIdentity(ctx, req)
-		if errRes != nil {
-			return errRes, nil, nil
-		}
-		if err := svc.Stop(ctx, id, in.App); err != nil {
-			return toolError(ctx, err), nil, nil
-		}
-		slog.InfoContext(ctx, "mcp stop requested", "app_ref", in.App, "token_id", id.TokenID, "user_id", id.UserID, "request_id", middleware.GetReqID(ctx))
-		return jsonResult(ctx, okResult), nil, nil
-	})
+	addAppWrite(srv, toolStop,
+		"Scale the application's service to zero replicas. A deploy of it that has not applied its service spec yet is cancelled first. krill_deploy brings it back up.",
+		api.DecodeAppAction, func(ctx context.Context, id api.Identity, in api.AppAction) (map[string]string, error) {
+			return okResult, svc.Stop(ctx, id, in.App)
+		})
 }
 
 func registerSetEnv(srv *mcp.Server, svc *api.Service, applyNote string) {
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        toolSetEnv,
-		Description: "Set (or add) one environment variable's value, or remove it, without touching any other line of the app's env file. " + applyNote + " Values must be a single line.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in setEnvArgs) (*mcp.CallToolResult, any, error) {
-		ctx, id, errRes := callerIdentity(ctx, req)
-		if errRes != nil {
-			return errRes, nil, nil
-		}
-		if err := svc.SetEnv(ctx, id, in.App, in.Key, in.Value, in.Remove); err != nil {
-			return toolError(ctx, err), nil, nil
-		}
-		// The audit line omits the value, which may be a secret — the same
-		// rule AGENTS.md states for the web UI's env editor, and that the
-		// REST adapter's apiSetEnv already follows.
-		slog.InfoContext(ctx, "mcp set env requested", "app_ref", in.App, "key", in.Key, "remove", in.Remove, "token_id", id.TokenID, "user_id", id.UserID, "request_id", middleware.GetReqID(ctx))
-		return jsonResult(ctx, okResult), nil, nil
-	})
+	addAppWrite(srv, toolSetEnv,
+		"Edit one environment key. Send a single-line string value (including empty) or remove:true without a value. "+applyNote,
+		api.DecodeSetEnv, func(ctx context.Context, id api.Identity, in api.SetEnvRequest) (map[string]string, error) {
+			return okResult, svc.SetEnv(ctx, id, in.App, in.Key, in.Value, in.Remove)
+		})
 }
 
 // provisionNote ends every provisioning tool's description.
