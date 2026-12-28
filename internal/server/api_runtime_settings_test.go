@@ -18,6 +18,7 @@ import (
 	"github.com/proshik/krill/internal/config"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/deploy"
+	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/org"
 	"github.com/proshik/krill/internal/server"
 	"github.com/proshik/krill/internal/testutil"
@@ -34,12 +35,18 @@ type runtimeFixture struct {
 	cookie              *http.Cookie
 }
 
+type runtimeEngine struct{ appDeployAPIEngine }
+
+func (*runtimeEngine) Nodes(context.Context) ([]docker.SwarmNode, error) {
+	return []docker.SwarmNode{readyNode("A")}, nil
+}
+
 func runtimeServer(t *testing.T) runtimeFixture {
 	t.Helper()
 	pool := testutil.NewTestDB(t)
 	q := db.New(pool)
 	orgs := org.NewService(q)
-	eng := &appDeployAPIEngine{}
+	eng := &runtimeEngine{}
 	hub := deploy.NewLogHub()
 	dep := deploy.New(eng, noopBuilder{}, deploy.NewDBStore(q, pool), hub, "test-net")
 	dep.Start(context.Background())

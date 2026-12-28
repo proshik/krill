@@ -15,8 +15,9 @@ import (
 const RuntimeBodyLimit = 64 << 10
 
 type runtimeChange struct {
-	expected string
-	save     func(context.Context, *db.Queries, db.Application) error
+	expected  string
+	save      func(context.Context, *db.Queries, db.Application) error
+	placement *PlacementChange
 }
 
 // Do not let case folding, duplicate fields or null change a target or turn
@@ -78,7 +79,7 @@ func validRuntimeUnicode(raw []byte) bool {
 	return true
 }
 
-func decodeRuntime(raw []byte, ref *string, section string) (runtimeChange, error) {
+func (s *Service) decodeRuntime(raw []byte, ref *string, section string) (runtimeChange, error) {
 	var change runtimeChange
 	bad := Invalid("invalid runtime settings request")
 	if len(raw) > RuntimeBodyLimit || !validRuntimeUnicode(raw) {
@@ -93,7 +94,9 @@ func decodeRuntime(raw []byte, ref *string, section string) (runtimeChange, erro
 	case "volumes":
 		var v VolumeChange
 		fields["action"], fields["name"], fields["owner"], fields["mount_path"] = &v.Action, &v.Name, &v.Owner, &v.MountPath
-		change.save = v.save
+		change.save = func(ctx context.Context, q *db.Queries, a db.Application) error {
+			return v.save(ctx, q, a, s.engine)
+		}
 	case "ports":
 		var p PortChange
 		fields["action"], fields["host_port"], fields["protocol"], fields["container_port"] = &p.Action, &p.HostPort, &p.Protocol, &p.ContainerPort

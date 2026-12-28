@@ -8,6 +8,7 @@ import (
 
 	"github.com/proshik/krill/internal/appmetrics"
 	db "github.com/proshik/krill/internal/database/gen"
+	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/volume"
 )
 
@@ -18,7 +19,7 @@ type VolumeChange struct {
 	Owner     *string `json:"owner,omitempty"`
 }
 
-func (v *VolumeChange) save(ctx context.Context, q *db.Queries, a db.Application) error {
+func (v *VolumeChange) save(ctx context.Context, q *db.Queries, a db.Application, eng docker.Engine) error {
 	name := strings.ToLower(strings.TrimSpace(v.Name))
 	if name == "" {
 		return Invalid("volume name required")
@@ -46,14 +47,8 @@ func (v *VolumeChange) save(ctx context.Context, q *db.Queries, a db.Application
 			return Invalid("invalid volume owner")
 		}
 		if normalized != "" {
-			if a.PlacementMode == "any" || strings.TrimSpace(a.PlacementNodes) == "" {
-				n, err := q.CountClusterNodes(ctx)
-				if err != nil {
-					return err
-				}
-				if n > 0 {
-					return Conflict("volume owner needs explicit placement on a multi-node cluster")
-				}
+			if err := CheckVolumePlacement(ctx, q, eng, a); err != nil {
+				return err
 			}
 			owner = &normalized
 		}
@@ -207,12 +202,16 @@ func (h *HealthChange) save(ctx context.Context, q *db.Queries, a db.Application
 		}
 		a.HealthcheckRetries = h.Retries
 	}
-	return q.UpdateApplicationAdvanced(ctx, db.UpdateApplicationAdvancedParams{
+	return q.UpdateApplicationAdvanced(ctx, advancedSettings(a))
+}
+
+func advancedSettings(a db.Application) db.UpdateApplicationAdvancedParams {
+	return db.UpdateApplicationAdvancedParams{
 		ID: a.ID, Command: a.Command, PredeployCommand: a.PredeployCommand,
 		MemoryLimit: a.MemoryLimit, CpuLimit: a.CpuLimit, Replicas: a.Replicas,
 		RestartCondition: a.RestartCondition, RestartMaxAttempts: a.RestartMaxAttempts,
 		HealthcheckCmd: a.HealthcheckCmd, HealthcheckInterval: a.HealthcheckInterval,
 		HealthcheckTimeout: a.HealthcheckTimeout, HealthcheckRetries: a.HealthcheckRetries,
 		HealthcheckStartPeriod: a.HealthcheckStartPeriod,
-	})
+	}
 }

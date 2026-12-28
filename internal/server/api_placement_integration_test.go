@@ -156,6 +156,8 @@ func TestPlacementSwarm(t *testing.T) {
 		}
 	}
 	check("", "")
+	// The worker joined Swarm directly and has no cluster_nodes row.
+	f.request(t, f.operator, "volumes", draft(f.revision(t), `"action":"add","name":"data","mount_path":"/data","owner":"1000"`), 409)
 	before := read()
 	if len(before.Eligible) != 2 {
 		t.Fatal("expected two choices")

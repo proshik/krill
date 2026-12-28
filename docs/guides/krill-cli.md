@@ -223,6 +223,14 @@ For a literal env batch, use a separate file:
 krill-cli -c prod env batch acme/production/bot < "$REQUEST_FILE"
 ```
 
+For these commands and `set-placement`, supply one UTF-8 JSON object up to
+64 KiB on protected stdin. Duplicate keys are not merged: the server rejects
+them. You can interrupt an open pipe with Ctrl-C. The CLI does not follow
+redirects or retry. If the draft request is refused, stderr reports the HTTP
+status, a known code (or `http_STATUS`) and validated request ID and `Retry-After` seconds when
+available, never the proxy's message. A missing or malformed receipt does not
+prove the save failed. Read `config` or `placement` again before acting.
+
 Never put commands or secret values in argv. Prefer `env batch` even for one
 secret; legacy `env set` takes its value on the command line. No draft command
 deploys. Inspect `config` and `pending` before applying separately. If `revision`

@@ -15,7 +15,8 @@ type APIError struct {
 	HTTPStatus int
 	// RetryAfter is set on 429 and 503, where the server says how long to
 	// wait rather than leaving the client to guess.
-	RetryAfter time.Duration
+	RetryAfter    time.Duration
+	retryAfterSet bool
 }
 
 func (e *APIError) Error() string {

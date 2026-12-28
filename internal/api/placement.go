@@ -76,10 +76,10 @@ func (nodes PlacementNodes) multiNode(ctx context.Context, q *db.Queries) (bool,
 }
 
 func CheckVolumePlacement(ctx context.Context, q *db.Queries, eng docker.Engine, app db.Application) error {
-	if app.PlacementMode != "any" && app.PlacementNodes != "" {
+	if (app.PlacementMode == "pin" || app.PlacementMode == "global") && strings.TrimSpace(app.PlacementNodes) != "" {
 		return nil
 	}
-	nodes, err := loadPlacementNodes(ctx, eng, true)
+	nodes, err := loadPlacementNodes(ctx, eng, false)
 	if err != nil {
 		return err
 	}

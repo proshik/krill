@@ -132,12 +132,18 @@ func (s *Service) SaveRuntime(ctx context.Context, id Identity, ref, section str
 	if err := CheckRuntimeAccess(id, section); err != nil {
 		return out, err
 	}
-	if s.ingressRead != nil || s.ingressDeploy != nil {
-		return out, &Error{Code: CodeIngressLocked, Message: IngressGatewayLockedMessage}
-	}
-	change, err := decodeRuntime(raw, &ref, section)
+	change, err := s.decodeRuntime(raw, &ref, section)
 	if err != nil {
 		return out, err
+	}
+	result, err := s.conditionalSettings(ctx, id, ref, section, change)
+	return result.RuntimeSaved, err
+}
+
+func (s *Service) conditionalSettings(ctx context.Context, id Identity, ref, section string, change runtimeChange) (PlacementResult, error) {
+	var out PlacementResult
+	if s.ingressRead != nil || s.ingressDeploy != nil {
+		return out, &Error{Code: CodeIngressLocked, Message: IngressGatewayLockedMessage}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -149,19 +155,22 @@ func (s *Service) SaveRuntime(ctx context.Context, id Identity, ref, section str
 	if err != nil {
 		return out, err
 	}
-	// Never hold the global gateway fence while waiting for a placement or
-	// reservation (the panel may be doing remote work under that lock).
+	// The panel can be doing remote work under a reservation. Never wait for
+	// one while holding the global gateway fence.
 	var locks []string
-	switch section {
-	case "volumes":
+	switch {
+	case section == "volumes" || change.placement != nil:
 		locks = []string{oplock.AppPlacement(target)}
-	case "ports":
+	case section == "ports":
 		locks = []string{ContainerPortLock(target), PortReservationLock}
-	case "env-batch":
+	case section == "env-batch":
 		locks = []string{EnvReservationLock(target)}
 	}
 	for _, lock := range locks {
 		if !oplock.TryAcquire(lock) {
+			if change.placement != nil {
+				return out, ErrPlacementBusy
+			}
 			return out, Conflict("settings busy; read app config again")
 		}
 		defer oplock.Release(lock)
@@ -172,54 +181,94 @@ func (s *Service) SaveRuntime(ctx context.Context, id Identity, ref, section str
 	}
 	defer release()
 	err = s.dep.WithConfigTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if err := lockRuntimeGrant(ctx, tx, id); err != nil {
-			return err
-		}
-		q := s.q.WithTx(tx)
-		appID, err := lockResourceTarget(ctx, q, selector)
+		appID, err := lockResourceTarget(ctx, tx, id, selector)
 		if err != nil {
 			return err
 		}
 		if appID != target {
-			return Conflict("application changed; read app config again")
+			return Conflict("application changed; read the application again")
 		}
-		// The parent lock fences FK inserts. Lock existing children separately
-		// before reading their versions. FOR UPDATE also fences backup FK inserts.
-		for _, stmt := range []string{
-			`SELECT id FROM app_volumes WHERE application_id=$1 ORDER BY id FOR UPDATE`,
-			`SELECT id FROM app_ports WHERE application_id=$1 ORDER BY id FOR UPDATE`,
-			`SELECT id FROM domains WHERE application_id=$1 ORDER BY id FOR SHARE`,
-		} {
-			if _, err := tx.Exec(ctx, stmt, appID); err != nil {
-				return err
-			}
+		if err := lockSettingsChildren(ctx, tx, appID, section); err != nil {
+			return err
 		}
 		if err := recheckAppTarget(ctx, tx, id, selector, appID); err != nil {
 			return err
 		}
+		q := s.q.WithTx(tx)
 		if err := CheckResourceIngress(ctx, q, appID); err != nil {
 			return err
-		}
-		rev, err := runtimeRevision(ctx, tx, appID)
-		if err != nil {
-			return err
-		}
-		if rev != change.expected {
-			return Conflict("runtime revision changed; read app config again")
 		}
 		current, err := q.GetApplication(ctx, appID)
 		if err != nil {
 			return err
 		}
-		if err := change.save(ctx, q, current); err != nil {
+		out.ID = appID
+		var nodes PlacementNodes
+		if section == "placement" {
+			nodes, err = loadPlacementNodes(ctx, s.engine, false)
+			if checkErr := recheckAppTarget(ctx, tx, id, selector, appID); checkErr != nil {
+				return checkErr
+			}
+			if err != nil {
+				return err
+			}
+			out.loadSelection(current, nodes)
+		}
+		if err := out.readRevision(ctx, tx); err != nil {
 			return err
 		}
-		out.ID = appID
-		out.Revision, err = runtimeRevision(ctx, tx, appID)
+		if section == "placement" && change.placement == nil {
+			return nil
+		}
+		if out.Revision != change.expected {
+			if change.placement != nil {
+				return Conflict("placement revision changed; read placement again")
+			}
+			return Conflict("runtime revision changed; read app config again")
+		}
+		if change.placement != nil {
+			err = change.placement.Save(ctx, q, s.dep, appID, nodes)
+			out.PlacementChange = *change.placement
+		} else {
+			err = change.save(ctx, q, current)
+		}
+		if err == nil {
+			err = out.readRevision(ctx, tx)
+		}
+		// Owner discovery can wait even on refusal. Recheck before disclosing
+		// a public result, but never query an aborted database transaction.
+		if _, public := errors.AsType[*Error](err); err == nil || public {
+			if checkErr := recheckAppTarget(ctx, tx, id, selector, appID); checkErr != nil {
+				return checkErr
+			}
+		}
 		return err
 	})
 	if err != nil {
-		return RuntimeSaved{}, runtimeError(err)
+		return PlacementResult{}, runtimeError(err)
+	}
+	if change.placement != nil {
+		labels := reconcilePlacementLabels(ctx, s.engine, out.ID, out.NodeIDs, false)
+		out.LabelSync = &labels
 	}
 	return out, nil
+}
+
+func lockSettingsChildren(ctx context.Context, tx pgx.Tx, appID int64, section string) error {
+	// The app lock fences child inserts. Runtime edits also need FOR UPDATE
+	// on existing children to fence FK inserts such as backup schedules.
+	lock := " FOR UPDATE"
+	if section == "resources" || section == "placement" {
+		lock = " FOR SHARE"
+	}
+	for _, stmt := range []string{
+		`SELECT id FROM app_volumes WHERE application_id=$1 ORDER BY id` + lock,
+		`SELECT id FROM app_ports WHERE application_id=$1 ORDER BY id` + lock,
+		`SELECT id FROM domains WHERE application_id=$1 ORDER BY id FOR SHARE`,
+	} {
+		if _, err := tx.Exec(ctx, stmt, appID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

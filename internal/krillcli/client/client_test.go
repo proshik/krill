@@ -25,6 +25,98 @@ func newTestClient(t *testing.T, h http.HandlerFunc) (*client.Client, *httptest.
 	return c, srv
 }
 
+func TestDraftErrorMetadata(t *testing.T) {
+	const requestID = "host.example.test/abcdEF1234-000789"
+	for _, tc := range []struct {
+		status           int
+		code, id, retry  string
+		wantCode, wantID string
+		wait             time.Duration
+	}{
+		{409, "conflict", requestID, "", "conflict", requestID, 0},
+		{429, "rate_limited", "", "60", "rate_limited", "", time.Minute},
+		{503, "unavailable", requestID, "5", "unavailable", requestID, 5 * time.Second},
+		{423, "ingress_gateway_locked", requestID, "", "ingress_gateway_locked", requestID, 0},
+		{503, "canary", "canary", "9223372036854775807", "http_503", "", 0},
+		{409, "conflict", `canary\n`, "-1", "conflict", "", 0},
+	} {
+		c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", tc.retry)
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(`{"code":"` + tc.code + `","request_id":"` + tc.id + `","message":"canary"}`))
+		})
+		_, err := c.SaveResources(t.Context(), "17", []byte(`{"replicas":2}`))
+		ae, ok := errors.AsType[*client.APIError](err)
+		if !ok || ae.HTTPStatus != tc.status || ae.Code != tc.wantCode || ae.RequestID != tc.wantID || ae.RetryAfter != tc.wait || strings.Contains(err.Error(), "canary") {
+			t.Errorf("unsafe or incomplete metadata on HTTP %d", tc.status)
+		}
+	}
+}
+
+func TestDraftRedirectAndRetry(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		retry  string
+		want   string
+	}{
+		{307, "", "HTTP 307"},
+		{429, "0", "Retry-After: 0"},
+		{503, time.Now().Add(time.Minute).UTC().Format(http.TimeFormat), "Retry-After:"},
+	} {
+		c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "/%zz-canary")
+			w.Header().Set("Retry-After", tc.retry)
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte("canary"))
+		})
+		_, err := c.SaveResources(t.Context(), "17", []byte(`{"replicas":2}`))
+		ae, ok := errors.AsType[*client.APIError](err)
+		if !ok || ae.HTTPStatus != tc.status || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "canary") || tc.status == 503 && (ae.RetryAfter <= 0 || ae.RetryAfter > time.Minute) {
+			t.Errorf("lost redirect/retry information on %d", tc.status)
+		}
+	}
+}
+
+func TestDraftRejectsContradictoryLabels(t *testing.T) {
+	const a = `"aaaaaaaaaaaaaaaaaaaaaaaaa"`
+	const b = `"bbbbbbbbbbbbbbbbbbbbbbbbb"`
+	const selection = `"mode":"pin","node_ids":[` + a + `]`
+	for _, labels := range []string{
+		`"status":"partial","\u017ftatus":"complete","set":[` + a + `]`,
+		`"status":"partial","cleared":[` + a + `]`,
+		`"status":"partial","set":[` + b + `],"failed":[` + a + `]`,
+		`"status":"partial","skipped":[` + b + `]`,
+		`"status":"partial","skipped":[` + a + `],"cleared":[` + b + `]`,
+	} {
+		body := `{"id":17,"revision":"` + strings.Repeat("a", 64) + `",` + selection + `,"eligible_node_ids":[` + a + `,` + b + `],"label_sync":{` + labels + `}}`
+		c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) })
+		if _, err := c.SavePlacement(t.Context(), "17", []byte(`{`+selection+`}`)); err == nil {
+			t.Errorf("accepted inconsistent labels: %s", labels)
+		}
+	}
+}
+
+func TestDraftRejectsUnconfirmedReceipts(t *testing.T) {
+	rev := strings.Repeat("a", 64)
+	for _, body := range []string{
+		`{"id":18,"revision":"` + rev + `"}`,
+		`{"id":18,"id":17,"revision":"` + rev + `"}`,
+		`{"id":17,"revision":"` + rev + `"} {"message":"canary"}`,
+		`{"id":17,"revision":"` + rev + `","mode":"pin","node_ids":["canary"],"eligible_node_ids":[],"label_sync":{"status":"complete"}}`,
+	} {
+		c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) })
+		var err error
+		if strings.Contains(body, `"mode"`) {
+			_, err = c.SavePlacement(t.Context(), "17", []byte(`{"mode":"any","node_ids":[]}`))
+		} else {
+			_, err = c.SaveRuntime(t.Context(), "17", "healthcheck", []byte(`{"command":"canary"}`))
+		}
+		if err == nil || strings.Contains(err.Error(), "canary") {
+			t.Error("accepted or echoed malformed receipt")
+		}
+	}
+}
+
 func TestNewValidatesServerAndToken(t *testing.T) {
 	tests := []struct{ name, server, token string }{
 		{"empty server", "", testToken},

@@ -30,10 +30,10 @@ checks the ID's tenant chain or uses `ApplicationsByExactPath` in one statement
 snapshot. No row or another tenant means `not_found`; other database errors
 remain internal. Two matches mean `invalid` with a numeric ID hint, never a
 choice of target. Locked operations use the same selector with `LockResourceTargets`.
-Runtime and placement writers release preliminary grant and target locks before
+Conditional settings operations release preliminary grant and target locks before
 local reservations and gateway acquisition. Check the same ID in the transaction.
-After waiting on children, check expiry before looking up a name again, and
-again after successfully locking the named target.
+After a wait, check expiry before looking up a name again; the original chain
+is locked, so the uniqueness recheck need not lock any new namesake.
 
 `SplitAppRef` only recognizes an operation after a complete reference. A bare
 triple always selects status on GET. The method switch and fixed-ingress
@@ -108,6 +108,32 @@ twelve agent-facing operations over apps that **already exist** (plus four creat
 - **Routes:** `config` and `domain-status`, like all app actions, are recognized only after a well-formed reference (a numeric id or three segments), so an existing app named `config` keeps `GET …/proj/env/config`. See `docs/superpowers/specs/2026-11-26-agent-api-harness-gaps.md` (local).
 - **krill-cli parity (2026-11-26):** the CLI (`internal/krillcli`) reaches every diagnostic operation — `whoami`, `status` (tasks, health, usage; one extra deployment read for `settling` while the last deploy runs), `config`, `domains`, `logs --since/--until/--contains/--wait-for`, `backups [run --wait]` — and waits on deployments with `?wait=` (`deployflow.await`: 120 s per request — the log is saved only when a deployment ends, so a shorter window shows nothing sooner; long calls run on `client.long`, which has no 30 s `Client.Timeout`, bounded by wait + 30 s; the watch's requests and pauses run on a context ending at `--timeout` + 5 s, and a proxy's 502/504 is lost contact, exit 4; after a 504 on a held request the watch polls without `?wait=`). **An older server is detected, never guessed at:** an answer to `?wait=` back in under half the asked wait while `running` gets the old poll pause before the next request (an old server ignores the parameter and would otherwise be asked again at once, past 60/min); `config`/`domain-status` are sent only for well-formed refs, so a 400 "`<ref>/config` is neither a numeric id nor…" can only mean an older server (`client.refShaped`); a plain-text router 404 on `/backups` means an older server only once `whoami` works — otherwise the agent API is off (`client.routeMissing`); `--wait-for` is preceded by the same `whoami` probe (an older server's ordinary read can fail with a 500 before any shape shows) and an array answer is still an older server; the `/backups` probe returns whoami's own error unless it is the router 404 too, and a whoami that reports an instance means the route is blocked in between, not an old server; `--since/--until/--contains`, which an older server silently ignores, are preceded by a `whoami` probe (`instance.version` came in the same release). Each gives `client.OldServerError` → exit 2. `TestKrillCLIClientAgainstTheServer` (`internal/server`) drives the client against the real current handlers; the drift test now also compares nested objects.
 
+## Conditional application settings (KRL-108)
+
+`readSettings` checks the section capability before reading a PUT with
+`readAppWrite`. The service checks again before decoding the original REST
+body or MCP arguments (64 KiB). `conditionalSettings` covers the six writes
+and the placement read; it never falls back to an unlocked store.
+
+1. In a short `WithConfigTx`, lock the live token, user and membership, then
+   the unique project/environment/app chain. Keep only the ID across fences.
+2. Try `AppPlacement` for volumes and placement writes, `EnvReservationLock`
+   for batches, or `ContainerPortLock` then `PortReservationLock` for ports.
+   Busy means conflict. Only then take the stock gateway writer fence.
+3. Repeat grant and target locking in the write transaction. Require the same
+   ID. Lock volumes, ports and domains in order by ID. Use `FOR SHARE` except
+   for runtime edits, which take `FOR UPDATE` on volumes and ports to guard
+   foreign keys. Refuse `via_relay`. Recheck expiry and unique path after waits
+   and before committing a write, including after owner discovery.
+4. Compare and recompute the revision inside that transaction. Only placement
+   includes the sorted eligible node IDs. Reconcile placement labels only
+   after commit, still under both fences. Do not enqueue a deploy.
+
+The CLI uses `draftCommand` and `settingsRequest` for unchanged stdin bytes.
+It validates a single bounded receipt, including numeric target identity, and
+reports only local diagnostics with safe error metadata. Never replay a draft
+or print a proxy response or redirect location.
+
 ## Application placement (KRL-070)
 
 `GET` and `PUT /api/v1/apps/{app}/placement`, `krill_app_placement` and
@@ -122,7 +148,7 @@ code in `internal/api` saves before reconciling node labels; those can change
 scheduling immediately without enqueueing a deploy.
 
 Use the [placement request and recovery procedure](../guides/agent-api.md#change-application-placement).
-`placementRevision` covers `runtimeRevision` and sorted ready/active Swarm IDs.
+The placement revision covers `runtimeRevision` and sorted ready/active Swarm IDs.
 It is not a deployment ID, `config.revision` or a fingerprint of actual labels.
 `Service.AppPlacement` and `Service.SavePlacement` use the original arguments,
 `exactObject`, `validRuntimeUnicode`, the gateway fence and `WithConfigTx`.
@@ -169,8 +195,9 @@ No change to the single-key env exception or the separate Apply precondition.
 | `/env-batch` | `krill_batch_env` | `env batch APP` | write |
 
 See [request fields](../guides/agent-api.md#save-runtime-settings). Each returns
-`{id,revision}` for a saved draft only. Never enqueue or call Docker. The server
-checks the current bearer before reading REST bodies (5 s deadline), then
+`{id,revision}` for a saved draft only. Never enqueue or mutate Docker. Setting
+an owner without explicit placement requires a successful Swarm membership read.
+The server checks the current bearer before reading REST bodies (5 s deadline), then
 `Service.SaveRuntime` checks capability, unique app resolution and organization.
 Even an operator can change only apps in the token's organization. The transaction
 rechecks and locks the token, membership and user, checking expiry after lock waits.

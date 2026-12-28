@@ -56,6 +56,12 @@ Use exact int64 values. Single env takes `key` with string `value` (including
 `""`) or `remove:true` without `value`. Nulls, extra or repeated fields and
 trailing data are invalid.
 
+The six [conditional saves](agent-api.md#conditional-application-settings-krl-108)
+use one exact JSON object (64 KiB, protected stdin in the CLI). Use the config
+revision for env batches, volumes, ports, healthcheck and resources; use the
+separate placement revision for placement. Never auto-retry. Only placement
+also reconciles node labels, after commit. None deploys.
+
 | Action | Panel | REST | MCP | CLI | Access | Modes | Boundary |
 |---|---|---|---|---|---|---|---|
 | List apps | `GET E` | `GET /apps` | `krill_list_apps` | `apps` | read | SF | Covered: not a workspace catalog. |
@@ -80,7 +86,7 @@ trailing data are invalid.
 | Inspect env keys and origins | `GET A/` | `GET /apps/{ref}/env` | `krill_list_env` | `env` | read | SF | Exception: never return values to agents. |
 | Set or remove one literal | `POST A/env` | `POST /apps/{ref}/env` | `krill_set_env` | `env set`, `env rm` | write | SF | Covered: draft only; an explicit empty string keeps the key, removal omits the value. CLI set uses argv, not a secret channel. |
 | Edit several literals atomically | `POST A/env` | `PUT /apps/{ref}/env-batch` | `krill_batch_env` | `env batch` | write | S | Covered: KRL-060, config revision and JSON stdin; no value export. |
-| Attach, detach or set volume owner | `POST A/volumes`, `POST A/volumes/{volID}/delete`, `POST A/volumes/{volID}/owner` | `PUT /apps/{ref}/volumes` | `krill_set_volume` | `set-volume` | operator | S | Covered: KRL-060, conditional draft; detach keeps data, refuses schedules. |
+| Attach, detach or set volume owner | `POST A/volumes`, `POST A/volumes/{volID}/delete`, `POST A/volumes/{volID}/owner` | `PUT /apps/{ref}/volumes` | `krill_set_volume` | `set-volume` | operator | S | Covered: conditional draft; owner checks Swarm membership and registered workers. Detach keeps data, refuses schedules. |
 | Add or remove TCP/UDP host port | `POST A/ports`, `POST A/ports/{portID}/delete` | `PUT /apps/{ref}/ports` | `krill_set_port` | `set-port` | operator | S | Covered: KRL-060, conditional draft, not firewall configuration. |
 | Change healthcheck | `POST A/advanced` | `PUT /apps/{ref}/healthcheck` | `krill_set_healthcheck` | `set-healthcheck` | operator | S | Covered: KRL-060, conditional draft; command write-only. |
 | Change CPU, memory, replicas or restart policy | `POST A/advanced` | `PUT /apps/{ref}/resources` | `krill_set_resources` | `set-resources` | operator | S | Covered: KRL-069, config revision, JSON stdin. Draft only; empty limit restores inheritance. |

@@ -2,8 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
-	"io"
 	"net/http"
 	"time"
 
@@ -12,31 +10,37 @@ import (
 	"github.com/proshik/krill/internal/oplock"
 )
 
-func (s *Server) apiRuntimeSettings(w http.ResponseWriter, r *http.Request, ref, section string) {
-	id, ok := api.IdentityFrom(r.Context())
-	if !ok {
-		writeAPIError(w, r, errAPIIdentityMissing)
-		return
-	}
+func readSettings(w http.ResponseWriter, r *http.Request, ref, section string) (api.Identity, []byte, bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	if err := api.CheckRuntimeAccess(id, section); err != nil {
-		w.Header().Set("Connection", "close")
+	id, ok := api.IdentityFrom(r.Context())
+	fail := func(err error) (api.Identity, []byte, bool) {
+		if r.ProtoMajor == 1 && r.Method == http.MethodPut {
+			w.Header().Set("Connection", "close")
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		}
 		writeAPIError(w, r, err)
+		return id, nil, false
+	}
+	if !ok {
+		return fail(errAPIIdentityMissing)
+	}
+	if err := api.CheckRuntimeAccess(id, section); err != nil {
+		return fail(err)
+	}
+	if r.URL.RawQuery != "" || ref == "" {
+		return fail(api.Invalid("expected an application reference without query parameters"))
+	}
+	if r.Method == http.MethodGet {
+		return id, nil, true
+	}
+	return readAppWrite(w, r, ref, func(_ string, raw []byte) ([]byte, error) { return raw, nil })
+}
+
+func (s *Server) apiRuntimeSettings(w http.ResponseWriter, r *http.Request, ref, section string) {
+	id, raw, ok := readSettings(w, r, ref, section)
+	if !ok {
 		return
 	}
-	rc := http.NewResponseController(w)
-	if err := rc.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		w.Header().Set("Connection", "close")
-		writeAPIError(w, r, api.Unavailable("cannot bound settings request"))
-		return
-	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, api.RuntimeBodyLimit))
-	if err != nil || r.URL.RawQuery != "" || ref == "" {
-		w.Header().Set("Connection", "close")
-		writeAPIError(w, r, api.Invalid("expected a settings request body"))
-		return
-	}
-	_ = rc.SetReadDeadline(time.Time{})
 	out, err := s.apiSvc.SaveRuntime(r.Context(), id, ref, section, raw)
 	if err != nil {
 		writeAPIError(w, r, err)
