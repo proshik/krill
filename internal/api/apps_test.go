@@ -28,11 +28,8 @@ func TestResolveAppByPathAndID(t *testing.T) {
 // resolves as not_found, never forbidden — telling the caller an app exists
 // in someone else's org would turn id enumeration into recon) proven in both
 // forms resolveApp accepts. The numeric form is guarded explicitly by the
-// GetApplicationChain org check; the path form is guarded only incidentally,
-// by listAppsRaw already scoping from ListProjects(id.OrgID) — a foreign
-// caller never even sees the rows to match against. Both need a test, or a
-// future rewrite of the path branch (e.g. into a targeted SQL lookup) could
-// drop the org predicate with nothing here to catch it.
+// GetApplicationChain org check, the name form by the organization predicate
+// in ApplicationsByExactPath.
 func TestResolveAppRejectsForeignOrg(t *testing.T) {
 	f := newAPIFixture(t)
 	// otherIdent is a token scoped to a different org that owns nothing here.

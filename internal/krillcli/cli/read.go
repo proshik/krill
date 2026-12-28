@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/proshik/krill/internal/krillcli/client"
@@ -14,13 +15,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// reservedVerbs are the path segments the API reads as an operation rather
-// than as part of an application reference. An app whose name is one of these
-// can only be addressed by its numeric id, and the listing says so at the
-// moment it would matter.
-var reservedVerbs = map[string]bool{
-	"logs": true, "env": true, "deployments": true,
-	"deploy": true, "rebuild": true, "reload": true, "stop": true,
+func appPathCounts(apps []client.App) map[string]int {
+	counts := make(map[string]int, len(apps))
+	for _, app := range apps {
+		counts[app.Path]++
+	}
+	return counts
 }
 
 func newAppsCmd() *cobra.Command {
@@ -45,14 +45,23 @@ func newAppsCmd() *cobra.Command {
 				return nil
 			}
 			fmt.Printf("%-6s %-38s %-11s %-9s %s\n", "ID", "PATH", "SOURCE", "STATUS", "IMAGE")
+			counts := appPathCounts(apps)
+			exact := sync.OnceValues(func() (bool, error) { return s.api.SupportsExactRefs(cmd.Context()) })
 			for _, a := range apps {
+				usable := counts[a.Path] == 1 && client.WellFormedRef(a.Path)
+				if usable && client.NeedsExactRefs(a.Path) {
+					usable, err = exact()
+					if err != nil {
+						return err
+					}
+				}
 				image := a.Image
 				if a.Tag != "" {
 					image += ":" + a.Tag
 				}
 				fmt.Printf("%-6d %-38s %-11s %-9s %s\n", a.ID, a.Path, a.SourceType, a.Status, image)
-				if name := lastSegment(a.Path); reservedVerbs[name] {
-					fmt.Printf("       ↳ named after an API verb — address this one by its id (%d)\n", a.ID)
+				if !usable {
+					fmt.Printf("       path is ambiguous or unsupported; use numeric id %d\n", a.ID)
 				}
 			}
 			return nil
@@ -365,13 +374,6 @@ func followDeployment(cmd *cobra.Command, s *session, id int64) error {
 	}
 	fmt.Printf("\n#%d done\n", id)
 	return nil
-}
-
-func lastSegment(path string) string {
-	if i := strings.LastIndex(path, "/"); i >= 0 {
-		return path[i+1:]
-	}
-	return path
 }
 
 // shortTime renders an RFC3339 timestamp for a terminal, leaving anything it

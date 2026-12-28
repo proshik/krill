@@ -26,7 +26,7 @@ func TestResourcesEscapedReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"Ops;EU", "Ops%3BEU", "Ops; café"} {
+	for _, name := range []string{"Ops;EU", "Ops%3BEU", "Ops; café", ".", ".."} {
 		if err := f.q.UpdateProjectName(ctx, db.UpdateProjectNameParams{ID: chain.ProjectID, Name: name}); err != nil {
 			t.Fatal(err)
 		}

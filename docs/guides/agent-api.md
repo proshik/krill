@@ -63,8 +63,19 @@ claude mcp add --transport http krill https://krill.example.com/mcp \
 | provision | `krill_create_database`, `krill_create_app`, `krill_add_domain`, `krill_link_database` |
 | operator | `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck`, `krill_set_resources`, `krill_app_placement`, `krill_set_placement`, `krill_link_status`, `krill_link_set_role`, `krill_link_pairing_code`, `krill_link_pair`, `krill_link_remove_peer`, `krill_link_unpair`, `krill_link_set_destinations`, `krill_link_set_org_grants` |
 
-Apps are addressed by a `project/environment/app` path or a numeric id; `krill_list_apps`
-returns both.
+Use a numeric application ID or an exact `project/environment/app` from `krill_list_apps`
+(`GET /api/v1/apps`). Only one app in the token's organization may match, including for
+backup filters, Deploy, Stop and provisioning on an existing app. A missing or foreign app
+is `404 not_found`. A malformed or ambiguous reference is `400 invalid`. For duplicate paths
+or names containing `/`, verify the installation, organization and target, then use its ID.
+Older servers may select the first duplicate: use IDs there too.
+
+Pass literal names to MCP and the CLI. For REST, percent-encode each path segment once,
+leaving the two `/` separators intact. Encode `.` as `%2E` and `..` as `%2E%2E`;
+if a proxy normalizes them, use the ID. An encoded slash (`%2F` or `%2f`) is invalid;
+for the literal text `%2F` send `%252F`. For `backups?app=` encode the entire reference
+as one query value (`+` as `%2B`). For example, `GET /api/v1/apps/Team%20A/prod/logs`
+returns **status** for the app named `logs`. Append `/logs` to read its logs.
 
 [`skills/krill-deploy`](../../skills/krill-deploy/SKILL.md) teaches an agent the
 deploy-and-verify and diagnose-a-failure runbooks: wait on the server instead of polling, don't
@@ -345,13 +356,8 @@ under the earlier piece's time. Shorter lines are not affected. A fix is planned
 - Tokens cross the network in clear text over plain HTTP. Krill logs a warning at startup when
   the API is on and the public URL isn't `https://` — put Krill behind TLS.
 - Every write is logged with the token id and user id — never the token or an env value.
-- An app named like one of the route verbs (`logs`, `env`, `deployments`, `deploy`, `rebuild`,
-  `reload`, `stop`) can only be addressed over REST by its numeric id; one named `domains` or
-  `db-links` only for the provisioning POSTs. An app named `config`, `domain-status` or
-  `domain-settings` keeps its status route: these words are verbs only after a full
-  `project/environment/app` path or an id.
 - Several installations: app ids repeat across them. Check `instance` in `whoami` before a write
-  and address apps by path (`krill-cli -c NAME whoami` shows it per stored login). `instance.url` tells installations apart only when each has its own
+  and prefer a unique path (`krill-cli -c NAME whoami` shows the instance per stored login). `instance.url` tells installations apart only when each has its own
   `KRILL_PUBLIC_URL` or panel domain; two that both say `http://localhost` cannot be told apart
   this way.
 

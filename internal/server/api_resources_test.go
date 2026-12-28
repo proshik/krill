@@ -269,7 +269,35 @@ func TestResourcesConfigPathSnapshot(t *testing.T) {
 	}
 }
 
+func TestRuntimeGrantLostBeforeLookup(t *testing.T) {
+	f := runtimeServer(t)
+	seedLookalike(t, f.q, f.orgID, f.id, "duplicate")
+	body := &placementBody{strings.NewReader(draft("stale", `"command":"check"`)), func() {
+		if err := f.q.SetUserAdmin(t.Context(), db.SetUserAdminParams{ID: f.uid}); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	r := httptest.NewRequest(http.MethodPut, "/api/v1/apps/Proj/production/web/healthcheck", body)
+	r.Header.Set("Authorization", "Bearer "+f.operator)
+	w := httptest.NewRecorder()
+	f.Config.Handler.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatalf("revealed ambiguity after demotion: HTTP %d", w.Code)
+	}
+}
+
 func TestResourcesPathBecomesAmbiguous(t *testing.T) {
+	for _, tc := range []struct{ section, patch string }{{"resources", `"replicas":2`}, {"healthcheck", `"command":"check"`}} {
+		t.Run(tc.section, func(t *testing.T) {
+			testPathBecomesAmbiguous(t, tc.section, tc.patch, 400)
+		})
+	}
+	t.Run("expired grant", func(t *testing.T) {
+		testPathBecomesAmbiguous(t, "healthcheck", `"command":"check"`, 403)
+	})
+}
+
+func testPathBecomesAmbiguous(t *testing.T, section, patch string, want int) {
 	f := runtimeServer(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -291,10 +319,17 @@ func TestResourcesPathBecomesAmbiguous(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
-	if _, err := f.q.WithTx(tx).LockApplicationRow(ctx, f.id); err != nil {
-		t.Fatal(err)
+	// A child lock pauses the writer after target selection, not in runtime preflight.
+	locked, err := tx.Exec(ctx, `SELECT id FROM domains WHERE application_id=$1 FOR UPDATE`, f.id)
+	if err != nil || locked.RowsAffected() == 0 {
+		t.Fatal("expected a locked domain", err)
 	}
-	req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/v1/apps/Proj/production/web/resources", strings.NewReader(draft(rev, `"replicas":2`)))
+	if want == 403 {
+		if _, err := f.pool.Exec(ctx, `UPDATE api_tokens SET expires_at=clock_timestamp()+interval '1 second' WHERE level='operator'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/v1/apps/Proj/production/web/"+section, strings.NewReader(draft(rev, patch)))
 	req.Header.Set("Authorization", "Bearer "+f.operator)
 	done := make(chan int, 1)
 	go func() {
@@ -307,11 +342,16 @@ func TestResourcesPathBecomesAmbiguous(t *testing.T) {
 	if err := orgs.RenameProject(ctx, p.ID, "Proj"); err != nil {
 		t.Fatal(err)
 	}
+	if want == 403 {
+		if _, err := tx.Exec(ctx, `SELECT pg_sleep_until(expires_at) FROM api_tokens WHERE level='operator'`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if code := <-done; code != 400 {
-		t.Fatalf("ambiguous write: HTTP %d", code)
+	if code := <-done; code != want {
+		t.Fatalf("ambiguous write: HTTP %d, want %d", code, want)
 	}
 	f.request(t, f.write, "config", "", 400)
 	cfg, err := f.svc.AppConfig(ctx, api.Identity{OrgID: f.orgID}, i64(f.id))

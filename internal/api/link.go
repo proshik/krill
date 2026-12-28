@@ -289,11 +289,11 @@ func (s *Service) AppLink(ctx context.Context, id Identity, ref string) (AppLink
 }
 
 func (s *Service) SetAppEgress(ctx context.Context, id Identity, ref string, in EgressInput) (EgressResult, error) {
-	appID, err := s.linkAppID(ctx, id, ref)
-	if err != nil {
+	if err := requireWrite(id); err != nil {
 		return EgressResult{}, err
 	}
-	if err := requireWrite(id); err != nil {
+	appID, err := s.linkAppID(ctx, id, ref)
+	if err != nil {
 		return EgressResult{}, err
 	}
 	ds, err := parseLinkDestinations(in, link.MaxDestinations)

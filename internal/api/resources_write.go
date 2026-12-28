@@ -2,10 +2,7 @@ package api
 
 import (
 	"context"
-	"strconv"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	db "github.com/proshik/krill/internal/database/gen"
@@ -29,16 +26,9 @@ func (s *Service) SaveResources(ctx context.Context, id Identity, ref string, ra
 	if len(raw) > RuntimeBodyLimit || !validRuntimeUnicode(raw) || !exactObject(raw, fields) || expected == "" || c == (ResourceChange{}) {
 		return out, Invalid("expected a revision and at least one resource setting")
 	}
-	ref = strings.TrimSpace(ref)
-	selector := db.LockResourceTargetsParams{OrgID: id.OrgID}
-	if n, err := strconv.ParseInt(ref, 10, 64); err == nil {
-		selector.ByID, selector.AppID = true, n
-	} else {
-		parts := strings.Split(ref, "/")
-		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" || !utf8.ValidString(ref) || strings.ContainsRune(ref, 0) {
-			return out, Invalid("expected an app ID or project/environment/app")
-		}
-		selector.ProjectName, selector.EnvName, selector.AppName = parts[0], parts[1], parts[2]
+	selector, err := parseAppRef(id.OrgID, ref)
+	if err != nil {
+		return out, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -66,13 +56,7 @@ func (s *Service) SaveResources(ctx context.Context, id Identity, ref string, ra
 				return err
 			}
 		}
-		// Another project can acquire the same display name during a lock wait.
-		if !selector.ByID {
-			if _, err := lockResourceTarget(ctx, q, selector); err != nil {
-				return err
-			}
-		}
-		if err := lockRuntimeGrant(ctx, tx, id); err != nil {
+		if err := recheckAppTarget(ctx, tx, id, selector, appID); err != nil {
 			return err
 		}
 		if err := CheckResourceIngress(ctx, q, appID); err != nil {
@@ -109,17 +93,43 @@ func (s *Service) SaveResources(ctx context.Context, id Identity, ref string, ra
 	return out, nil
 }
 
+// A grant can expire while reading the body. Release row locks before
+// acquiring process-local reservations or the gateway fence.
+func (s *Service) preflightAppTarget(ctx context.Context, id Identity, selector db.LockResourceTargetsParams) (int64, error) {
+	var target int64
+	err := s.dep.WithConfigTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := lockRuntimeGrant(ctx, tx, id); err != nil {
+			return err
+		}
+		var err error
+		target, err = lockResourceTarget(ctx, s.q.WithTx(tx), selector)
+		return err
+	})
+	return target, runtimeError(err)
+}
+
 func lockResourceTarget(ctx context.Context, q *db.Queries, selector db.LockResourceTargetsParams) (int64, error) {
 	ids, err := q.LockResourceTargets(ctx, selector)
 	if err != nil {
 		return 0, err
 	}
-	switch len(ids) {
-	case 0:
-		return 0, NotFound("application not found")
-	case 1:
-		return ids[0], nil
-	default:
-		return 0, Invalid("ambiguous application path; use the numeric application id")
+	if err := checkAppMatches(len(ids)); err != nil {
+		return 0, err
 	}
+	return ids[0], nil
+}
+
+// Another project can acquire the same display name during a lock wait.
+func recheckAppTarget(ctx context.Context, tx pgx.Tx, id Identity, selector db.LockResourceTargetsParams, appID int64) error {
+	if err := lockRuntimeGrant(ctx, tx, id); err != nil || selector.ByID {
+		return err
+	}
+	current, err := lockResourceTarget(ctx, db.New(tx), selector)
+	if err != nil {
+		return err
+	}
+	if current != appID {
+		return Conflict("application changed; read the application again")
+	}
+	return lockRuntimeGrant(ctx, tx, id)
 }

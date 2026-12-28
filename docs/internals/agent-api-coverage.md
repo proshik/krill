@@ -8,7 +8,12 @@ not live acceptance. See [API contracts](agent-api.md) and the [operator skill](
   REST method and path **under `/api/v1`**, MCP tool and runnable `krill-cli` command (without
   arguments, `=alias`). `—` means absent. A page or form can serve several actions. Panel paths
   use `O` = `/orgs/{orgID}`, `P` = `O/projects/{projID}`, `E` = `P/environments/{envID}`,
-  `A` = `E/apps/{appID}`. REST `{ref}` is an ID or `project/environment/app`.
+  `A` = `E/apps/{appID}`. REST `{ref}` and `backups?app=` require an ID or one exact
+  `project/environment/app` in this org. Duplicate paths are `invalid` before effects;
+  verify the installation and choose a numeric ID from `apps`. GET of a bare triple is
+  status even for `logs` or `deploy`. Escape each REST segment once (`.` → `%2E`,
+  `..` → `%2E%2E`, literal `%2F` → `%252F`); an encoded separator is invalid. Encode
+  query values normally. Give CLI and MCP literal names. See [references](agent-api.md#application-references-krl-106).
 - Modes: **S** stock, **F** installed fixed ingress, **R** return-only. These mark server mounts,
   not successful execution or client installation. With Agent API off, remove REST and MCP in
   every mode, not the panel. `local` commands are not remote operations.

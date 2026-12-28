@@ -107,6 +107,18 @@ and `env set|rm` print progress or a confirmation line whatever `--json` says â€
 code. An `APP` argument is a numeric id or a `project/environment/app` path and defaults to
 `krill.yaml`'s `app`.
 
+Pass the exact name, not a URL: `krill-cli status 'Team A/prod/logs'` shows the app
+named `logs`. The CLI escapes each segment, including `.` and `..`, and treats `%2F`
+as literal text. A duplicate path is refused, not an old-server error. Check `whoami`
+and `apps` in the intended context. Use the verified numeric ID for duplicates, names
+containing `/`, or if an older server or proxy cannot preserve the exact path. For
+noncanonical escapes or leading or trailing whitespace the CLI checks support with
+`whoami` before requesting an action. `init --app 17` pins that ID in `krill.yaml`;
+`init` never saves an ambiguous path and uses the selected ID for paths an older
+server could misread, including app names like `logs`. The human-readable `apps`
+list points out paths that require a numeric ID on the connected server.
+On older servers use IDs for duplicate paths even if the server accepts a name.
+
 | Command | What it shows or does |
 |---------|-----------------------|
 | `whoami` | Organization, token level, the owner's live role, `can write`, and which installation answered â€” `instance` URL and version. App ids repeat across installations: check this before a write when you have several contexts. |

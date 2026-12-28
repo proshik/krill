@@ -98,7 +98,7 @@ func (s *Service) accessDomain(ctx context.Context, id Identity, ref, host strin
 	var out DomainSettingsResult
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	app, err := s.lookupApp(ctx, id, ref, true)
+	app, err := s.resolveApp(ctx, id, ref)
 	if err != nil {
 		return out, err
 	}

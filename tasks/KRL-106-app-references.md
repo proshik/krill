@@ -59,18 +59,18 @@ Give every existing app operation the same numeric ID or exact, unambiguous
 
 ## Acceptance
 
-- [ ] WHEN a caller supplies a reference THEN check live capability and applicable Link grant
+- [x] WHEN a caller supplies a reference THEN check live capability and applicable Link grant
       before app lookup. Share parsing across ordinary and locking reads. Missing or foreign
       targets are `not_found` (404); invalid shapes are `invalid`; DB faults are internal.
-- [ ] WHEN two apps match one path in this org THEN return `invalid` (400) with a numeric ID
+- [x] WHEN two apps match one path in this org THEN return `invalid` (400) with a numeric ID
       hint before effects including Deploy and Stop. Replace first-match lookup with the exact
       SQL snapshot; retain locked target and rename checks. IDs still select each app separately.
-- [ ] WHEN any suffix is an app name THEN bare GET means status; only a complete ID or triple
+- [x] WHEN any suffix is an app name THEN bare GET means status; only a complete ID or triple
       plus a suffix selects an action by method. Preserve trailing slashes and wrong-method
       denials. Decode REST path segments once, whether chi used RawPath or Path; reject encoded
       separators (`%2F`/`%2f`), not literal `%2F` sent as `%252F`. MCP names stay literal;
       do not path-decode the already parsed `backups?app=` query again.
-- [ ] WHEN CLI sends a path THEN escape each segment including literal `.` and `..` without
+- [x] WHEN CLI sends a path THEN escape each segment including literal `.` and `..` without
       cleaning or retargeting. Keep old-server detection distinct from ambiguity. Fix `apps`
       hints and `init` first-match selection; never save an ambiguous path for a chosen ID.
       Document ID fallback and escaping in the matrix, internals, both guides and skill.
@@ -88,6 +88,19 @@ Give every existing app operation the same numeric ID or exact, unambiguous
 
 No schema, naming bans, new routes, permissions or CLI commands. No `internal/api` import
 in CLI production code. Keep fixed REST Deploy restricted; no new fixed tools or writes.
+
+## Scope notes
+
+- `internal/krillcli/deployflow/up.go:163` still prints legacy verb-name advice on a missing
+  deployment target. That message and its dedicated test are outside `touches`; `apps` and
+  `init` use the current rules.
+- `internal/krillcli/cli/root.go:276` treats an empty positional argument like an omitted
+  one when `krill.yaml` supplies a default. This happens before client validation and is
+  outside `touches`; empty segments in a supplied path are rejected.
+- `internal/server/api_diagnostics.go:186` uses `URL.Query().Get("app")`. An empty or
+  undecodable query value can look like an omitted filter before the service receives it.
+  That adapter is outside `touches`. The shared resolver checks every nonempty decoded app
+  filter without a second unescape. CLI refuses an explicitly empty `--app`.
 
 ## Context
 

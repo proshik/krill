@@ -2,6 +2,8 @@ package cli
 
 import (
 	"errors"
+	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -23,9 +25,11 @@ func TestYamlScalarSurvivesFreeTextNames(t *testing.T) {
 		"# hash/production/bot",
 		"{brace}/production/bot",
 		"tab\there/production/bot",
+		"Ops\r  EU/prod/logs",
+		"Ops\u0085  EU/prod/logs",
 		"17",
 	} {
-		doc := "app: " + yamlScalar(path) + "\n"
+		doc := renderConfig(path, "nginx")
 		var out struct {
 			App string `yaml:"app"`
 		}
@@ -35,6 +39,44 @@ func TestYamlScalarSurvivesFreeTextNames(t *testing.T) {
 		if out.App != path {
 			t.Fatalf("round trip of %q gave %q (document %q)", path, out.App, doc)
 		}
+	}
+}
+
+func TestInitAppReferenceCompatibility(t *testing.T) {
+	for _, tc := range []struct{ server, path, want string }{
+		{"legacy", "Proj/prod/logs", "17"},
+		{"legacy", "Proj/prod/web", "Proj/prod/web"},
+		{"legacy", "./prod/web", "17"},
+		{"exact", "Proj/prod/logs", "Proj/prod/logs"},
+	} {
+		t.Run(tc.server+"/"+tc.path, func(t *testing.T) {
+			h := func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/apps":
+					writeJSON(w, 200, `[{"id":17,"path":"`+tc.path+`","image":"nginx","source_type":"image"}]`)
+				case "/api/v1/whoami":
+					if tc.server == "exact" {
+						w.Header().Set("Krill-App-References", "exact")
+					}
+					writeJSON(w, 200, currentWhoami)
+				default:
+					t.Errorf("unexpected request: %s", r.URL.Path)
+				}
+			}
+			code, listing, stderr, _ := runCLI(t, h, "apps")
+			if code != 0 || strings.Contains(listing, "numeric id 17") != (tc.want == "17") {
+				t.Errorf("apps: %d %s %s", code, listing, stderr)
+			}
+			code, _, stderr, _ = runCLI(t, h, "init", "--app", tc.path)
+			if code != 0 {
+				t.Fatalf("init: %d %s", code, stderr)
+			}
+			data, err := os.ReadFile("krill.yaml")
+			var cfg struct{ App string }
+			if err != nil || yaml.Unmarshal(data, &cfg) != nil || cfg.App != tc.want {
+				t.Fatalf("saved %q, want %q: %v", cfg.App, tc.want, err)
+			}
+		})
 	}
 }
 

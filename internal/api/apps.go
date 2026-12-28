@@ -39,7 +39,7 @@ type InstanceInfo struct {
 // AppSummary is the list-view shape of one application.
 type AppSummary struct {
 	ID         int64    `json:"id"`
-	Path       string   `json:"path"` // project/env/app — what agents should pass back
+	Path       string   `json:"path"` // project/env/app display path; use ID if ambiguous
 	Name       string   `json:"name"`
 	SourceType string   `json:"source_type"` // image | dockerfile
 	Image      string   `json:"image,omitempty"`
@@ -136,9 +136,7 @@ func publicBaseURL(raw string) string {
 }
 
 // appRow is one application together with the project/environment names that
-// make up its display path. listAppsRaw assembles these batched, so both
-// resolveApp's path lookup and ListApps share the same O(1)-query walk of the
-// org instead of querying per project/environment.
+// make up its display path. Display paths need not be unique.
 type appRow struct {
 	App         db.Application
 	ProjectName string

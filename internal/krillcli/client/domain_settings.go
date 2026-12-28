@@ -32,7 +32,7 @@ func (c *Client) DomainSettings(ctx context.Context, ref, host string) (DomainSe
 
 func (c *Client) SetDomain(ctx context.Context, ref string, in DomainChange) (DomainSettings, error) {
 	var out DomainSettings
-	err := c.do(ctx, http.MethodPut, appPath(ref, "domain-settings"), in, &out)
+	err := c.doApp(ctx, http.MethodPut, ref, "domain-settings", nil, in, &out)
 	return out, c.domainRouteError(ctx, err)
 }
 

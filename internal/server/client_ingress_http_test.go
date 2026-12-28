@@ -169,6 +169,9 @@ func TestInstalledIngressAgentDraftAndLockedMutations(t *testing.T) {
 		{"POST", path + "/deploy", `{"tag":"next"}`, foreign, 404, "not_found"},
 		{"POST", path + "/deploy", `{"tag":"next"}`, fx.token, 200, ""},
 		{"POST", path + "/stop", `{}`, fx.token, 423, "ingress_gateway_locked"},
+		{"POST", path + "/%73top", `{}`, fx.token, 423, "ingress_gateway_locked"},
+		{"POST", path + "%2fdeploy", `{"tag":"next"}`, fx.token, 423, "ingress_gateway_locked"},
+		{"GET", path + "/%6cink", "", fx.token, 404, ""},
 		{"POST", path + "/apply-settings", `{}`, fx.token, 423, "ingress_gateway_locked"},
 		{"POST", "/api/v1/state-backup/runs", `{}`, fx.token, 423, "ingress_gateway_locked"},
 	} {

@@ -23,8 +23,7 @@ func TestSplitAppRefRefShapedVerbs(t *testing.T) {
 		// path-form status route: what precedes the word is not a reference.
 		{"acme/production/config", "acme/production/config", ""},
 		{"acme/production/domain-status", "acme/production/domain-status", ""},
-		// The older verbs keep their behavior.
-		{"acme/production/deploy", "acme/production", "deploy"},
+		{"acme/production/deploy", "acme/production/deploy", ""},
 	}
 	for _, tc := range cases {
 		ref, verb := server.SplitAppRef(tc.in)

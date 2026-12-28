@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/proshik/krill/internal/api"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/docker"
@@ -121,6 +124,185 @@ func TestKrillCLISurface(t *testing.T) {
 		}
 		return stdout.Bytes()
 	}
+
+	t.Run("literal application references", func(t *testing.T) {
+		f := runtimeServer(t)
+		ctx := t.Context()
+		session, err := mcp.NewClient(&mcp.Implementation{Name: "refs", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint: f.URL + "/mcp", DisableStandaloneSSE: true, HTTPClient: &http.Client{Transport: releaseTokenTransport(f.operator)},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		call := func(tool, ref string) []byte {
+			t.Helper()
+			res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: map[string]string{"app": ref}})
+			if err != nil || res.IsError || len(res.Content) != 1 {
+				t.Fatalf("%s %q: %v", tool, ref, err)
+			}
+			return []byte(res.Content[0].(*mcp.TextContent).Text)
+		}
+		chain, err := f.q.GetApplicationChain(ctx, f.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(ref string) {
+			t.Helper()
+			for _, data := range [][]byte{call("krill_app_status", ref), run(t, f.URL, f.write, "", 0, "status", ref)} {
+				var status api.AppStatus
+				if json.Unmarshal(data, &status) != nil || status.ID != f.id || status.Path != ref && ref != i64(f.id) {
+					t.Fatalf("wrong target for %q: %d %q", ref, status.ID, status.Path)
+				}
+			}
+		}
+		check(i64(f.id))
+		for name := range strings.FieldsSeq("logs env deployments deploy rebuild reload stop domains db-links config domain-status link egress volumes ports healthcheck resources placement env-batch domain-settings apply-settings rollback") {
+			if _, err := f.pool.Exec(ctx, `UPDATE applications SET name=$1 WHERE id=$2`, name, f.id); err != nil {
+				t.Fatal(err)
+			}
+			check("Proj/production/" + name)
+		}
+		if err := org.NewService(f.q).RenameProject(ctx, chain.ProjectID, "."); err != nil {
+			t.Fatal(err)
+		}
+		read := issueAPIToken(t, f.q, f.uid, f.orgID, api.LevelRead)
+		run(t, f.URL, read, "", 6, "stop", "./production/missing")
+		run(t, f.URL, f.write, "", 6, "placement", "./production/missing")
+		seedBackupsOfEachKind(t, f.q, f.orgID, f.id)
+		for _, name := range []string{".", "..", "%2F", "Ops + café%2F;?#", " Ops"} {
+			if err := f.q.UpdateProjectName(ctx, db.UpdateProjectNameParams{ID: chain.ProjectID, Name: name}); err != nil {
+				t.Fatal(err)
+			}
+			ref := name + "/production/rollback"
+			check(ref)
+			for _, data := range [][]byte{call("krill_list_backups", ref), run(t, f.URL, f.write, "", 0, "backups", "--app", ref)} {
+				var backups []api.BackupInfo
+				if json.Unmarshal(data, &backups) != nil || len(backups) != 1 || backups[0].Kind != "volume" {
+					t.Fatalf("wrong backup filter for %q", ref)
+				}
+			}
+			run(t, f.URL, f.write, "", 0, "env", "set", "MODE=ok", ref)
+		}
+	})
+
+	t.Run("ambiguous application references", func(t *testing.T) {
+		eng := &resolvingEngine{}
+		f := placementServer(t, eng)
+		ctx := t.Context()
+		orgs := org.NewService(f.q)
+		other, err := orgs.CreateOrg(ctx, f.uid, "Foreign")
+		if err != nil {
+			t.Fatal(err)
+		}
+		foreign := seedLookalike(t, f.q, other.ID, f.id, "foreign")
+		const ref = "Proj/production/web"
+		e := &linkEnv{h: f.Config.Handler}
+		call := linkMCP(t, e, f.operator)
+		checkID := func(arg string, want int64) {
+			t.Helper()
+			text, failed := call("krill_app_status", `{"app":"`+arg+`"}`)
+			for _, data := range [][]byte{[]byte(text), run(t, f.URL, f.write, "", 0, "status", arg)} {
+				var st api.AppStatus
+				if failed || json.Unmarshal(data, &st) != nil || st.ID != want {
+					t.Fatalf("%s: expected app %d", arg, want)
+				}
+			}
+		}
+		checkID(ref, f.id)
+		for _, malformed := range []string{"Proj//web", "/production/web", "Proj/production/web/stop"} {
+			if text, failed := call("krill_stop", `{"app":"`+malformed+`"}`); !failed || !strings.HasPrefix(text, "invalid:") {
+				t.Fatalf("MCP accepted malformed reference %q: %s", malformed, text)
+			}
+			run(t, f.URL, f.write, "", 2, "stop", malformed)
+		}
+		second := seedLookalike(t, f.q, f.orgID, f.id, "second")
+		checkID(i64(f.id), f.id)
+		checkID(i64(second), second)
+		run(t, f.URL, f.write, "", 2, "status", i64(foreign))
+		before, err := f.q.GetApplication(ctx, f.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, op := range []struct{ method, path, tool, body string }{
+			{"GET", "/apps/" + ref, "krill_app_status", `{}`},
+			{"GET", "/apps/" + ref + "/config", "krill_app_config", `{}`},
+			{"GET", "/backups?app=" + ref, "krill_list_backups", `{}`},
+			{"POST", "/apps/" + ref + "/deploy", "krill_deploy", `{"tag":"wrong"}`},
+			{"POST", "/apps/" + ref + "/stop", "krill_stop", `{}`},
+			{"POST", "/apps/" + ref + "/env", "krill_set_env", `{"key":"MODE","value":"wrong"}`},
+			{"POST", "/apps/" + ref + "/domains", "krill_add_domain", `{"host":"new.example.test"}`},
+			{"POST", "/apps/" + ref + "/db-links", "krill_link_database", `{"var":"DB_URL","server":"cache"}`},
+			{"GET", "/apps/" + ref + "/placement", "krill_app_placement", `{}`},
+			{"PUT", "/apps/" + ref + "/resources", "krill_set_resources", draft("rev", `"replicas":3`)},
+		} {
+			w := linkREST(e, f.operator, op.method, op.path, op.body)
+			args := `{"app":"` + ref + `"` + strings.Replace(op.body, "{", ",", 1)
+			if op.body == `{}` {
+				args = `{"app":"` + ref + `"}`
+			}
+			text, failed := call(op.tool, args)
+			if w.Code != 400 || !strings.Contains(w.Body.String(), "numeric") || !failed || !strings.HasPrefix(text, "invalid:") || !strings.Contains(text, "numeric") {
+				t.Fatalf("%s: expected ambiguity with ID hint, REST %d, MCP %s", op.tool, w.Code, text)
+			}
+			assertAPIErrorCode(t, w, "invalid")
+		}
+		for _, cmd := range [][]string{{"config", ref}, {"stop", ref}, {"env", "set", "MODE=wrong", ref}, {"backups", "--app", ref}, {"init", "--app", ref}} {
+			run(t, f.URL, f.write, "", 2, cmd...)
+		}
+		if deploys, scales := eng.counts(); deploys != 0 || scales != 0 {
+			t.Fatal("ambiguous service write")
+		}
+		for _, id := range []int64{f.id, second, foreign} {
+			a, err := f.q.GetApplication(ctx, id)
+			if err != nil || a.EnvText != "" || id == f.id && a.Tag != before.Tag || id != f.id && a.Tag != "stable" {
+				t.Fatal("changed target", id, err)
+			}
+			if rows, err := f.q.ListDeploymentsByApplication(ctx, id); err != nil || len(rows) != 0 {
+				t.Fatal("queued deployment", id, err)
+			}
+		}
+		listing := string(run(t, f.URL, f.write, "", 0, "--json=false", "apps"))
+		if !strings.Contains(listing, "numeric id "+i64(f.id)) || !strings.Contains(listing, "numeric id "+i64(second)) {
+			t.Fatal("missing numeric id hints for duplicate paths")
+		}
+		run(t, f.URL, f.write, "", 0, "init", "--app", i64(second))
+		var selected api.AppStatus
+		if json.Unmarshal(run(t, f.URL, f.write, "", 0, "status"), &selected) != nil || selected.ID != second {
+			t.Fatal("chosen ID was not pinned")
+		}
+		if err := os.Remove(filepath.Join(dir, "krill.yaml")); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("application lookup DB failure", func(t *testing.T) {
+		f := runtimeServer(t)
+		e := &linkEnv{h: f.Config.Handler}
+		id := i64(f.id)
+		call := linkMCP(t, e, f.operator)
+		if _, err := f.pool.Exec(t.Context(), `ALTER TABLE applications RENAME TO unavailable_apps`); err != nil {
+			t.Fatal(err)
+		}
+		for _, ref := range []string{id, "Proj/production/web"} {
+			for _, op := range []struct{ method, suffix, body string }{
+				{"GET", "", ""}, {"GET", "/config", ""}, {"GET", "/placement", ""},
+				{"PUT", "/healthcheck", draft("rev", `"command":"check"`)},
+				{"PUT", "/resources", draft("rev", `"replicas":2`)},
+			} {
+				w := linkREST(e, f.operator, op.method, "/apps/"+ref+op.suffix, op.body)
+				if w.Code != 500 {
+					t.Errorf("%s%s: expected internal error, got %d", ref, op.suffix, w.Code)
+					continue
+				}
+				assertAPIErrorCode(t, w, "internal")
+			}
+			if text, failed := call("krill_app_status", `{"app":"`+ref+`"}`); !failed || !strings.HasPrefix(text, "internal error,") {
+				t.Errorf("%s: expected private MCP error", ref)
+			}
+			run(t, f.URL, f.write, "", 1, "status", ref)
+		}
+	})
 
 	t.Run("instance reads and live roles", func(t *testing.T) {
 		e := newLinkServer(t, "192.0.2.10", func(s *server.Server, e *linkEnv) {

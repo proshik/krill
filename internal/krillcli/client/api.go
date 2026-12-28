@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -31,7 +32,10 @@ func (c *Client) ListApps(ctx context.Context) ([]App, error) {
 // AppStatus returns one application's live status.
 func (c *Client) AppStatus(ctx context.Context, ref string) (AppStatus, error) {
 	var out AppStatus
-	err := c.do(ctx, http.MethodGet, appPath(ref, ""), nil, &out)
+	err := c.doApp(ctx, http.MethodGet, ref, "", nil, nil, &out)
+	if err == nil && strings.Contains(ref, "/") && out.Path != ref {
+		return AppStatus{}, &UsageError{Err: fmt.Errorf("server returned a different application path; verify the numeric application id")}
+	}
 	return out, err
 }
 
@@ -72,7 +76,7 @@ func (c *Client) Logs(ctx context.Context, ref string, lq LogsQuery) ([]LogLine,
 	setNonEmpty(q, "until", lq.Until)
 	setNonEmpty(q, "contains", lq.Contains)
 	var out []LogLine
-	err := c.do(ctx, http.MethodGet, withQuery(appPath(ref, "logs"), q), nil, &out)
+	err := c.doApp(ctx, http.MethodGet, ref, "logs", q, nil, &out)
 	return out, err
 }
 
@@ -102,8 +106,12 @@ func (c *Client) WaitLog(ctx context.Context, ref, text string, tail int, timeou
 		q.Set("timeout", strconv.Itoa(ceilSeconds(timeout)))
 		wait = timeout
 	}
+	path, err := c.appPath(ctx, ref, "logs")
+	if err != nil {
+		return LogWaitResult{}, err
+	}
 	var raw json.RawMessage
-	if err := c.doLong(ctx, wait, http.MethodGet, withQuery(appPath(ref, "logs"), q), nil, &raw); err != nil {
+	if err := c.doLong(ctx, wait, http.MethodGet, withQuery(path, q), nil, &raw); err != nil {
 		return LogWaitResult{}, err
 	}
 	if b := bytes.TrimSpace(raw); len(b) > 0 && b[0] == '[' {
@@ -118,12 +126,12 @@ func (c *Client) WaitLog(ctx context.Context, ref, text string, tail int, timeou
 
 // Deployments returns the deploy history, newest first.
 func (c *Client) Deployments(ctx context.Context, ref string, limit int) ([]Deployment, error) {
-	p := appPath(ref, "deployments")
+	q := url.Values{}
 	if limit > 0 {
-		p += "?limit=" + strconv.Itoa(limit)
+		q.Set("limit", strconv.Itoa(limit))
 	}
 	var out []Deployment
-	err := c.do(ctx, http.MethodGet, p, nil, &out)
+	err := c.doApp(ctx, http.MethodGet, ref, "deployments", q, nil, &out)
 	return out, err
 }
 
@@ -173,6 +181,14 @@ type BackupFilter struct {
 // Backups lists the organization's configured backups.
 func (c *Client) Backups(ctx context.Context, f BackupFilter) ([]BackupInfo, error) {
 	q := url.Values{}
+	if f.App != "" && !WellFormedRef(f.App) {
+		return nil, &UsageError{Err: fmt.Errorf("expected a numeric application id or project/environment/app")}
+	}
+	if strings.TrimSpace(f.App) != f.App {
+		if err := c.requireExactRefs(ctx); err != nil {
+			return nil, err
+		}
+	}
 	setNonEmpty(q, "app", f.App)
 	setNonEmpty(q, "environment", f.Environment)
 	var out []BackupInfo
@@ -192,7 +208,7 @@ func (c *Client) RunBackup(ctx context.Context, kind string, id int64) (BackupSt
 // Env returns variable names and their source. Values are never returned.
 func (c *Client) Env(ctx context.Context, ref string) ([]EnvKey, error) {
 	var out []EnvKey
-	err := c.do(ctx, http.MethodGet, appPath(ref, "env"), nil, &out)
+	err := c.doApp(ctx, http.MethodGet, ref, "env", nil, nil, &out)
 	return out, err
 }
 
@@ -209,25 +225,25 @@ func (c *Client) Deploy(ctx context.Context, ref, tag string) (Accepted, error) 
 		body["tag"] = tag
 	}
 	var out Accepted
-	err := c.do(ctx, http.MethodPost, appPath(ref, "deploy"), body, &out)
+	err := c.doApp(ctx, http.MethodPost, ref, "deploy", nil, body, &out)
 	return out, err
 }
 
 // Rebuild forces a no-cache build of a dockerfile app.
 func (c *Client) Rebuild(ctx context.Context, ref string) (Accepted, error) {
 	var out Accepted
-	err := c.do(ctx, http.MethodPost, appPath(ref, "rebuild"), map[string]string{}, &out)
+	err := c.doApp(ctx, http.MethodPost, ref, "rebuild", nil, map[string]string{}, &out)
 	return out, err
 }
 
 // Reload restarts the running tasks in place.
 func (c *Client) Reload(ctx context.Context, ref string) error {
-	return c.do(ctx, http.MethodPost, appPath(ref, "reload"), map[string]string{}, nil)
+	return c.doApp(ctx, http.MethodPost, ref, "reload", nil, map[string]string{}, nil)
 }
 
 // Stop scales the application to zero replicas. Deploy brings it back.
 func (c *Client) Stop(ctx context.Context, ref string) error {
-	return c.do(ctx, http.MethodPost, appPath(ref, "stop"), map[string]string{}, nil)
+	return c.doApp(ctx, http.MethodPost, ref, "stop", nil, map[string]string{}, nil)
 }
 
 // SetEnv sets or removes one variable. It does NOT restart anything: the
@@ -239,7 +255,7 @@ func (c *Client) SetEnv(ctx context.Context, ref, key, value string, remove bool
 	} else {
 		body["value"] = value
 	}
-	return c.do(ctx, http.MethodPost, appPath(ref, "env"), body, nil)
+	return c.doApp(ctx, http.MethodPost, ref, "env", nil, body, nil)
 }
 
 func setNonEmpty(q url.Values, key, v string) {

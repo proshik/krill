@@ -235,6 +235,8 @@ func TestLinkAgentAppRoutesAreScopedAndDoNotStealAppNames(t *testing.T) {
 		want                      int
 	}{
 		{read, "GET", ref + "/link", "", 404}, {write, "PUT", ref + "/egress", `{"destinations":[]}`, 404},
+		{read, "PUT", ref + "/egress", `{"destinations":[]}`, 403},
+		{read, "PUT", "/apps/999999/egress", `{"destinations":[]}`, 403},
 	} {
 		if rec := linkREST(e, tc.token, tc.method, tc.path, tc.body); rec.Code != tc.want {
 			t.Errorf("%s %s: got %d want %d", tc.method, tc.path, rec.Code, tc.want)
@@ -272,6 +274,39 @@ func TestLinkAgentAppRoutesAreScopedAndDoNotStealAppNames(t *testing.T) {
 	} {
 		if _, failed := tc.call(tc.tool, tc.args); failed {
 			t.Errorf("%s refused a granted org", tc.tool)
+		}
+	}
+	var first int64
+	if err := e.pool.QueryRow(t.Context(), `SELECT id FROM applications WHERE environment_id=$1 AND name='link'`, env.ID).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	second := seedLookalike(t, e.q, orgID, first, "duplicate")
+	if _, err := e.pool.Exec(t.Context(), `INSERT INTO app_link_destinations(application_id,host,port) VALUES ($1,'api.example.test',443),($2,'api.example.test',443)`, first, second); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		token  string
+		call   func(string, string) (string, bool)
+		status int
+		code   string
+	}{
+		{read, readTool, 403, "forbidden"}, {write, writeTool, 400, "invalid"}, {write, writeTool, 404, "not_found"},
+	} {
+		if tc.status == 404 {
+			if err := e.link.SetGrant(t.Context(), orgID, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w := linkREST(e, tc.token, "PUT", ref+"/egress", `{"destinations":[]}`)
+		text, failed := tc.call("krill_app_set_egress", `{"app":"project/prod/link","destinations":[]}`)
+		if w.Code != tc.status || !failed || !strings.HasPrefix(text, tc.code+":") {
+			t.Errorf("duplicate egress: HTTP %d, MCP %s, want %s", w.Code, text, tc.code)
+		}
+		assertAPIErrorCode(t, w, tc.code)
+	}
+	for _, id := range []int64{first, second} {
+		if len(savedDests(t, e, id)) != 1 {
+			t.Fatal("refusal changed the selection")
 		}
 	}
 }

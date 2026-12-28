@@ -6,25 +6,24 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"path"
 	"unicode/utf8"
 )
 
 func (c *Client) SaveResources(ctx context.Context, ref string, raw []byte) (RuntimeSaved, error) {
 	var out RuntimeSaved
-	if !WellFormedRef(ref) || path.Clean(ref) != ref || path.Clean("/"+ref) != "/"+ref {
-		return out, &UsageError{Err: errors.New("APP must be an ID or project/environment/app")}
-	}
 	if len(raw) > RuntimeBodyLimit || !utf8.Valid(raw) || !json.Valid(raw) {
 		return out, &UsageError{Err: errors.New("expected JSON on stdin (64 KiB maximum)")}
 	}
 	// Keep duplicate fields intact for the strict decoder. Do not echo proxy errors.
-	err := c.do(ctx, http.MethodPut, appPath(ref, "resources"), json.RawMessage(raw), &out)
+	err := c.doApp(ctx, http.MethodPut, ref, "resources", nil, json.RawMessage(raw), &out)
+	if _, ok := errors.AsType[*UsageError](err); ok {
+		return out, err
+	}
 	if ae, ok := errors.AsType[*APIError](err); ok {
 		msg := "resource settings request refused"
 		switch ae.HTTPStatus {
 		case 400:
-			msg = "invalid resource settings or missing expected_revision"
+			msg = "invalid resource settings, revision or app path; use the numeric application id if ambiguous"
 		case 401, 403:
 			msg = "live operator rights required"
 		case 404:
