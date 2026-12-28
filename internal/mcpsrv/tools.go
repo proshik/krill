@@ -168,6 +168,10 @@ var toolRegistrations = []toolRegistration{
 	{toolAddDomain, registerAddDomain},
 	{toolLinkDatabase, registerLinkDatabase},
 	{toolAppConfig, registerAppConfig},
+	runtimeTool[volumeArgs]("krill_set_volume", "volumes", "Operator: add a named volume (mount_path, optional owner), set action owner (empty clears), or detach by name without destroying data. Backup schedules block detach."),
+	runtimeTool[portArgs]("krill_set_port", "ports", "Operator: add or remove a raw published host_port and protocol (tcp/udp). Include container_port only for add. Bypasses Traefik."),
+	runtimeTool[healthArgs]("krill_set_healthcheck", "healthcheck", "Operator: patch the container healthcheck. Omit command to preserve it, or send only an empty command to remove the override. Never put secrets in tool arguments."),
+	runtimeTool[batchArgs]("krill_batch_env", "env-batch", "Write: atomically edit 1-128 distinct literal keys with value or remove:true. Use protected REST or CLI stdin for sensitive input, not a model transcript."),
 	{toolListBackups, registerListBackups},
 	{toolBackupNow, registerBackupNow},
 	{toolDomainStatus, registerDomainStatus},
@@ -626,7 +630,7 @@ func registerLinkDatabase(srv *mcp.Server, svc *api.Service) {
 func registerAppConfig(srv *mcp.Server, svc *api.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        toolAppConfig,
-		Description: "Report an application's saved settings without secrets: source (image and tag, or git repository, branch and Dockerfile path), resources and placement, healthcheck timing (not its command), ports, volumes, domains with their routing and protection kinds, database/server/bucket links by variable, and which settings sections are saved but not applied yet (pending). Never env values, commands, passwords or tokens.",
+		Description: "Report an application's saved settings without secrets: source (image and tag, or git repository, branch and Dockerfile path), resources and placement, healthcheck timing (not its command), ports, volumes and owners, runtime revision when available, domains with their routing and protection kinds, database/server/bucket links by variable, and which settings sections are saved but not applied yet (pending). Never env values, commands, passwords or tokens.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in appRefArgs) (*mcp.CallToolResult, any, error) {
 		ctx, id, errRes := callerIdentity(ctx, req)
 		if errRes != nil {

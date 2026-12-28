@@ -23,7 +23,10 @@
 package mcpsrv
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -31,6 +34,7 @@ import (
 
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/proshik/krill/internal/api"
@@ -141,6 +145,9 @@ func newServer(sessionTimeout time.Duration, register func(*mcp.Server)) *Server
 		AllowMissingExpiration: true,
 	})(sdk)
 	s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w = safeRPCWriter{w}
+		}
 		if _, ok := api.IdentityFrom(r.Context()); ok {
 			bound.ServeHTTP(w, r)
 			return
@@ -148,6 +155,73 @@ func newServer(sessionTimeout time.Duration, register func(*mcp.Server)) *Server
 		sdk.ServeHTTP(w, r)
 	})
 	return s
+}
+
+// The SDK quotes the entire params object on decoding errors, before any
+// tool or receiving middleware runs. The SDK writes one complete JSON-RPC
+// response, legacy batch or SSE frame per Write. Tool errors are results.
+type safeRPCWriter struct{ http.ResponseWriter }
+
+func (w safeRPCWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w safeRPCWriter) Write(data []byte) (int, error) {
+	n := len(data)
+	if bytes.HasPrefix(data, []byte("malformed payload:")) {
+		data = []byte("malformed payload\n")
+	} else if bytes.Contains(data, []byte(`"error"`)) {
+		var err error
+		data, err = redactRPCError(data)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if _, err := w.ResponseWriter.Write(data); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func redactRPCError(data json.RawMessage) (json.RawMessage, error) {
+	// subscriptions/listen forces SSE for the entire legacy batch, even
+	// when the handler is configured with JSONResponse.
+	if bytes.HasPrefix(data, []byte("event: ")) {
+		prefix, payload, ok := bytes.Cut(data, []byte("\ndata: "))
+		if !ok || !json.Valid(payload) {
+			return nil, errors.New("invalid MCP event")
+		}
+		msg, err := redactRPCError(bytes.TrimSpace(payload))
+		if err != nil {
+			return nil, err
+		}
+		return bytes.Join([][]byte{prefix, []byte("\ndata: "), msg, []byte("\n\n")}, nil), nil
+	}
+	if data[0] == '[' {
+		var batch []json.RawMessage
+		if err := json.Unmarshal(data, &batch); err != nil {
+			return nil, err
+		}
+		for i, msg := range batch {
+			var err error
+			batch[i], err = redactRPCError(msg)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return json.Marshal(batch)
+	}
+	var msg struct {
+		ID      json.RawMessage `json:"id"`
+		Version string          `json:"jsonrpc"`
+		Error   *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(data, &msg) != nil || msg.Error == nil || (msg.Error.Code != jsonrpc.CodeInvalidParams && msg.Error.Code != 0) {
+		return data, nil
+	}
+	msg.Error.Message = "invalid MCP parameters"
+	return json.Marshal(msg)
 }
 
 // Keys of the auth.TokenInfo.Extra map bindSession fills in.

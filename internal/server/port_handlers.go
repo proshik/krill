@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/proshik/krill/internal/api"
+	"github.com/proshik/krill/internal/appmetrics"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/web/i18n"
 )
@@ -19,7 +21,7 @@ func (s *Server) addAppPort(w http.ResponseWriter, r *http.Request) {
 	}
 	hostPort, herr := strconv.Atoi(r.FormValue("host_port"))
 	containerPort, cerr := strconv.Atoi(r.FormValue("container_port"))
-	if herr != nil || cerr != nil || hostPort < 1 || hostPort > 65535 || containerPort < 1 || containerPort > 65535 {
+	if herr != nil || cerr != nil || !appmetrics.ValidPort(hostPort) || !appmetrics.ValidPort(containerPort) {
 		s.flashErrT(w, r, "flash.err.invalid_port")
 		return
 	}
@@ -31,45 +33,20 @@ func (s *Server) addAppPort(w http.ResponseWriter, r *http.Request) {
 		s.flashErrT(w, r, "flash.err.invalid_protocol")
 		return
 	}
-	if protocol == "tcp" {
-		n, err := s.q.CountMetricsEndpointsByPort(r.Context(), db.CountMetricsEndpointsByPortParams{ApplicationID: c.App.ID, Port: int32(containerPort)})
-		if err != nil {
-			s.metricsFailure(w, r, err)
-			return
-		}
-		if n > 0 {
+	params := db.CreateAppPortParams{ApplicationID: c.App.ID, HostPort: int32(hostPort), ContainerPort: int32(containerPort), Protocol: protocol}
+	if err := api.CheckPublishedPort(r.Context(), s.q, params); err != nil {
+		switch err {
+		case api.ErrMetricsPort:
 			s.flashErr(w, r, i18n.Tf(r.Context(), "flash.err.metrics_port_published", containerPort))
-			return
-		}
-	}
-	// Conflict: another app already publishes this host port on the same protocol.
-	if n, err := s.q.CountAppPortsByHostPort(r.Context(), db.CountAppPortsByHostPortParams{
-		HostPort: int32(hostPort), Protocol: protocol,
-	}); err != nil {
-		logFrom(r).Error("addAppPort: count app ports failed", "err", err, "app_id", c.App.ID)
-		s.flashErrT(w, r, "flash.err.internal")
-		return
-	} else if n > 0 {
-		s.flashErrT(w, r, "flash.err.port_in_use")
-		return
-	}
-	// Cross-check against managed-DB external ports (those are TCP host ports).
-	if protocol == "tcp" {
-		hp := int32(hostPort)
-		n, err := s.q.CountDBInstancesByExternalPort(r.Context(), &hp)
-		if err != nil {
-			logFrom(r).Error("addAppPort: count db external ports failed", "err", err, "app_id", c.App.ID)
-			s.flashErrT(w, r, "flash.err.internal")
-			return
-		}
-		if n > 0 {
+		case api.ErrPublishedPort:
 			s.flashErrT(w, r, "flash.err.port_in_use")
-			return
+		default:
+			logFrom(r).Error("check published port failed", "err", err, "app_id", c.App.ID)
+			s.flashErrT(w, r, "flash.err.internal")
 		}
+		return
 	}
-	if _, err := s.q.CreateAppPort(r.Context(), db.CreateAppPortParams{
-		ApplicationID: c.App.ID, HostPort: int32(hostPort), ContainerPort: int32(containerPort), Protocol: protocol,
-	}); err != nil {
+	if _, err := s.q.CreateAppPort(r.Context(), params); err != nil {
 		logFrom(r).Error("addAppPort: create failed", "err", err, "app_id", c.App.ID)
 		s.flashErrT(w, r, "flash.err.port_in_use")
 		return

@@ -81,7 +81,8 @@ Apple-silicon laptop and deployed to an amd64 server loads fine and dies on star
 ## Commands
 
 `deploy` (alias `up`) · `init` · `login` · `context [use|rm]` · `whoami` · `apps` · `status` ·
-`config` · `domains` · `logs` · `deployments` · `deployment ID [--watch]` · `env [set|rm]` ·
+`config` · `set-volume` · `set-port` · `set-healthcheck` · `domains` · `logs` ·
+`deployments` · `deployment ID [--watch]` · `env [set|rm|batch]` ·
 `backups [run]` · `stop` · `reload` · `rebuild` · `version` · `completion`
 
 Every command takes `-c/--context NAME` (which stored login to use) and `--json`. With `--json`,
@@ -121,6 +122,32 @@ request the watch stops asking the server to hold and polls instead.
 `logs --since/--until/--contains` and `logs --wait-for` exit `2` saying the server needs an
 update — they never print a plausible answer the server did not actually filter.
 
+### Save a runtime draft
+
+Run `krill-cli -c NAME --json config APP` first. Check the target and put its
+`revision` into `expected_revision` in the [REST request](agent-api.md#save-runtime-settings).
+Pass that JSON on stdin, without an `app` field. These commands require an
+explicit APP, need no local project or Docker, and print `{id,revision}` as JSON:
+
+| Command | Access | Body |
+|---|---|---|
+| `set-volume APP` | operator | `action` (`add`, `owner`, `detach`), `name`, mount path or owner as applicable |
+| `set-port APP` | operator | `action` (`add`, `remove`), `host_port`, `protocol`; `container_port` on add |
+| `set-healthcheck APP` | operator | Only the fields to change. Omit `command` to keep it. |
+| `env batch APP` | write | `edits` array of literal sets and removals, all or none |
+
+For example, with a protected request file outside the repository:
+
+```sh
+krill-cli -c prod env batch acme/production/bot < "$REQUEST_FILE"
+```
+
+Never put commands or secret values in argv. Prefer `env batch` even for one
+secret; legacy `env set` takes its value on the command line. No draft command
+deploys. Inspect `config` and `pending` before applying separately. If `revision`
+is missing, stop. On conflict (exit 3) or loss of contact re-read before deciding;
+never automatically renew a revision or split a batch into single writes.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -128,7 +155,7 @@ update — they never print a plausible answer the server did not actually filte
 | `0` | ok; for `logs --wait-for`, the line was seen; for `backups run --wait`, this run succeeded |
 | `1` | the deployment failed; `backups run --wait`: this run failed or recorded nothing; also an unexpected error |
 | `2` | configuration or arguments — a bad flag, a missing or ill-formed app, a contradictory filter, or a Krill too old for the command. Nothing was attempted |
-| `3` | another deploy was in flight (`--no-wait-for-lock`), or a backup of that one is already running |
+| `3` | runtime draft conflict, another deploy was in flight (`--no-wait-for-lock`), or a backup of that one is already running |
 | `4` | stopped waiting and the outcome is unknown: a watch timed out (or lost the server); `logs --wait-for` did not see the line (timeout, the log ended, or a broken live read — no proof it never came); `backups run --wait` timed out or a later run overwrote the result |
 | `5` | deployed but not running |
 | `6` | authentication — the token was rejected or lacks the level |

@@ -72,6 +72,30 @@ Deploy/Reload/Rebuild/Stop (and Apply settings, see [above](#saved-settings-that
 
 nullable `applications` columns `memory_limit`/`cpu_limit`/`replicas`/`restart_condition`/`restart_max_attempts`/`healthcheck_*`; human units (`256m`/`0.5`/`30s`) parsed by `docker.ParseMemoryBytes`/`ParseNanoCPUs` → `ServiceSpec` `Resources.Limits` + `RestartPolicy` + `Healthcheck` in `buildSwarmSpec`; carried from the store into the deploy spec. UI: app "Advanced" tab (no reservations/placement/raw-JSON yet).
 
+### Editing the saved runtime through the agent API
+
+[Conditional runtime edits](agent-api.md#runtime-drafts-krl-060) leave the running
+service alone. The existing comparison covers the effective `env`, `runtime`
+(including healthcheck), `ports` and `volumes` (including mount owner). A change
+that leaves the effective spec identical need not show up as pending. A missing
+comparison is not proof that the draft is live.
+
+A healthcheck edit fills omitted fields, the hidden command and the rest of
+`UpdateApplicationAdvanced` from the locked row. Removing the override does not
+suppress the image's own healthcheck. Volume edits take `oplock.AppPlacement`
+before row locks; setting an owner on a multi-node cluster requires explicit
+placement. Chown happens at deployment, not at save. API detach deletes only the
+mount record and refuses even disabled backup schedules: the volume row is locked
+before checking dependencies so a concurrent FK insert cannot be silently
+cascade-deleted. No volume removal runs. Unlike API detach, the existing panel
+removal can also remove schedules.
+
+`api.CheckPublishedPort` checks the host/protocol pair globally, both managed DB
+host port columns and the target app's metrics endpoints (the latter two TCP
+only). `PortReservationLock` serializes this check through insertion with the
+panel's DB, app port and metrics reservations in the single control plane. It
+does not probe the host or reserve a socket; the old binding remains until rollout.
+
 ## Resource defaults & build caps
 
 apps and DB instances with no explicit memory/CPU limit of their own now fall back to an instance-wide default — `KRILL_DEFAULT_MEMORY_LIMIT`/`KRILL_DEFAULT_CPU_LIMIT`, applied in `Deployer.withResourceDefaults` and `dbservice.Service.instanceSpec` only where the app/instance's own value is `0`, so an explicit per-resource value always wins and an unlimited container can no longer take the whole host by default. `KRILL_MAX_BUILDS_PER_ORG` caps how many deploys one organization may have in flight on the shared single-worker build queue at once, on top of the pre-existing per-app "one deploy in flight" check (`CountRunningDeploymentsByOrg`, checked in `Deployer.enqueue`; `<= 0` disables it, a query error fails closed and refuses the deploy). `internal/builder.StartCachePrune` runs `docker builder prune --force --reserved-space <KRILL_BUILD_CACHE_LIMIT>` on a `KRILL_BUILD_PRUNE_INTERVAL` ticker (Docker CLI 28+ renamed `--keep-storage` to `--reserved-space`; an older CLI that rejects the new flag gets `--keep-storage`, remembered after the first attempt) — nothing else ever trimmed the BuildKit cache, so a small VPS could otherwise fill its disk silently until builds start failing. There is deliberately no per-build network or resource isolation: BuildKit rejects a `--network` override outright and silently ignores `--memory`/`--cpu-quota`, so the queue cap and the cache prune are the only mitigations on the build side; the actual isolation for `krill-postgres` is the installer's `krill-state` network (see [Release, image and installer](operations.md#release-image-and-installer)).

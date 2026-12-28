@@ -167,6 +167,7 @@ type LogWaitResult struct {
 
 // AppConfig is an application's saved settings without secrets.
 type AppConfig struct {
+	Revision    string          `json:"revision,omitempty"`
 	ID          int64           `json:"id"`
 	Path        string          `json:"path"`
 	Source      ConfigSource    `json:"source"`
@@ -224,6 +225,7 @@ type ConfigPort struct {
 
 // ConfigVolume is a named volume and its mount point.
 type ConfigVolume struct {
+	Owner     string `json:"owner,omitempty"`
 	Name      string `json:"name"`
 	MountPath string `json:"mount_path"`
 }

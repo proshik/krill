@@ -26,6 +26,58 @@ twelve agent-facing operations over apps that **already exist** (plus four creat
 - **Routes:** `config` and `domain-status` are `refShapedVerbs`: peeled off only after a well-formed reference (a numeric id or three segments), so an existing app named `config` keeps `GET …/proj/env/config`. See `docs/superpowers/specs/2026-11-26-agent-api-harness-gaps.md` (local).
 - **krill-cli parity (2026-11-26):** the CLI (`internal/krillcli`) reaches every diagnostic operation — `whoami`, `status` (tasks, health, usage; one extra deployment read for `settling` while the last deploy runs), `config`, `domains`, `logs --since/--until/--contains/--wait-for`, `backups [run --wait]` — and waits on deployments with `?wait=` (`deployflow.await`: 120 s per request — the log is saved only when a deployment ends, so a shorter window shows nothing sooner; long calls run on `client.long`, which has no 30 s `Client.Timeout`, bounded by wait + 30 s; the watch's requests and pauses run on a context ending at `--timeout` + 5 s, and a proxy's 502/504 is lost contact, exit 4; after a 504 on a held request the watch polls without `?wait=`). **An older server is detected, never guessed at:** an answer to `?wait=` back in under half the asked wait while `running` gets the old poll pause before the next request (an old server ignores the parameter and would otherwise be asked again at once, past 60/min); `config`/`domain-status` are sent only for well-formed refs, so a 400 "`<ref>/config` is neither a numeric id nor…" can only mean an older server (`client.refShaped`); a plain-text router 404 on `/backups` means an older server only once `whoami` works — otherwise the agent API is off (`client.routeMissing`); `--wait-for` is preceded by the same `whoami` probe (an older server's ordinary read can fail with a 500 before any shape shows) and an array answer is still an older server; the `/backups` probe returns whoami's own error unless it is the router 404 too, and a whoami that reports an instance means the route is blocked in between, not an old server; `--since/--until/--contains`, which an older server silently ignores, are preceded by a `whoami` probe (`instance.version` came in the same release). Each gives `client.OldServerError` → exit 2. `TestKrillCLIClientAgainstTheServer` (`internal/server`) drives the client against the real current handlers; the drift test now also compares nested objects.
 
+## Runtime drafts (KRL-060)
+
+| PUT under `/api/v1/apps/{app}` | MCP | CLI (JSON stdin) | Minimum |
+|---|---|---|---|
+| `/volumes` | `krill_set_volume` | `set-volume APP` | operator |
+| `/ports` | `krill_set_port` | `set-port APP` | operator |
+| `/healthcheck` | `krill_set_healthcheck` | `set-healthcheck APP` | operator |
+| `/env-batch` | `krill_batch_env` | `env batch APP` | write |
+
+See [request fields](../guides/agent-api.md#save-runtime-settings). Each returns
+`{id,revision}` for a saved draft only. Never enqueue or call Docker. The server
+checks the current bearer before reading REST bodies (5 s deadline), then
+`Service.SaveRuntime` checks capability, unique app resolution and organization.
+Even an operator can change only apps in the token's organization. The transaction
+rechecks and locks the token, membership and user, checking expiry after lock waits.
+The installed ingress allowlist is unchanged, including the old single-key draft
+operation. Stock uses the gateway writer fence from `SetDomainWriteLock` through
+commit, and rejects a domain already marked `via_relay` (423). Before entering
+that fence, writes try the process-local placement, port or per-app env lock
+as applicable (busy → 409). The same reservations cover panel port/DB/metrics
+writers and creation of DB/bucket links. Only host ports need a global lock;
+metrics take the app's container-port lock so waiting for a label update never
+blocks another app's ports. The provisioner re-reads the app under
+the env lock: merely fencing FK inserts would let an earlier name check go stale.
+
+The ordinary `config` read adds volume `owner` when set and a runtime `revision`.
+`Deployer.WithConfigTx` uses the existing store pool; reads without it have no
+revision and conditional writes fail closed. App row, ports, volumes and revision
+share a repeatable-read snapshot. The revision hashes row IDs, PostgreSQL `xmin`
+versions and the app update time, not secret values. It is **not** a sequence,
+a deployment ID or a revision of domains, links or `pending`. A status write can
+invalidate it. A write locks the app (also fencing child FK inserts), then the
+existing volumes and ports before comparing. The returned revision is computed
+inside the transaction. `409 conflict` means re-inspect, not auto-retry. Panel
+forms have no revision: an API write based on pre-panel state conflicts, but a
+later full panel submission can still replace a draft. Reload old forms first.
+
+Both transports use `decodeRuntime` on the original JSON, including nested env
+edits. Unknown, case-variant, repeated and null fields are invalid. Do not use
+SDK validation errors or log driver diagnostics that could quote an input.
+`safeRPCWriter` strips SDK parameter-decoding diagnostics before they reach
+clients, including failures before tool dispatch. When upgrading the SDK, check
+that each write still carries a complete JSON response or SSE frame (a legacy
+batch with `subscriptions/listen` forces SSE). Reject unpaired UTF-16 escapes
+before Go can replace them silently. Batch values must survive the
+`envtext` parser unchanged; reject leading and trailing whitespace.
+`runAgentTool` uses request-scoped identity, not the session opener. CLI sends
+the stdin document to REST and does not print raw response errors. The batch
+preserves comments, order and classification through the same line editing and
+`envtext.PublicKeys` as the single-key path; the latter also locks before
+reading in stock. Neither operation grants classification or link editing.
+
 ## Existing app domains (KRL-059)
 
 | REST under `/api/v1/apps/{app}` | MCP | krill-cli | Level |

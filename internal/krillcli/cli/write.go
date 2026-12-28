@@ -191,7 +191,7 @@ end up in a log, a transcript or a model provider's servers.`,
 		},
 	}
 
-	cmd.AddCommand(set, rm)
+	cmd.AddCommand(set, rm, newRuntimeCmd("batch", "env-batch", "Save a batch of literal env edits atomically"))
 	return cmd
 }
 
