@@ -27,27 +27,6 @@ import (
 // never race a reaper closing it mid-test.
 const noIdleTimeout = 0
 
-// TestToolListMatchesRegistry pins the exact set of MCP tools this adapter
-// exposes. The tool list IS the adapter's entire security surface — an MCP
-// client can call exactly what is registered here and nothing else — so a
-// stray extra registration (or a typo'd name that silently duplicates
-// a listed one) must fail a test, not slip into production unnoticed.
-// The list only ever changes together with this test, deliberately.
-func TestToolListMatchesRegistry(t *testing.T) {
-	want := []string{
-		"krill_add_domain", "krill_app_config", "krill_app_link", "krill_app_logs", "krill_app_placement", "krill_app_set_egress", "krill_app_status", "krill_apply_settings",
-		"krill_backup_now", "krill_batch_env", "krill_create_app", "krill_create_database", "krill_deploy",
-		"krill_deployment_status", "krill_deployments", "krill_domain_settings", "krill_domain_status",
-		"krill_link_database", "krill_link_ingress_confirm", "krill_link_ingress_operation", "krill_link_ingress_prepare", "krill_link_ingress_release", "krill_link_ingress_reserve", "krill_link_ingress_return", "krill_link_ingress_start", "krill_link_ingress_status", "krill_link_pair", "krill_link_pairing_code", "krill_link_remove_peer", "krill_link_set_destinations", "krill_link_set_org_grants", "krill_link_set_role", "krill_link_status", "krill_link_traffic", "krill_link_unpair", "krill_list_apps", "krill_list_backups", "krill_list_env",
-		"krill_rebuild", "krill_reload", "krill_rollback", "krill_set_domain", "krill_set_env", "krill_set_healthcheck", "krill_set_placement", "krill_set_port", "krill_set_resources", "krill_set_volume", "krill_state_backup_overview", "krill_state_backup_run", "krill_state_backup_status", "krill_stop", "krill_update_check", "krill_update_install", "krill_update_operation", "krill_update_rollback", "krill_update_status", "krill_whoami",
-	}
-	got := mcpsrv.ToolNames()
-	sort.Strings(got)
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("tool registry drift:\ngot  %v\nwant %v", got, want)
-	}
-}
-
 // TestToolDescriptionsStateTheirCaveats reads the descriptions exactly as a
 // raw MCP client does — over tools/list, off the wire — because that listing
 // is the ONLY documentation such a client (or an agent that never loaded the
@@ -240,7 +219,7 @@ func postJSONRPC(t *testing.T, url, body, token, sid string) (rpcEnvelope, strin
 // initialize, then tools/list, then one tools/call — through a plain
 // net/http client against a genuine api.Service backed by a real database,
 // exactly as an MCP client (not this package's own Go types) would see it.
-// It proves two things the unit-level ToolNames test cannot:
+// It proves two things the registry alone cannot:
 //  1. The full HTTP/JSON-RPC round trip works end to end (session
 //     negotiation, tool schema validation, response decoding).
 //  2. A tools/call for krill_whoami genuinely reaches internal/api.Service —
@@ -264,8 +243,8 @@ func TestProtocolSmoke(t *testing.T) {
 		t.Fatal("initialize: no Mcp-Session-Id returned")
 	}
 
-	// tools/list — asserts the live server actually advertises all twelve
-	// registered tools over the wire, not just that ToolNames() says so.
+	// TestAgentSurface in internal/server pins the public inventory to the matrix.
+	// Here the adapter registry itself must agree with the wire, including duplicates.
 	listEnv, _ := postJSONRPC(t, ts.URL, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`, f.token, sid)
 	if listEnv.Error != nil {
 		t.Fatalf("tools/list: server error: %s", listEnv.Error.Message)

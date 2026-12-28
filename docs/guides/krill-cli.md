@@ -80,10 +80,24 @@ Apple-silicon laptop and deployed to an amd64 server loads fine and dies on star
 
 ## Commands
 
-`deploy` (alias `up`) · `init` · `login` · `context [use|rm]` · `whoami` · `apps` · `status` ·
-`config` · `placement` · `set-placement` · `set-volume` · `set-port` · `set-healthcheck` · `set-resources` · `domains` · `logs` ·
-`deployments` · `deployment ID [--watch]` · `env [set|rm|batch]` ·
-`backups [run]` · `stop` · `reload` · `rebuild` · `version` · `completion`
+Use the [action matrix](../internals/agent-api-coverage.md) to match a panel action to its
+REST route, MCP tool and CLI command. For example, changing replica count on the app's
+Advanced form corresponds to `PUT /api/v1/apps/{ref}/resources`, `krill_set_resources`
+and `krill-cli -c NAME set-resources APP` with [JSON stdin](#save-a-runtime-draft).
+The form needs org admin/owner; the API and CLI require a live operator. Neither deploys.
+
+Other command groups include [release actions](../internals/agent-api.md#apply-settings-and-rollback-krl-058),
+[domain settings](../internals/agent-api.md#existing-app-domains-krl-059),
+[update](../internals/agent-api.md#instance-updates-krl-053),
+[state-backup](../internals/agent-api.md#instance-state-backups-krl-054),
+[link traffic](../internals/agent-api.md#link-traffic-krl-055) and
+[link ingress](../internals/agent-api.md#link-ingress-lifecycle-krl-057).
+`login`, `context`, `init`, `version` and shell completion manage local state or output.
+`deploy` (alias `up`) still requires a project and `docker` on `PATH` even with
+`--skip-build --skip-push --allow-missing-image`.
+For plain remote Deploy use stock REST or MCP. **Reload can deploy a stopped app**; this
+CLI does not report which action ran or its ID. For an exact receipt use REST or MCP at
+submission time. Do not attribute another caller's newest deployment to your command.
 
 Every command takes `-c/--context NAME` (which stored login to use) and `--json`. With `--json`,
 the read commands (`whoami`, `apps`, `status`, `config`, `domains`, `logs`, `deployments`,
@@ -202,10 +216,11 @@ never automatically renew a revision or split a batch into single writes.
 - **Checks run before the build.** The token's level, the app's existence and source type, and
   whether `image.repository` matches what Krill pulls are verified first — a repository
   mismatch would otherwise produce a green deploy of the *old* image.
-- **`krill-cli` and MCP complement each other.** MCP can't carry an image, so the build happens
-  in the CLI. Everything the MCP tools read is also a `krill-cli` command, so an agent without
-  MCP, or with several Krill installations, can work through `krill-cli -c CONTEXT --json …`
-  (the [krill-deploy skill](../../skills/krill-deploy/SKILL.md) describes that path).
+- **`krill-cli` and MCP complement each other.** Provisioning, Link status, app egress and
+  instance Link configuration have no CLI command. Use REST or MCP on stock Krill.
+  Fixed ingress has a [reduced API](../internals/agent-api.md#agent-api-in-installed-fixed-ingress-krl-052);
+  its special REST-only Deploy is not a CLI workflow. Return-only allows just ingress
+  operation lookup and return. A disabled Agent API cannot be reached through the CLI.
 - **Use a separate token per machine.** The 60 requests/minute limit is per token, so sharing
   one with an MCP session makes the two compete.
 - **There is no `logs -f`.** Live streaming uses a WebSocket authenticated by a browser session,
