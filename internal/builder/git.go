@@ -175,6 +175,16 @@ func (b *gitBuilder) Build(ctx context.Context, req BuildRequest, out io.Writer)
 	}
 	fmt.Fprintf(out, "→ docker build%s -t %s -f %s %s\n", cacheNote, req.ImageTag, dfPath, cdir)
 	env := append(os.Environ(), "DOCKER_BUILDKIT=1")
+	// ProtectHome makes ~/.docker read-only. Redirect only Buildx's writes,
+	// without hiding Docker credentials, contexts, plugins or a configured builder.
+	if os.Getenv("BUILDX_CONFIG") == "" && os.Getenv("DOCKER_CONFIG") == "" && os.Getenv("BUILDX_BUILDER") == "" {
+		state, err := os.MkdirTemp("", "krill-buildx-")
+		if err != nil {
+			return res, fmt.Errorf("create buildx state: %w", err)
+		}
+		defer os.RemoveAll(state)
+		env = append(env, "BUILDX_CONFIG="+state)
+	}
 	if b.dockerHost != "" {
 		env = append(env, "DOCKER_HOST="+b.dockerHost)
 	}

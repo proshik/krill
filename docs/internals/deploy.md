@@ -88,6 +88,8 @@ Git and registry credentials are checked against the host they were created for 
 
 org-scoped `git_credentials` (PAT, token `secret.Enc`; migration 000021) + nullable `applications.git_credential_id`; private HTTPS clone authenticates via a `GIT_ASKPASS` helper (`builder.gitAuthSetup`) — the token is fed to git through env vars, never embedded in the clone URL/argv or written to the member-visible build log (`sanitizeGitURL` also strips any credentials before echoing). `applications.build_args` (non-secret → `--build-arg`) + `build_secrets` (`secret.Enc` → BuildKit `--secret` via `0600` temp files outside the build context, `DOCKER_BUILDKIT=1`, defer cleanup). Dockerfile source only. UI: org "Git credentials" page + per-app select + build_args/secrets editors on the Advanced tab (secrets masked, plaintext admin-only). Deferred: SSH deploy-keys.
 
+The [installed service](operations.md#release-image-and-installer) runs with `ProtectHome=read-only`. Buildx needs to write state even for a local `docker build`, so its default `~/.docker/buildx` can fail before the first build step. For both deploy and rebuild, `gitBuilder.Build` gives the Docker child a private temporary `BUILDX_CONFIG` outside the clone and removes it on return, including failure and cancellation. It does not redirect `DOCKER_CONFIG`: registry credentials, contexts and CLI plugins stay visible. An explicit `BUILDX_CONFIG`, `DOCKER_CONFIG` or `BUILDX_BUILDER` keeps the operator's Buildx store instead; that store must be writable by the service.
+
 ## GitHub auto-deploy
 
 *(Phase 6)*
