@@ -37,8 +37,8 @@ func TestVolumeSidecarsReconnectForCleanup(t *testing.T) {
 					switch {
 					case strings.HasSuffix(r.URL.Path, "/info"):
 						fmt.Fprint(w, `{"Swarm":{"NodeID":"worker"}}`)
-					case strings.HasSuffix(r.URL.Path, "/images/json"):
-						fmt.Fprint(w, `[{"Id":"image"}]`)
+					case strings.HasSuffix(r.URL.Path, "/images/"+busyboxImage+"/json"):
+						fmt.Fprint(w, `{"Id":"image"}`)
 					case strings.HasSuffix(r.URL.Path, "/containers/create"):
 						fmt.Fprint(w, `{"Id":"sidecar"}`)
 					case strings.HasSuffix(r.URL.Path, "/attach"):

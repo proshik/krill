@@ -32,8 +32,8 @@ func (d *fakeOneOffDaemon) engine(t *testing.T) *dockerEngine {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/images/json"):
-			fmt.Fprint(w, `[{"Id":"image"}]`)
+		case strings.HasSuffix(r.URL.Path, "/images/img/json"):
+			fmt.Fprint(w, `{"Id":"image"}`)
 		case strings.HasSuffix(r.URL.Path, "/containers/create"):
 			fmt.Fprint(w, `{"Id":"oneoff"}`)
 		case strings.HasSuffix(r.URL.Path, "/attach"):
