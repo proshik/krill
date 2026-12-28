@@ -46,6 +46,16 @@ not live acceptance. See [API contracts](agent-api.md) and the [operator skill](
 
 ## Applications and releases
 
+For the seven app writes below, send [one exact object](agent-api.md#application-write-bodies-krl-107)
+(up to 64 KiB). Only MCP includes the required string `app`. Stock Deploy accepts
+`{}` or an optional string `tag`; Rebuild, Reload and Stop take `{}`. Those four
+also accept an empty REST body. Fixed Deploy instead needs `{"tag":"v2"}` with a
+new preloaded local tag. Apply and Rollback require integer `expected_latest_deployment_id`
+(0 for empty history); Rollback also needs positive integer `source_deployment_id`.
+Use exact int64 values. Single env takes `key` with string `value` (including
+`""`) or `remove:true` without `value`. Nulls, extra or repeated fields and
+trailing data are invalid.
+
 | Action | Panel | REST | MCP | CLI | Access | Modes | Boundary |
 |---|---|---|---|---|---|---|---|
 | List apps | `GET E` | `GET /apps` | `krill_list_apps` | `apps` | read | SF | Covered: not a workspace catalog. |
@@ -68,7 +78,7 @@ not live acceptance. See [API contracts](agent-api.md) and the [operator skill](
 | Inspect deployment | `GET A/deployments/{deployID}`, `GET A/deployments/{deployID}/logs` | `GET /deployments/{deployID}` | `krill_deployment_status` | `deployment` | read | SF | Exception: wait and bounded log tail, not console export; settling is running. |
 | Terminal | `GET A/terminal/ws` | — | — | — | — | S | Exception: arbitrary exec and secret access. |
 | Inspect env keys and origins | `GET A/` | `GET /apps/{ref}/env` | `krill_list_env` | `env` | read | SF | Exception: never return values to agents. |
-| Set or remove one literal | `POST A/env` | `POST /apps/{ref}/env` | `krill_set_env` | `env set`, `env rm` | write | SF | Covered: draft only; CLI set uses argv, not a secret channel. |
+| Set or remove one literal | `POST A/env` | `POST /apps/{ref}/env` | `krill_set_env` | `env set`, `env rm` | write | SF | Covered: draft only; an explicit empty string keeps the key, removal omits the value. CLI set uses argv, not a secret channel. |
 | Edit several literals atomically | `POST A/env` | `PUT /apps/{ref}/env-batch` | `krill_batch_env` | `env batch` | write | S | Covered: KRL-060, config revision and JSON stdin; no value export. |
 | Attach, detach or set volume owner | `POST A/volumes`, `POST A/volumes/{volID}/delete`, `POST A/volumes/{volID}/owner` | `PUT /apps/{ref}/volumes` | `krill_set_volume` | `set-volume` | operator | S | Covered: KRL-060, conditional draft; detach keeps data, refuses schedules. |
 | Add or remove TCP/UDP host port | `POST A/ports`, `POST A/ports/{portID}/delete` | `PUT /apps/{ref}/ports` | `krill_set_port` | `set-port` | operator | S | Covered: KRL-060, conditional draft, not firewall configuration. |

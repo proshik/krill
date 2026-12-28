@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -29,13 +30,7 @@ func writeAPIJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// decodeAPIBody decodes r.Body as JSON into v. An empty body is treated as
-// "no fields set" rather than an error — several write routes (reload, stop,
-// rebuild, and deploy without a tag) have nothing required in the body, and
-// an agent calling them with no body at all is not malformed input. A
-// non-empty body that fails to parse is reported as api.Invalid, never a
-// 500: a client sending broken JSON is the client's mistake, not a server
-// fault.
+// Provisioning keeps its own empty-body and decoding rules.
 func decodeAPIBody(r *http.Request, v any) error {
 	if r.Body == nil {
 		return nil
@@ -338,27 +333,52 @@ func (s *Server) apiDeploymentStatus(w http.ResponseWriter, r *http.Request) {
 	writeAPIJSON(w, detail)
 }
 
-// apiDeployRequest is krill_deploy's optional JSON body: retag an image app
-// before deploying. Empty/absent means "deploy as-is".
-type apiDeployRequest struct {
-	Tag string `json:"tag"`
+func readAppWrite[T any](w http.ResponseWriter, r *http.Request, ref string, decode func(string, []byte) (T, error)) (api.Identity, T, bool) {
+	id, ok := api.IdentityFrom(r.Context())
+	rc := http.NewResponseController(w)
+	fail := func(err error) (api.Identity, T, bool) {
+		// HTTP/1 drains a short unread body even after sending Connection: close.
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "close")
+			_ = rc.SetReadDeadline(time.Now())
+		}
+		writeAPIError(w, r, err)
+		var zero T
+		return id, zero, false
+	}
+	if !ok {
+		return fail(errAPIIdentityMissing)
+	}
+	if err := api.CheckAppWriteAccess(id); err != nil {
+		return fail(err)
+	}
+	if err := rc.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		// In-process handlers have no socket. Never proceed unbounded on a real server.
+		if !errors.Is(err, http.ErrNotSupported) || r.Context().Value(http.ServerContextKey) != nil {
+			return fail(api.Unavailable("cannot bound application request"))
+		}
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, api.RuntimeBodyLimit))
+	if err != nil {
+		return fail(api.Invalid("expected a complete application request"))
+	}
+	_ = rc.SetReadDeadline(time.Time{})
+	in, err := decode(ref, raw)
+	if err != nil {
+		writeAPIError(w, r, err)
+		return id, in, false
+	}
+	return id, in, true
 }
 
-// apiDeploy triggers a new deployment, optionally retagging an image app first.
 func (s *Server) apiDeploy(w http.ResponseWriter, r *http.Request, ref string) {
-	ident, ok := api.IdentityFrom(r.Context())
+	ident, req, ok := readAppWrite(w, r, ref, api.DecodeDeploy)
 	if !ok {
-		writeAPIError(w, r, errAPIIdentityMissing)
-		return
-	}
-	var req apiDeployRequest
-	if err := decodeAPIBody(r, &req); err != nil {
-		writeAPIError(w, r, err)
 		return
 	}
 	res, err := s.apiSvc.Deploy(r.Context(), ident, ref, req.Tag)
 	if err != nil {
-		writeAPIError(w, r, err)
+		writeAPIError(w, r, api.AppWriteError(err))
 		return
 	}
 	logFrom(r).Info("api deploy requested", "app_ref", ref, "deployment_id", res.DeploymentID, "token_id", ident.TokenID, "user_id", ident.UserID)
@@ -367,14 +387,13 @@ func (s *Server) apiDeploy(w http.ResponseWriter, r *http.Request, ref string) {
 
 // apiRebuild forces a from-scratch build of a dockerfile app.
 func (s *Server) apiRebuild(w http.ResponseWriter, r *http.Request, ref string) {
-	ident, ok := api.IdentityFrom(r.Context())
+	ident, _, ok := readAppWrite(w, r, ref, api.DecodeAppAction)
 	if !ok {
-		writeAPIError(w, r, errAPIIdentityMissing)
 		return
 	}
 	res, err := s.apiSvc.Rebuild(r.Context(), ident, ref)
 	if err != nil {
-		writeAPIError(w, r, err)
+		writeAPIError(w, r, api.AppWriteError(err))
 		return
 	}
 	logFrom(r).Info("api rebuild requested", "app_ref", ref, "deployment_id", res.DeploymentID, "token_id", ident.TokenID, "user_id", ident.UserID)
@@ -384,14 +403,13 @@ func (s *Server) apiRebuild(w http.ResponseWriter, r *http.Request, ref string) 
 // apiReload force-restarts the application's current tasks in place, or
 // deploys it when it is stopped.
 func (s *Server) apiReload(w http.ResponseWriter, r *http.Request, ref string) {
-	ident, ok := api.IdentityFrom(r.Context())
+	ident, _, ok := readAppWrite(w, r, ref, api.DecodeAppAction)
 	if !ok {
-		writeAPIError(w, r, errAPIIdentityMissing)
 		return
 	}
 	res, err := s.apiSvc.Reload(r.Context(), ident, ref)
 	if err != nil {
-		writeAPIError(w, r, err)
+		writeAPIError(w, r, api.AppWriteError(err))
 		return
 	}
 	logFrom(r).Info("api reload requested", "app_ref", ref, "action", res.Action, "deployment_id", res.DeploymentID, "token_id", ident.TokenID, "user_id", ident.UserID)
@@ -400,48 +418,25 @@ func (s *Server) apiReload(w http.ResponseWriter, r *http.Request, ref string) {
 
 // apiStop scales the application's service to zero replicas.
 func (s *Server) apiStop(w http.ResponseWriter, r *http.Request, ref string) {
-	ident, ok := api.IdentityFrom(r.Context())
+	ident, _, ok := readAppWrite(w, r, ref, api.DecodeAppAction)
 	if !ok {
-		writeAPIError(w, r, errAPIIdentityMissing)
 		return
 	}
 	if err := s.apiSvc.Stop(r.Context(), ident, ref); err != nil {
-		writeAPIError(w, r, err)
+		writeAPIError(w, r, api.AppWriteError(err))
 		return
 	}
 	logFrom(r).Info("api stop requested", "app_ref", ref, "token_id", ident.TokenID, "user_id", ident.UserID)
 	writeAPIJSON(w, map[string]string{"status": "ok"})
 }
 
-// apiSetEnvRequest is krill_set_env's JSON body: set (or add) key=value, or
-// remove key entirely when remove is true (value is then ignored).
-type apiSetEnvRequest struct {
-	Key    string `json:"key"`
-	Value  string `json:"value"`
-	Remove bool   `json:"remove"`
-}
-
-// apiSetEnv makes a single targeted edit to an application's environment.
-// The edit is saved but NOT applied to the running container — env vars are
-// baked into the Swarm service spec at deploy time, so the change takes
-// effect on the next deployment (see api.Service.SetEnv for why this does not
-// redeploy by itself).
-// The audit line deliberately omits the value: it may be a secret, and
-// AGENTS.md's logging rule ("never log secrets... connection strings")
-// applies here exactly as it does to the web UI's own env editor.
 func (s *Server) apiSetEnv(w http.ResponseWriter, r *http.Request, ref string) {
-	ident, ok := api.IdentityFrom(r.Context())
+	ident, req, ok := readAppWrite(w, r, ref, api.DecodeSetEnv)
 	if !ok {
-		writeAPIError(w, r, errAPIIdentityMissing)
-		return
-	}
-	var req apiSetEnvRequest
-	if err := decodeAPIBody(r, &req); err != nil {
-		writeAPIError(w, r, err)
 		return
 	}
 	if err := s.apiSvc.SetEnv(r.Context(), ident, ref, req.Key, req.Value, req.Remove); err != nil {
-		writeAPIError(w, r, err)
+		writeAPIError(w, r, api.AppWriteError(err))
 		return
 	}
 	logFrom(r).Info("api set env requested", "app_ref", ref, "key", req.Key, "remove", req.Remove, "token_id", ident.TokenID, "user_id", ident.UserID)

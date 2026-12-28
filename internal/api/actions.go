@@ -59,7 +59,7 @@ func (s *Service) Deploy(ctx context.Context, id Identity, ref, tag string) (Dep
 	// including a human pressing Deploy in the web UI — and this API offers no
 	// way to put the old tag back.
 	if tag != "" && !webhook.ValidTag(tag) {
-		return DeployAccepted{}, Invalid(fmt.Sprintf("invalid image tag %q: a tag is the part after the colon (e.g. \"v1.2.3\", \"latest\"), at most 128 characters of letters, digits, '.', '_' and '-' — not a full image reference and with no spaces", tag))
+		return DeployAccepted{}, Invalid("invalid image tag: use just the tag, up to 128 letters, digits, '.', '_' and '-' without spaces")
 	}
 
 	if s.ingressDeploy != nil {

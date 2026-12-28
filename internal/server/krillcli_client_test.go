@@ -21,6 +21,7 @@ import (
 	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/krillcli/client"
 	"github.com/proshik/krill/internal/org"
+	"github.com/proshik/krill/internal/secret"
 	"github.com/proshik/krill/internal/selfupdate"
 	"github.com/proshik/krill/internal/server"
 	"github.com/proshik/krill/internal/statebackup"
@@ -116,14 +117,127 @@ func TestKrillCLISurface(t *testing.T) {
 		cmd.Dir = dir
 		cmd.Stdin = strings.NewReader(stdin)
 		cmd.Env = []string{"HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "KRILL_TOKEN=" + token, "KRILL_SERVER=" + url}
+		if args[0] == "deploy" {
+			cmd.Env = append(cmd.Env, "PATH="+dir)
+		}
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		err := cmd.Run()
+		if strings.Contains(stdout.String()+stderr.String(), "write-canary") {
+			t.Fatal("CLI disclosed an env value")
+		}
 		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != exit || exit != 0 && (stdout.Len() != 0 || stderr.Len() == 0) {
-			t.Fatalf("CLI %v: expected exit %d, got %v (stdout %d bytes, stderr %d bytes)", args, exit, err, stdout.Len(), stderr.Len())
+			t.Fatalf("CLI %s: expected exit %d, got %v (stdout %d bytes, stderr %d bytes)", args[0], exit, err, stdout.Len(), stderr.Len())
 		}
 		return stdout.Bytes()
 	}
+
+	t.Run("application writes", func(t *testing.T) {
+		secret.Init("cli-release-test")
+		t.Cleanup(func() { secret.Init("") })
+		f := runtimeServer(t)
+		ctx := t.Context()
+		id := i64(f.id)
+		c, err := client.New(f.URL, f.write, "krill-cli/test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkEnv := func(want string) {
+			t.Helper()
+			a, err := f.q.GetApplication(ctx, f.id)
+			if err != nil || a.EnvText != want {
+				t.Fatal("wrong saved env")
+			}
+		}
+		for _, useCLI := range []bool{false, true} {
+			for _, edit := range []struct{ action, arg, want string }{
+				{"set", "MODE=write-canary café", "MODE=write-canary café"},
+				{"set", "MODE=", "MODE="},
+				{"rm", "MODE", ""},
+			} {
+				if useCLI {
+					run(t, f.URL, f.write, "", 0, "env", edit.action, edit.arg, id)
+				} else {
+					_, value, _ := strings.Cut(edit.arg, "=")
+					if err := c.SetEnv(ctx, id, "MODE", value, edit.action == "rm"); err != nil {
+						t.Fatal("client env edit failed")
+					}
+				}
+				checkEnv(edit.want)
+			}
+		}
+		run(t, f.URL, f.write, "", 2, "env", "set", "MODE=write-canary\nBAD=x", id)
+		checkEnv("")
+		if rows, err := f.q.ListDeploymentsByApplication(ctx, f.id); err != nil || len(rows) != 0 {
+			t.Fatal("env edit deployed the app")
+		}
+
+		// Skip local delivery. The CLI still probes a manifest; keep that probe offline.
+		project := filepath.Join(dir, "krill.yaml")
+		if err := os.WriteFile(project, []byte("app: Proj/production/web\nimage:\n  repository: nginx\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Remove(project); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		run(t, f.URL, f.write, "", 0, "deploy", "--tag", "v2", "--skip-build", "--skip-push", "--allow-missing-image", "--no-watch")
+		rows, err := f.q.ListDeploymentSummariesByApplication(ctx, f.id)
+		if err != nil || len(rows) != 1 {
+			t.Fatal("CLI deploy did not queue one attempt")
+		}
+		first := rows[0].ID
+		waitDeployment(t, f.q, first, "done")
+		if a, err := f.q.GetApplication(ctx, f.id); err != nil || a.Tag != "v2" {
+			t.Fatal("CLI tag not applied")
+		}
+		run(t, f.URL, f.write, "", 0, "env", "set", "MODE=next", id)
+		var applied client.Accepted
+		if json.Unmarshal(run(t, f.URL, f.write, "", 0, "apply-settings", id, "--expected-latest-deployment-id", i64(first)), &applied) != nil || applied.DeploymentID <= first {
+			t.Fatal("invalid Apply receipt")
+		}
+		waitDeployment(t, f.q, applied.DeploymentID, "done")
+		var rolled client.RollbackAccepted
+		if json.Unmarshal(run(t, f.URL, f.write, "", 0, "rollback", id, i64(first), "--expected-latest-deployment-id", i64(applied.DeploymentID)), &rolled) != nil || rolled.SourceDeploymentID != first {
+			t.Fatal("invalid Rollback receipt")
+		}
+		waitDeployment(t, f.q, rolled.DeploymentID, "done")
+		checkEnv("")
+		if err := c.Reload(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Stop(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		accepted, err := c.Deploy(ctx, id, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitDeployment(t, f.q, accepted.DeploymentID, "done")
+		run(t, f.URL, f.write, "", 0, "stop", id)
+		a, err := f.q.GetApplication(ctx, f.id)
+		if err != nil || a.Tag != "v2" || a.Status != "idle" {
+			t.Fatal("untagged deploy or Stop changed the wrong state")
+		}
+		source, err := f.q.CreateApplication(ctx, db.CreateApplicationParams{EnvironmentID: a.EnvironmentID, Name: "source", Domain: "source.example.test", SourceType: "dockerfile", Port: 80})
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := c.Rebuild(ctx, i64(source.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitDeployment(t, f.q, built.DeploymentID, "done")
+		var rebuilt client.Accepted
+		if json.Unmarshal(run(t, f.URL, f.write, "", 0, "rebuild", i64(source.ID)), &rebuilt) != nil || rebuilt.DeploymentID <= built.DeploymentID {
+			t.Fatal("missing rebuild receipt")
+		}
+		waitDeployment(t, f.q, rebuilt.DeploymentID, "done")
+	})
 
 	t.Run("literal application references", func(t *testing.T) {
 		f := runtimeServer(t)

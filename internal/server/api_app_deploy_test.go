@@ -116,11 +116,12 @@ func TestAPIApplySettingsAndRollback(t *testing.T) {
 	}
 	latest := func() int64 {
 		t.Helper()
-		rows, err := q.ListDeploymentSummariesByApplication(ctx, appID)
-		if err != nil || len(rows) == 0 {
-			t.Fatalf("history: %v, %v", rows, err)
+		// Admission uses attempt IDs, not the panel's wall-clock order.
+		var head int64
+		if err := pool.QueryRow(ctx, "SELECT max(id) FROM deployments WHERE application_id = $1", appID).Scan(&head); err != nil {
+			t.Fatal(err)
 		}
-		return rows[0].ID
+		return head
 	}
 
 	setEnv("first-value")
@@ -174,12 +175,12 @@ func TestAPIApplySettingsAndRollback(t *testing.T) {
 	failed := waitDeployment(t, q, accepted(appPath+"/apply-settings", apply(afterAPI.ID)), "error")
 	eng.fail.Store(false)
 	updates := eng.updates.Load()
+	if _, err := pool.Exec(ctx, "UPDATE deployments SET started_at = started_at - interval '1 day' WHERE id = $1", failed.ID); err != nil {
+		t.Fatal(err)
+	}
 	refuse(write, appPath+"/apply-settings", apply(afterAPI.ID), http.StatusConflict, "deployment_head_changed")
 	if latest() != failed.ID || eng.updates.Load() != updates {
 		t.Fatal("replaying a failed operation queued a new rollout")
-	}
-	if _, err := pool.Exec(ctx, "UPDATE deployments SET started_at = started_at - interval '1 day' WHERE id = $1", failed.ID); err != nil {
-		t.Fatal(err)
 	}
 	listReq := httptest.NewRequest(http.MethodGet, appPath+"/deployments", nil)
 	listReq.Header.Set("Authorization", "Bearer "+read)
@@ -295,6 +296,52 @@ func (token releaseTokenTransport) RoundTrip(r *http.Request) (*http.Response, e
 	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", "Bearer "+string(token))
 	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestAppWriteExactDeploymentIDs(t *testing.T) {
+	secret.Init("release-id-test")
+	t.Cleanup(func() { secret.Init("") })
+	f := runtimeServer(t)
+	ctx := t.Context()
+	// Neither precondition nor the historical source can round-trip through float64.
+	if _, err := f.pool.Exec(ctx, `ALTER SEQUENCE deployments_id_seq RESTART WITH 9007199254740993 INCREMENT BY 2`); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/apps/" + i64(f.id)
+	refuse := func(verb, body, want string) {
+		t.Helper()
+		w := provCall(t, f.Config.Handler, f.write, base+"/"+verb, body)
+		if w.Code != http.StatusConflict {
+			t.Fatalf("%s: HTTP %d, expected conflict", verb, w.Code)
+		}
+		assertAPIErrorCode(t, w, want)
+	}
+	refuse("apply-settings", `{"expected_latest_deployment_id":0}`, "nothing_to_apply")
+	first := f.dep.Enqueue(f.id, "manual")
+	waitDeployment(t, f.q, first, "done")
+	refuse("apply-settings", `{"expected_latest_deployment_id":9007199254740993}`, "nothing_to_apply")
+	refuse("rollback", `{"expected_latest_deployment_id":0,"source_deployment_id":9007199254740993}`, "deployment_head_changed")
+	if err := f.q.UpdateApplicationEnv(ctx, db.UpdateApplicationEnvParams{ID: f.id, EnvText: "MODE=second"}); err != nil {
+		t.Fatal(err)
+	}
+	call := linkMCP(t, &linkEnv{h: f.Config.Handler}, f.write)
+	apply := `{"app":"` + i64(f.id) + `","expected_latest_deployment_id":9007199254740993}`
+	text, failed := call("krill_apply_settings", apply)
+	var out api.DeployAccepted
+	if failed || json.Unmarshal([]byte(text), &out) != nil || out.DeploymentID != 9007199254740995 {
+		t.Fatal("MCP Apply did not use the exact latest attempt")
+	}
+	waitDeployment(t, f.q, out.DeploymentID, "done")
+	roll := `{"app":"` + i64(f.id) + `","expected_latest_deployment_id":9007199254740995,"source_deployment_id":9007199254740993}`
+	text, failed = call("krill_rollback", roll)
+	var rolled api.RollbackAccepted
+	if failed || json.Unmarshal([]byte(text), &rolled) != nil || rolled.SourceDeploymentID != first {
+		t.Fatal("MCP Rollback lost the exact source or latest attempt")
+	}
+	row := waitDeployment(t, f.q, rolled.DeploymentID, "done")
+	if row.RollbackSourceID == nil || *row.RollbackSourceID != first {
+		t.Fatal("wrong historical release queued")
+	}
 }
 
 func TestInstalledIngressRefusesReleaseWrites(t *testing.T) {

@@ -49,6 +49,42 @@ without looking up the target. Status checks the returned path. `apps` and
 For an unsupported path, `apps` recommends the ID and `init` saves it.
 Quote the YAML values so line breaks in names cannot fold into spaces.
 
+## Application write bodies (KRL-107)
+
+`internal/api/actions_input.go` decodes the original REST body or MCP `arguments`
+with `validRuntimeUnicode` and `exactObject`. Each is one flat object, at most
+64 KiB. Only MCP adds a required string `app`; REST takes the reference from the
+path. Reject unknown, differently cased, duplicate (even escaped) and null fields,
+wrong types, invalid Unicode and trailing JSON with `invalid`. Only Deploy,
+Rebuild, Reload and Stop accept a zero-byte REST body instead of `{}`.
+
+| POST suffix | Fields besides the target |
+|---|---|
+| `env` | `key` and an explicit single-line string `value` (including `""`; `remove:false` is optional with it), or `key` and `remove:true` without `value`. Draft only. |
+| `deploy` | Optional string `tag`; empty or absent keeps the stock source. Fixed requires a different preloaded local tag, REST only. |
+| `rebuild`, `reload`, `stop` | None. |
+| `apply-settings` | Required integer `expected_latest_deployment_id` ≥ 0. |
+| `rollback` | Same precondition plus integer `source_deployment_id` > 0. |
+
+Use `readAppWrite` after mode dispatch: check write access before reading, set a
+five-second read deadline and require the whole body. `addAppWrite` checks the
+carrying request's identity before decoding. Use `srv.AddTool` with a discovery
+schema, not the SDK's typed wrapper: it normalizes duplicates, can round int64
+IDs through float64 and can expose arguments in diagnostics. Keep `requestScoped`
+for Apply and Rollback only; Stop must finish cancellation and scaling even if
+the POST disconnects. Pass only public errors or sanitized backend failures to
+the adapters. Service methods retain their own write gate and direct Go callers
+keep their existing semantics.
+
+The SDK (go-sdk v1.8.0) can dispatch a valid prefix even if more JSON follows it.
+`rpcPostBody` checks the entire MCP POST on the first read, after the SDK's header
+and session checks but before its decoder receives any bytes. `json.Valid` requires
+one JSON value (including a legacy batch) without re-encoding it. The whole POST
+uses the SDK's 4 MiB limit, not the 64 KiB app argument limit. The five-second
+read deadline ends before dispatch, so it does not limit waits or SSE. The SDK
+still handles protocol versions, empty bodies, read failures and size errors;
+`safeRPCWriter` redacts malformed frames and SDK parameter failures.
+
 ## Agent API — MCP + REST
 
 *(2026-08-13)*

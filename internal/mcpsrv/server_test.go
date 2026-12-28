@@ -626,6 +626,13 @@ func TestProvisionToolSchemasAreFlat(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
+		"krill_set_env":               {"app", "key", "value", "remove"},
+		"krill_deploy":                {"app", "tag"},
+		"krill_rebuild":               {"app"},
+		"krill_reload":                {"app"},
+		"krill_stop":                  {"app"},
+		"krill_apply_settings":        {"app", "expected_latest_deployment_id"},
+		"krill_rollback":              {"app", "expected_latest_deployment_id", "source_deployment_id"},
 		"krill_create_database":       {"environment", "name", "server", "db_name", "username"},
 		"krill_create_app":            {"environment", "name", "image", "tag", "port", "registry", "domain"},
 		"krill_add_domain":            {"app", "host", "tls", "exposed", "paths"},
@@ -656,6 +663,14 @@ func TestProvisionToolSchemasAreFlat(t *testing.T) {
 			continue
 		}
 		seen++
+		if tl.Name == "krill_apply_settings" || tl.Name == "krill_rollback" {
+			for _, field := range fields[1:] {
+				var prop struct{ Type string }
+				if json.Unmarshal(tl.InputSchema.Properties[field], &prop) != nil || prop.Type != "integer" {
+					t.Errorf("%s: %s must advertise a non-null integer", tl.Name, field)
+				}
+			}
+		}
 		for _, f := range fields {
 			if _, ok := tl.InputSchema.Properties[f]; !ok {
 				t.Errorf("%s: input schema lacks %q (has %v)", tl.Name, f, keys(tl.InputSchema.Properties))

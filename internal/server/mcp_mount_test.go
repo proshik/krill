@@ -318,6 +318,13 @@ func TestMCPSessionSeesDemotion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get application: %v", err)
 	}
+	for _, tool := range []string{"set_env", "deploy", "rebuild", "reload", "stop", "apply_settings", "rollback"} {
+		body := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"krill_` + tool + `","arguments":{"app":false}}}`
+		code, res := mcpCall(t, h, token, sid, body)
+		if code != 200 || !res.IsError || len(res.Content) != 1 || !strings.HasPrefix(res.Content[0].Text, "forbidden:") {
+			t.Errorf("%s validated arguments before checking the demoted caller", tool)
+		}
+	}
 	if strings.Contains(app.EnvText, "AFTER=") {
 		t.Fatalf("demoted member still wrote env_text: %q", app.EnvText)
 	}
