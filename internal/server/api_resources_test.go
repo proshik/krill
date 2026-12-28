@@ -286,6 +286,32 @@ func TestRuntimeGrantLostBeforeLookup(t *testing.T) {
 	}
 }
 
+func TestResourcesPathChangesAtGateway(t *testing.T) {
+	f := runtimeServer(t)
+	ctx := t.Context()
+	other := seedLookalike(t, f.q, f.orgID, f.id, "replacement")
+	chain, err := f.q.GetApplicationChain(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.q.UpdateProjectName(ctx, db.UpdateProjectNameParams{ID: chain.ProjectID, Name: "Other"}); err != nil {
+		t.Fatal(err)
+	}
+	// The draft is valid for the replacement, not for the app at lookup time.
+	cfg, err := f.svc.AppConfig(ctx, api.Identity{OrgID: f.orgID}, i64(other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.SetDomainWriteLock(func(ctx context.Context) (func(), error) {
+		_, err := f.pool.Exec(ctx, `UPDATE projects SET name=CASE WHEN id=$1 THEN 'Proj' ELSE 'Old' END WHERE organization_id=$2`, chain.ProjectID, f.orgID)
+		return func() {}, err
+	})
+	f.request(t, f.operator, "resources", draft(cfg.Revision, `"replicas":3`), 409)
+	if f.revision(t) != cfg.Revision {
+		t.Fatal("changed the replacement app")
+	}
+}
+
 func TestResourcesPathBecomesAmbiguous(t *testing.T) {
 	for _, tc := range []struct{ section, patch string }{{"resources", `"replicas":2`}, {"healthcheck", `"command":"check"`}} {
 		t.Run(tc.section, func(t *testing.T) {
@@ -343,6 +369,10 @@ func testPathBecomesAmbiguous(t *testing.T, section, patch string, want int) {
 		t.Fatal(err)
 	}
 	if want == 403 {
+		// An expired request must not learn about the relay or the new match.
+		if err := f.q.WithTx(tx).SetDomainViaRelayByHost(ctx, db.SetDomainViaRelayByHostParams{Host: "settings.example.test", ViaRelay: true}); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := tx.Exec(ctx, `SELECT pg_sleep_until(expires_at) FROM api_tokens WHERE level='operator'`); err != nil {
 			t.Fatal(err)
 		}

@@ -301,9 +301,12 @@ Example batch (replace the revision with the one reviewed):
 ```
 
 - Named mounts need a unique slug and clean absolute path on this app. `owner`
-  is `uid:gid` or `uid` (0–65535); `""` clears automatic chown. With workers,
-  select explicit placement first. Detach keeps Docker data and refuses any
-  backup schedule, even paused. Review schedules instead of deleting them to retry.
+  is `uid:gid` or `uid` (0–65535); `""` clears automatic chown. Select `pin` or
+  `global` first if the Swarm has multiple members or Krill has a registered
+  worker. Even drained or unregistered members count. With `any`, missing or
+  failed Swarm discovery blocks setting an owner (503), not clearing it.
+  Detach keeps Docker data and refuses any backup schedule, even paused.
+  Review schedules instead of deleting them to retry.
 - Published ports bypass Traefik. The host/protocol pair must be free; TCP also
   checks DB and console ports and refuses publishing a metrics endpoint.
 - A new check needs a single-line command. Omit it when editing timings only.
@@ -370,8 +373,10 @@ under the earlier piece's time. Shorter lines are not affected. A fix is planned
   faster than REST: a session costs an `initialize` and a `tools/list` before the first call.
   Give each machine or agent its own token. A call that waits (`wait`, `wait_for`) counts once,
   however long it waits, and ends early when Krill shuts down.
-- `401` means the token was rejected; `503` with `code: "unavailable"` means it couldn't be
-  checked (the database is down) — retry that one rather than reissuing the token.
+- `401` means the token was rejected. `503 unavailable` can mean the token could
+  not be checked, the transactional store is unavailable or Swarm discovery
+  failed. Do not reissue the token or automatically replay a conditional save.
+  Respect `Retry-After`, then re-read config or placement and verify intent.
 - A deploy, rebuild or reload that is not accepted creates no deployment and changes nothing:
   `409 conflict` when this app already has a deployment in progress (poll it), `503
   unavailable` with `Retry-After` when the queue is full, the organization has

@@ -210,27 +210,28 @@ func (c *Client) doWith(ctx context.Context, hc *http.Client, method, path strin
 // found"), and those are exactly the interesting ones: an unrecognized verb,
 // and an agent API that is switched off server-side. A JSON decode failure
 // here would replace a diagnosable condition with a parse error.
-func parseAPIError(resp *http.Response) error {
+func parseAPIError(resp *http.Response) *APIError {
 	e := &APIError{HTTPStatus: resp.StatusCode}
-	if ra := resp.Header.Get("Retry-After"); ra != "" {
-		if secs, err := strconv.Atoi(ra); err == nil && secs >= 0 {
+	if values := resp.Header.Values("Retry-After"); len(values) == 1 {
+		if secs, err := strconv.ParseUint(values[0], 10, 64); err == nil && secs <= uint64((1<<63-1)/time.Second) {
 			e.RetryAfter = time.Duration(secs) * time.Second
+			e.retryAfterSet = true
 		}
 	}
 
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrBody+1))
 	var env struct {
 		Code      string `json:"code"`
 		Message   string `json:"message"`
 		RequestID string `json:"request_id"`
 	}
-	if json.Unmarshal(raw, &env) == nil && env.Code != "" {
+	if readErr == nil && len(raw) <= maxErrBody && json.Unmarshal(raw, &env) == nil && env.Code != "" {
 		e.Code, e.Message, e.RequestID = env.Code, env.Message, env.RequestID
 		return e
 	}
 
 	e.Code = "http_" + strconv.Itoa(resp.StatusCode)
-	e.Message = strings.TrimSpace(string(raw))
+	e.Message = strings.TrimSpace(string(raw[:min(len(raw), maxErrBody)]))
 	if e.Message == "" {
 		e.Message = http.StatusText(resp.StatusCode)
 	}

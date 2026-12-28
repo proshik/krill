@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	db "github.com/proshik/krill/internal/database/gen"
+	"github.com/proshik/krill/internal/docker"
 )
 
 func TestAddVolumeHappyPath(t *testing.T) {
@@ -102,7 +103,7 @@ func TestVolumeCrossTenantIsolation(t *testing.T) {
 }
 
 func TestVolumeOwnerSetAndEdit(t *testing.T) {
-	h, q, orgSvc, _ := newDeployServer(t)
+	h, q, orgSvc, _, _ := buildDeployServer(t, nil, nodesEngine{live: []docker.SwarmNode{readyNode("A")}})
 	ctx := context.Background()
 	uid := mkUser(t, q, "vol-own@k.local")
 	o, _ := orgSvc.CreateOrg(ctx, uid, "Org")
@@ -193,7 +194,7 @@ func TestSetVolumeOwnerCrossTenant(t *testing.T) {
 }
 
 func TestVolumeOwnerBlockedOnAnyMultiNode(t *testing.T) {
-	h, q, orgSvc, _ := newDeployServer(t)
+	h, q, orgSvc, _, _ := buildDeployServer(t, nil, nodesEngine{live: []docker.SwarmNode{readyNode("A")}})
 	ctx := context.Background()
 	uid := mkUser(t, q, "vol-guard@k.local")
 	o, _ := orgSvc.CreateOrg(ctx, uid, "Org")

@@ -36,7 +36,8 @@ func (e *placementFault) NodeDeleteLabel(ctx context.Context, node, key string) 
 }
 
 func TestPlacementClients(t *testing.T) {
-	eng := &placementFault{Engine: nodesEngine{live: []docker.SwarmNode{readyNode("A"), readyNode("B")}}, failSet: "B"}
+	const a, b = "aaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbb"
+	eng := &placementFault{Engine: nodesEngine{live: []docker.SwarmNode{readyNode(a), readyNode(b)}}, failSet: b}
 	f := placementServer(t, eng)
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -107,10 +108,10 @@ func TestPlacementClients(t *testing.T) {
 	if cli(ref, "", 0).Revision != before.Revision || call(ref, "", "").Revision != before.Revision {
 		t.Fatal("GET parity")
 	}
-	const selection = `"mode":"global","node_ids":["A","B"]`
+	const selection = `"mode":"global","node_ids":["` + a + `","` + b + `"]`
 	body := draft(before.Revision, selection)
 	partial := call(id, body, "")
-	if partial.Mode != "global" || partial.Sync == nil || partial.Sync.Status != "partial" || !slices.Equal(partial.Sync.Set, []string{"A"}) || !slices.Equal(partial.Sync.Failed, []string{"B"}) {
+	if partial.Mode != "global" || partial.Sync == nil || partial.Sync.Status != "partial" || !slices.Equal(partial.Sync.Set, []string{a}) || !slices.Equal(partial.Sync.Failed, []string{b}) {
 		t.Fatal("missing partial receipt", partial)
 	}
 	call(id, body, "conflict:")
@@ -120,12 +121,12 @@ func TestPlacementClients(t *testing.T) {
 	cli(id, bad, 2)
 	eng.failSet = ""
 	saved := cli(ref, draft(partial.Revision, selection), 0)
-	if saved.Sync == nil || saved.Sync.Status != "complete" || !slices.Equal(saved.Sync.Set, []string{"A", "B"}) || saved.Revision != placementRequest(t, f, f.operator, id, "", 200).Revision {
+	if saved.Sync == nil || saved.Sync.Status != "complete" || !slices.Equal(saved.Sync.Set, []string{a, b}) || saved.Revision != placementRequest(t, f, f.operator, id, "", 200).Revision {
 		t.Fatal("repair failed", saved)
 	}
-	eng.failClear = "B"
-	moved := placementRequest(t, f, f.operator, id, draft(saved.Revision, `"mode":"pin","node_ids":["A"]`), 200)
-	if moved.Sync.Status != "partial" || !slices.Equal(moved.Sync.Failed, []string{"B"}) || !slices.Equal(moved.Sync.Skipped, []string{"A"}) {
+	eng.failClear = b
+	moved := cli(id, draft(saved.Revision, `"mode":"pin","node_ids":["`+a+`"]`), 0)
+	if moved.Sync == nil || moved.Sync.Status != "partial" || !slices.Equal(moved.Sync.Failed, []string{b}) || !slices.Equal(moved.Sync.Skipped, []string{a}) {
 		t.Fatal("added before clearing", moved)
 	}
 	if rows, err := f.q.ListDeploymentSummariesByApplication(ctx, f.id); err != nil || len(rows) != 0 {

@@ -14,11 +14,84 @@ import (
 
 	"github.com/proshik/krill/internal/api"
 	db "github.com/proshik/krill/internal/database/gen"
+	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/oplock"
 	"github.com/proshik/krill/internal/org"
 	"github.com/proshik/krill/internal/panel"
 	"github.com/proshik/krill/internal/server"
 )
+
+type unavailableNodes struct{ noopEngine }
+
+func (unavailableNodes) Nodes(context.Context) ([]docker.SwarmNode, error) {
+	return nil, errors.New("canary")
+}
+
+func TestRuntimeSettingsOwnerDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		eng    docker.Engine
+		status int
+	}{
+		{"unregistered drained worker", nodesEngine{live: []docker.SwarmNode{readyNode("A"), {ID: "B", State: "ready", Availability: "drain"}}}, 409},
+		{"failed discovery", unavailableNodes{}, 503},
+		{"empty discovery", nodesEngine{}, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := placementServer(t, tc.eng)
+			owner := "123:123"
+			vol, err := f.q.CreateVolume(t.Context(), db.CreateVolumeParams{ApplicationID: f.id, Name: "data", MountPath: "/data", Owner: &owner})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rev := f.revision(t)
+			for _, fields := range []string{`"action":"add","name":"cache","mount_path":"/cache","owner":"1000"`, `"action":"owner","name":"data","owner":"1000"`} {
+				f.request(t, f.operator, "volumes", draft(rev, fields), tc.status)
+			}
+			f.request(t, f.operator, "volumes", draft(rev, `"action":"owner","name":"data","owner":""`), 200)
+			if v, err := f.q.GetVolume(t.Context(), vol.ID); err != nil || v.Owner != nil {
+				t.Fatal("owner not cleared", err)
+			}
+		})
+	}
+}
+
+type delayedDiscovery struct {
+	docker.Engine
+	wait func(context.Context) error
+}
+
+func (e *delayedDiscovery) Nodes(ctx context.Context) ([]docker.SwarmNode, error) {
+	if err := e.wait(ctx); err != nil {
+		return nil, err
+	}
+	return e.Engine.Nodes(ctx)
+}
+
+func TestRuntimeSettingsExpiryDuringDiscovery(t *testing.T) {
+	for name, engine := range map[string]docker.Engine{
+		"single":      nodesEngine{live: []docker.SwarmNode{readyNode("A")}},
+		"multi":       nodesEngine{live: []docker.SwarmNode{readyNode("A"), readyNode("B")}},
+		"unavailable": unavailableNodes{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eng := &delayedDiscovery{Engine: engine}
+			f := placementServer(t, eng)
+			rev := f.revision(t)
+			eng.wait = func(ctx context.Context) error {
+				_, err := f.pool.Exec(ctx, `SELECT pg_sleep_until(expires_at) FROM api_tokens WHERE level='operator'`)
+				return err
+			}
+			if _, err := f.pool.Exec(t.Context(), `UPDATE api_tokens SET expires_at=clock_timestamp()+interval '1 second' WHERE level='operator'`); err != nil {
+				t.Fatal(err)
+			}
+			f.request(t, f.operator, "volumes", draft(rev, `"action":"add","name":"cache","mount_path":"/cache","owner":"1000"`), 403)
+			if f.revision(t) != rev {
+				t.Fatal("expired token saved a mount")
+			}
+		})
+	}
+}
 
 func TestRuntimeSettingsDependencies(t *testing.T) {
 	f := runtimeServer(t)
@@ -95,6 +168,28 @@ func TestRuntimeSettingsDependencies(t *testing.T) {
 	}
 	if v, err := q.GetVolume(ctx, vols[0].ID); err != nil || v.Owner != nil {
 		t.Fatal("owner not cleared in place", err)
+	}
+}
+
+func TestConditionalSettingsRequireTransactions(t *testing.T) {
+	f := runtimeServer(t)
+	svc := api.NewService(f.q, nil, nil)
+	id, err := api.NewAuthenticator(f.q, org.NewService(f.q)).Authenticate(t.Context(), f.operator, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := i64(f.id)
+	rev := f.revision(t)
+	_, runtimeErr := svc.SaveRuntime(t.Context(), id, ref, "healthcheck", []byte(draft(rev, `"command":"check"`)))
+	_, resourcesErr := svc.SaveResources(t.Context(), id, ref, []byte(draft(rev, `"replicas":2`)))
+	_, placementErr := svc.SavePlacement(t.Context(), id, ref, []byte(draft(rev, `"mode":"any","node_ids":[]`)))
+	for _, err := range []error{runtimeErr, resourcesErr, placementErr} {
+		if e, ok := errors.AsType[*api.Error](err); !ok || e.Code != api.CodeUnavailable {
+			t.Errorf("expected unavailable without transactions: %v", err)
+		}
+	}
+	if f.revision(t) != rev {
+		t.Fatal("wrote outside a transaction")
 	}
 }
 
@@ -236,18 +331,76 @@ func TestRuntimeSettingsIndependentPorts(t *testing.T) {
 	f.request(t, f.operator, "ports", draft(f.revision(t), `"action":"add","host_port":18080,"container_port":9090,"protocol":"tcp"`), 200)
 }
 
-func TestRuntimeSettingsBusyPlacement(t *testing.T) {
+func TestRuntimeSettingsBusyReservations(t *testing.T) {
 	f := runtimeServer(t)
-	key := oplock.AppPlacement(f.id)
-	if !oplock.TryAcquire(key) {
-		t.Fatal("placement busy before test")
-	}
-	defer oplock.Release(key)
 	f.svc.SetDomainWriteLock(func(context.Context) (func(), error) {
 		t.Error("busy app took the global gateway lock")
 		return nil, errors.New("busy")
 	})
-	f.request(t, f.operator, "volumes", draft(f.revision(t), `"action":"add","name":"data","mount_path":"/data"`), 409)
+	rev := f.revision(t)
+	const port = `"action":"add","host_port":8000,"container_port":80,"protocol":"tcp"`
+	for _, tc := range []struct{ key, section, fields string }{
+		{oplock.AppPlacement(f.id), "volumes", `"action":"add","name":"data","mount_path":"/data"`},
+		{api.EnvReservationLock(f.id), "env-batch", `"edits":[{"key":"A","value":"B"}]`},
+		{api.ContainerPortLock(f.id), "ports", port},
+		{api.PortReservationLock, "ports", port},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			if !oplock.TryAcquire(tc.key) {
+				t.Fatal("reservation busy before test")
+			}
+			defer oplock.Release(tc.key)
+			f.request(t, f.operator, tc.section, draft(rev, tc.fields), 409)
+		})
+	}
+	if !oplock.TryAcquire(api.ContainerPortLock(f.id)) {
+		t.Fatal("leaked app reservation after global conflict")
+	}
+	oplock.Release(api.ContainerPortLock(f.id))
+}
+
+func TestRuntimeSettingsDetachWaitsForSchedule(t *testing.T) {
+	f := runtimeServer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	v, err := f.q.CreateVolume(ctx, db.CreateVolumeParams{ApplicationID: f.id, Name: "data", MountPath: "/data"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, err := f.q.CreateDestination(ctx, db.CreateDestinationParams{OrganizationID: f.orgID, Name: "backup"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := f.revision(t)
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	// The FK holds KEY SHARE. Waiting only at DELETE would cascade away
+	// the newly committed schedule after an empty dependency check.
+	b, err := f.q.WithTx(tx).CreateVolumeBackup(ctx, db.CreateVolumeBackupParams{AppVolumeID: v.ID, DestinationID: dst.ID, Retention: 3, Schedule: "0 0 * * *"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/v1/apps/"+i64(f.id)+"/volumes", strings.NewReader(draft(rev, `"action":"detach","name":"data"`)))
+	r.Header.Set("Authorization", "Bearer "+f.operator)
+	done := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		f.Config.Handler.ServeHTTP(w, r)
+		done <- w.Code
+	}()
+	waitResourceLock(t, ctx, tx)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != 409 {
+		t.Fatalf("detach returned HTTP %d", code)
+	}
+	if rows, err := f.q.ListVolumeBackupsByVolume(ctx, v.ID); err != nil || len(rows) != 1 || rows[0].ID != b.ID {
+		t.Fatal("lost concurrent schedule", err)
+	}
 }
 
 func TestRuntimeSettingsConcurrentLink(t *testing.T) {

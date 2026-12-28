@@ -95,6 +95,10 @@ on the current image, use Apply settings when eligible and separately approved.
 
 ## Save runtime drafts
 
+For these writes and `set-placement`, pass one JSON object (64 KiB maximum) on protected CLI stdin, without `app`. Check the receipt ID. A malformed receipt or interruption leaves the outcome unconfirmed. Keep only the CLI's safe status, code, request ID and `Retry-After` for diagnostics. Never automatically resend, even on 429 or 503.
+
+Before setting a volume owner with `any`, do not infer a single-node cluster from one eligible node. Even unregistered or drained Swarm members and registered workers count. Multi-node requires separately approved explicit placement. If discovery fails, stop; `owner:""` remains available only when clearing was requested.
+
 1. Verify installation, org, app and explicit production approval. Read `krill_app_config` and keep `revision`. Missing revision or installed ingress: stop. Send `app` and `expected_revision` with every call below. `can_write` alone does not prove operator access.
 2. Only change requested fields. For a literal batch, check names and origins via `krill_list_env`. Pass `edits` such as `[{"key":"MODE","value":"worker"},{"key":"OLD_MODE","remove":true}]` to `krill_batch_env`. Do not invent values, change classifications, unlink, or split a failed batch. Use protected REST or CLI stdin for secrets, **not** tool arguments or argv.
 3. With a live operator in this org: `krill_set_volume` takes `name`, `action` (`add` with `mount_path` and optional `owner`, `owner` with `uid:gid` or `""`, or `detach`). Check placement before chown and `krill_list_backups` before detach; keep schedules and data. `krill_set_port` takes `action` (`add` or `remove`), `host_port`, `protocol` (`tcp` or `udp`), plus `container_port` only on add. Confirm exposure outside Traefik. `krill_set_healthcheck` patches `command`, `interval`, `timeout`, `start_period`, `retries`. Preserve a hidden command by omission; `command:""` alone removes the override. Never embed secrets or use a check as a shell.

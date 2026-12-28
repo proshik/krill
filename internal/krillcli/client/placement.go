@@ -2,11 +2,10 @@ package client
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"unicode/utf8"
+	"regexp"
+	"slices"
 )
 
 type Placement struct {
@@ -28,39 +27,87 @@ func (c *Client) AppPlacement(ctx context.Context, ref string) (Placement, error
 }
 
 func (c *Client) SavePlacement(ctx context.Context, ref string, raw []byte) (Placement, error) {
-	if len(raw) > RuntimeBodyLimit || !utf8.Valid(raw) || !json.Valid(raw) {
-		return Placement{}, &UsageError{Err: errors.New("expected JSON on stdin (64 KiB maximum)")}
-	}
-	return c.placement(ctx, ref, http.MethodPut, json.RawMessage(raw))
+	return c.placement(ctx, ref, http.MethodPut, raw)
 }
 
-func (c *Client) placement(ctx context.Context, ref, method string, body any) (Placement, error) {
+func (c *Client) placement(ctx context.Context, ref, method string, raw []byte) (Placement, error) {
 	var out Placement
-	err := c.doApp(ctx, method, ref, "placement", nil, body, &out)
-	if _, ok := errors.AsType[*UsageError](err); ok {
+	if err := c.settingsRequest(ctx, method, ref, "placement", raw, &out); err != nil {
 		return Placement{}, err
 	}
-	if ae, ok := errors.AsType[*APIError](err); ok {
-		msg := "placement request refused"
-		switch ae.HTTPStatus {
-		case 400:
-			msg = "invalid placement or application reference; check mode, node_ids and expected_revision; use the numeric application id if ambiguous"
-		case 401, 403:
-			msg = "live operator rights required"
-		case 404:
-			msg = "application or placement route not found; check server version"
-		case 409:
-			msg = "placement conflict; re-read placement and check eligible nodes, deployment and volume owners"
-		case 423:
-			msg = "placement locked by ingress"
-		}
-		return Placement{}, &APIError{HTTPStatus: ae.HTTPStatus, Code: http.StatusText(ae.HTTPStatus), Message: msg}
-	}
-	_, invalidRevision := hex.DecodeString(out.Revision)
-	if err != nil || out.ID <= 0 || len(out.Revision) != 64 || invalidRevision != nil || out.NodeIDs == nil || out.EligibleNodeIDs == nil ||
-		(out.Mode != "any" && out.Mode != "pin" && out.Mode != "global") || (out.LabelSync != nil) != (method == http.MethodPut) ||
-		out.LabelSync != nil && out.LabelSync.Status != "complete" && out.LabelSync.Status != "partial" {
-		return Placement{}, errors.New("placement unconfirmed; read placement before retrying")
+	if !out.RuntimeSaved.valid(ref) || !out.validSelection(method, raw) {
+		return Placement{}, errUnconfirmed
 	}
 	return out, nil
+}
+
+var swarmNodeID = regexp.MustCompile(`^[0-9a-z]{25}$`)
+
+func validNodeIDs(ids []string) bool {
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !swarmNodeID.MatchString(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
+func (p Placement) validSelection(method string, raw []byte) bool {
+	if p.NodeIDs == nil || p.EligibleNodeIDs == nil || !validNodeIDs(p.NodeIDs) || !validNodeIDs(p.EligibleNodeIDs) || !slices.IsSorted(p.EligibleNodeIDs) {
+		return false
+	}
+	if p.Mode != "any" && p.Mode != "pin" && p.Mode != "global" || (p.Mode == "any") != (len(p.NodeIDs) == 0) {
+		return false
+	}
+	labels := p.LabelSync
+	if method == http.MethodGet {
+		// Previously saved nodes may no longer be eligible.
+		return labels == nil
+	}
+	var sent struct {
+		Mode  string   `json:"mode"`
+		Nodes []string `json:"node_ids"`
+	}
+	if labels == nil || json.Unmarshal(raw, &sent) != nil || sent.Mode != p.Mode || sent.Nodes == nil || !slices.Equal(p.NodeIDs, sent.Nodes) {
+		return false
+	}
+	selected := make(map[string]bool, len(p.NodeIDs))
+	for _, id := range p.NodeIDs {
+		if _, ok := slices.BinarySearch(p.EligibleNodeIDs, id); !ok {
+			return false
+		}
+		selected[id] = true
+	}
+	if !validNodeIDs(slices.Concat(labels.Set, labels.Cleared, labels.Failed, labels.Skipped)) {
+		return false
+	}
+	for _, id := range labels.Cleared {
+		if selected[id] {
+			return false
+		}
+	}
+	switch labels.Status {
+	case "complete":
+		return len(labels.Failed)+len(labels.Skipped) == 0 && slices.Equal(labels.Set, p.NodeIDs)
+	case "partial":
+		// A failed refresh or removal skips the entire selection. Otherwise
+		// every selected node has exactly one set or failed acknowledgement.
+		if len(labels.Skipped) > 0 || len(selected) == 0 {
+			return len(labels.Set) == 0 && slices.Equal(labels.Skipped, p.NodeIDs) &&
+				(len(labels.Failed) > 0 || len(labels.Cleared) == 0)
+		}
+		if len(labels.Failed) == 0 || len(labels.Set)+len(labels.Failed) != len(selected) {
+			return false
+		}
+		for _, id := range slices.Concat(labels.Set, labels.Failed) {
+			if !selected[id] {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }

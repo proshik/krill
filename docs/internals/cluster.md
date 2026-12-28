@@ -15,8 +15,11 @@ present members under maintenance and ignores checkboxes for `any`. The API
 requires the entire selection to be ready and active. Neither
 allows empty `pin` or `global`. Switching to `any` checks owned volumes against
 both the Swarm membership and registered workers. The add-volume and edit-owner
-forms take `AppPlacement` before loading the app and check the reverse condition.
-The separate runtime volume API uses registered workers for this check.
+forms and the volume API take `AppPlacement` before checking the current app.
+`CheckVolumePlacement` uses **all** Swarm members, including unregistered and
+unavailable ones, or any registered worker. Without explicit placement a missing
+engine, empty list or failed discovery cannot establish single-node safety.
+Clearing the owner does not depend on discovery.
 
 `reconcilePlacementLabels` runs after persistence, still under `AppPlacement`.
 Re-list nodes; clear only `krill.place.<appID>` on unselected nodes, including

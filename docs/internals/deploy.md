@@ -117,10 +117,12 @@ comparison is not proof that the draft is live.
 
 A healthcheck edit fills omitted fields, the hidden command and the rest of
 `UpdateApplicationAdvanced` from the locked row. Removing the override does not
-suppress the image's own healthcheck. Volume edits take `oplock.AppPlacement`
-before row locks; setting an owner on a multi-node cluster requires explicit
-placement. Chown happens at deployment, not at save. API detach deletes only the
-mount record and refuses even disabled backup schedules: the volume row is locked
+suppress the image's own healthcheck. Both resource and healthcheck patches use
+`advancedSettings` from that row. Volume edits take `oplock.AppPlacement`
+before the write transaction; [owner checks](cluster.md#application-placement)
+include workers not registered in Krill. Chown happens at deployment, not at save.
+API detach deletes only the mount record and refuses even disabled backup
+schedules: the volume row is locked
 before checking dependencies so a concurrent FK insert cannot be silently
 cascade-deleted. No volume removal runs. Unlike API detach, the existing panel
 removal can also remove schedules.

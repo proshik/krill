@@ -148,6 +148,39 @@ func TestPlacementSelection(t *testing.T) {
 	f.request(t, f.operator, "placement", draft(read().Revision, `"mode":"any","node_ids":[]`), 409)
 }
 
+type placementRecorder struct {
+	nodesEngine
+	changes int
+}
+
+func (e *placementRecorder) NodeSetLabel(context.Context, string, string, string) error {
+	e.changes++
+	return nil
+}
+
+func (e *placementRecorder) NodeDeleteLabel(context.Context, string, string) error {
+	e.changes++
+	return nil
+}
+
+func TestPlacementCommitFailure(t *testing.T) {
+	eng := &placementRecorder{nodesEngine: nodesEngine{live: []docker.SwarmNode{readyNode("A"), readyNode("B")}}}
+	f := placementServer(t, eng)
+	before := placementRequest(t, f, f.operator, i64(f.id), "", 200)
+	// Fail COMMIT itself, after the UPDATE and revision read have succeeded.
+	if _, err := f.pool.Exec(t.Context(), `CREATE FUNCTION refuse_placement() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN RAISE EXCEPTION 'canary'; END $$;
+	CREATE CONSTRAINT TRIGGER refuse_placement AFTER UPDATE ON applications
+	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_placement()`); err != nil {
+		t.Fatal(err)
+	}
+	placementRequest(t, f, f.operator, i64(f.id), draft(before.Revision, `"mode":"pin","node_ids":["A"]`), 500)
+	after := placementRequest(t, f, f.operator, i64(f.id), "", 200)
+	if after.Revision != before.Revision || after.Mode != "any" || eng.changes != 0 {
+		t.Fatal("failed commit changed placement or labels")
+	}
+}
+
 func TestPlacementAccess(t *testing.T) {
 	f := placementServer(t, nodesEngine{live: []docker.SwarmNode{readyNode("A")}})
 	ctx := t.Context()

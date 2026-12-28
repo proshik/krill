@@ -56,22 +56,22 @@ Share the REST client's protected stdin and error handling, not server business 
 
 ## Acceptance
 
-- [ ] WHEN saving THEN check capability before REST body and lookup (write for env batch,
+- [x] WHEN saving THEN check capability before REST body and lookup (write for env batch,
       live operator otherwise), bound original JSON and recheck in Go. Use KRL-106's selector,
       lock the live token/user/membership and tenant chain in `WithConfigTx`, recheck expiry,
       unique name and same ID after waits. Reject ingress ownership, `via_relay` or missing
       transactions. Compare and recompute revision inside the transaction; preserve omissions.
-- [ ] WHEN contended THEN try applicable placement, env or container-port then global port
+- [x] WHEN contended THEN try applicable placement, env or container-port then global port
       reservations before the gateway fence; no row locks across fence acquisition. Lock
       volumes, ports, domains in order; retain runtime `FOR UPDATE` on volumes/ports for FK
       safety, shared reads elsewhere. Keep schedule, link, metrics and port conflict checks.
-- [ ] WHEN adding or setting a volume owner THEN use the panel's multi-node rule (all live
+- [x] WHEN adding or setting a volume owner THEN use the panel's multi-node rule (all live
       Swarm members or registered workers), not just DB or eligible count. Require explicit
       placement on multi-node; fail closed on failed discovery. Clearing remains possible.
-- [ ] WHEN reading or saving placement THEN retain runtime plus sorted ready/active IDs as
+- [x] WHEN reading or saving placement THEN retain runtime plus sorted ready/active IDs as
       its distinct revision, settling guard and full selection. Only after commit reconcile
       labels under the fences; return honest complete/partial `label_sync`. No implicit deploy.
-- [ ] WHEN CLI sends these drafts THEN share interruptible 64 KiB JSON input, preserve duplicate
+- [x] WHEN CLI sends these drafts THEN share interruptible 64 KiB JSON input, preserve duplicate
       keys for server rejection and validate receipts. Keep HTTP status, safe known `code`,
       validated `request_id` and `Retry-After` when supplied. Never echo proxy text, body,
       redirect or untrusted metadata; no automatic retry. Update matrix, internals, guides and skill.
@@ -89,6 +89,26 @@ Share the REST client's protected stdin and error handling, not server business 
 
 No generic mutation framework, wire/CLI format, grant, mode or schema changes. No panel
 form revisions, single-key env rewrite or merging placement into the config precondition.
+
+## Verification
+
+- `TestConditionalSavesRESTAndMCP` races the two transports on PostgreSQL and repeats
+  the stale request after both finish. `TestRuntimeSettingsDetachWaitsForSchedule`
+  catches a concurrent FK insert: a temporary `FOR SHARE` mutation allowed detach.
+  A deferred constraint in `TestPlacementCommitFailure` rejects COMMIT before labels.
+- `TestPlacementSwarm` ran on two isolated DinD daemons. The unregistered worker
+  blocked an owner on `any`; a failed node update returned `partial`, then repaired.
+- The built CLI rejected malformed receipts, preserved safe refusal metadata and
+  exited on the first interrupt with stdin still open. All six commands were also
+  checked with an open pipe and 65,537 bytes, with no request sent.
+
+## Scope notes
+
+- The error contract above covers responses to the draft itself. For an exact path
+  such as `./production/app`, KRL-106 first probes `GET /api/v1/whoami`.
+  `internal/krillcli/client/compat.go:48` (outside `touches`) discards the probe's
+  code, request ID and retry hint. A 429 there produced exit 2 and a static message;
+  no draft was sent. The compatibility check is unchanged, not duplicated or bypassed.
 
 ## Context
 
