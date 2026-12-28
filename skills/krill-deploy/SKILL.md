@@ -21,12 +21,12 @@ For apps and databases, the operational tools **read and operate what already ex
 | `krill_domain_status` | read | Per domain: DNS answer, whether it points at the gateway, and the certificate the gateway serves (`trusted`, `default_cert`, `days_left`) |
 | `krill_domain_settings` | read | One existing app host: saved settings, current primary, number of apps sharing the host and revision |
 | `krill_set_domain` | write | [Change one domain setting](#change-an-existing-app-domain) with an explicit boolean and expected revision |
-| `krill_deploy` | write | Queue a deploy; optional `tag` retags an `image` app first |
+| `krill_deploy` | write | Queue the saved source or pass a bare `tag` for an `image` app. The job carries it; refusal leaves the tag unchanged. |
 | `krill_rebuild` | write | `--no-cache` build, `dockerfile` apps only |
 | `krill_apply_settings` | write | Apply saved settings on the running pinned image, without building or pulling a tag |
 | `krill_rollback` | write | Roll out one confirmed deployment by `source_deployment_id`, restoring its runtime and env, not data |
-| `krill_reload` | write | Restart the running tasks in place — same image, no build, no pull. A stopped app is deployed instead (`action: "deploy"` + a deployment id to poll) |
-| `krill_stop` | write | Scale to zero replicas, cancelling a deploy that has not applied yet (a tag it carried stays the app's tag); `krill_deploy` brings it back |
+| `krill_reload` | write | Request a restart of the current spec or queue a full deploy. Check `action` before reporting the outcome. |
+| `krill_stop` | write | Cancel unapplied work and scale to zero (remove a global service). An accepted tag stays saved. On error inspect status and history: either change may already have happened. |
 | `krill_set_env` | write | Set, add or remove one variable, leaving the rest of the file untouched |
 | `krill_batch_env` | write | [Save multiple literal edits atomically](#save-runtime-drafts) |
 | `krill_app_placement`, `krill_set_placement` | operator | [Inspect choices or change placement](#change-application-placement) and check node label results |
@@ -57,7 +57,8 @@ and the config revision. Follow [Save runtime drafts](#save-runtime-drafts); do 
   add the UUID to check one run. Org backups are different.
 - In fixed ingress, single env edits remain drafts. Only the special **REST-only** Deploy
   can change the selected image tag; it preserves the running environment. Do not substitute
-  `krill_deploy` or local delivery. In return-only recovery, even whoami and login are absent:
+  `krill_deploy` or local delivery. Reload, Rebuild and Stop are locked there.
+  In return-only recovery, even whoami and login are absent:
   only operation lookup and return remain. Follow the [ingress procedure](#manage-installed-link-ingress)
   with an independently verified installation. With the API off, neither transport works.
 
@@ -77,7 +78,7 @@ without printing the request or retrying with guessed values.
 3. Pick the operation that matches the change:
    - **`krill_deploy`** for a normal deploy. An `image` app takes `tag` to move to a new tag; a `dockerfile` app is cloned and built with layer cache.
    - **`krill_rebuild`** when the build must not reuse cached layers (`dockerfile` apps only).
-   - **`krill_reload`** for a running app that just needs a restart. A stopped app can deploy instead. Confirm that outcome is authorized before calling; on `action: "deploy"` follow the returned ID as in step 4.
+   - **`krill_reload`** requests `restart` (`status: "ok"`) on the current spec only when the service exists and wants tasks. Missing or zero desired, even a global app with no eligible nodes, means a full deploy. Confirm that outcome is authorized before calling. On `action: "deploy"` follow the returned ID as in step 4. A failed read does neither; do not substitute Deploy.
 4. `krill_deploy` and `krill_rebuild` are asynchronous: they return a `deployment_id` right away and the build runs on the server. Wait with `krill_deployment_status` and `wait: 120` (rule 1); repeat while it still says `running`. `settling: true` means the spec is applied and Swarm is still rolling it out — not done yet.
 5. On `done`, verify with `krill_app_status` that replicas read `n/n` and the status is `running`, and that `failed_since_deploy` is 0 and `health` (if any) is `healthy`. A green deployment with `0/1` replicas or failed tasks means the container started and died — go to the diagnose branch. To see the app's ready line (for example `listening`), look in three steps, so the gaps between calls are covered:
    1. `krill_app_logs` with `contains: "listening"` and `since` = the deployment's `started_at`. Found — go on.

@@ -83,7 +83,30 @@ The observability agents and the gateway hash the whole serialized `ServiceSpec`
 
 ## App lifecycle controls
 
-Deploy/Reload/Rebuild/Stop (and Apply settings, see [above](#saved-settings-that-are-not-live-yet-and-apply-settings)) buttons on the app's deployments tab. Reload = `engine.ServiceRestart` (no rebuild, and no saved setting applied: the containers restart on the spec they run) for a running app, but a full deploy for a stopped (0 replicas) or never-deployed one — a restart would bring it back on the spec it was stopped with, i.e. the shared network after the org-network migration (the API's `Reload` then returns `{action:"deploy", deployment_id}`); Rebuild = `EnqueueRebuild` (`docker build --no-cache`); Stop = `Deployer.StopApp` (cancel every deploy of the app that has not applied its spec, then `ServiceScale → 0` — see [Stop cancels an unfinished deploy](#stop-cancels-an-unfinished-deploy)), the same for the UI and the API's `krill_stop`; Deploy brings it back up.
+`internal/deploy/app_lifecycle.go` acts on an already authorized stock app.
+The panel calls it directly, even with the Agent API off. It passes `manual`;
+[REST and MCP](agent-api.md#stock-application-lifecycle-krl-110) pass `api`.
+
+- `Deployer.DeployApp` queues the saved source unless the image app has a complete
+  image/tag override. The form trims both fields. Only the panel edits Git source:
+  a nonblank URL saves the URL, branch (blank keeps the previous branch) and
+  Dockerfile path **before** admission, even on refusal. An image override instead
+  [travels with the job](#deploy-jobs-carry-their-tag). Rebuild uses
+  `EnqueueRebuildErr` (`--no-cache` for Dockerfile builds). The panel hides the
+  button for images but a direct panel POST still re-pulls; the API rejects it.
+- `ReloadApp` reads `ServiceState` once. Only `Found && Desired > 0` requests a
+  restart of the existing spec, regardless of running count. Missing or zero
+  desired queues an ordinary deploy: reviving an old spec could put the app back
+  on a shared network. Global zero can mean no eligible node, not an intentional
+  stop. A failed read or restart never falls back to Deploy.
+- `StopApplication` requires both engine and deployer. It passes the actor to
+  [StopApp](#stop-cancels-an-unfinished-deploy) and scales under its routing lock.
+  `ServiceScale(0)` removes a global service; Deploy recreates it. Keep cancelled
+  IDs even on error. A callback error is a scale failure. Other StopApp errors
+  are cancellation or wait failures, possibly **after** successful scale. Only a
+  clean return leads to `SetStatus(idle)`; that write can fail independently.
+  Neither the scale nor cancellations are undone. This does not serialize the
+  status write against a newly submitted ordinary deploy.
 
 ## Advanced container settings
 

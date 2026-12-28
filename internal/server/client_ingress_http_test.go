@@ -230,6 +230,7 @@ func TestInstalledIngressAgentDraftAndLockedMutations(t *testing.T) {
 		{"POST", path + "/env", `{"key":"DRAFT"}`, fx.token, 400, "invalid"},
 		{"POST", path + "/deploy", `{"tag":"next","tag":"next"}`, fx.token, 400, "invalid"},
 		{"POST", path + "/deploy", `{"tag":"next"}`, fx.token, 200, ""},
+		{"POST", path + "/reload", `{}`, fx.token, 423, "ingress_gateway_locked"},
 		{"POST", path + "/stop", `{}`, fx.token, 423, "ingress_gateway_locked"},
 		{"POST", path + "/%73top", `{}`, fx.token, 423, "ingress_gateway_locked"},
 		{"POST", path + "%2fdeploy", `{"tag":"next"}`, fx.token, 423, "ingress_gateway_locked"},
@@ -299,8 +300,10 @@ func TestInstalledIngressAgentDraftAndLockedMutations(t *testing.T) {
 			}
 		}
 		ref := fmt.Sprintf(`{"app":%q}`, fx.path)
-		if got := call("krill_stop", ref); !strings.Contains(got, "ingress_gateway_locked:") {
-			t.Errorf("MCP stop result: %s", got)
+		for _, tool := range []string{"krill_reload", "krill_stop"} {
+			if got := call(tool, ref); !strings.Contains(got, "ingress_gateway_locked:") {
+				t.Errorf("MCP %s result: %s", tool, got)
+			}
 		}
 		if token == foreign {
 			if got := call("krill_app_status", ref); !strings.Contains(got, "not_found:") {

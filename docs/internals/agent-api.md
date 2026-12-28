@@ -108,6 +108,28 @@ twelve agent-facing operations over apps that **already exist** (plus four creat
 - **Routes:** `config` and `domain-status`, like all app actions, are recognized only after a well-formed reference (a numeric id or three segments), so an existing app named `config` keeps `GET …/proj/env/config`. See `docs/superpowers/specs/2026-11-26-agent-api-harness-gaps.md` (local).
 - **krill-cli parity (2026-11-26):** the CLI (`internal/krillcli`) reaches every diagnostic operation — `whoami`, `status` (tasks, health, usage; one extra deployment read for `settling` while the last deploy runs), `config`, `domains`, `logs --since/--until/--contains/--wait-for`, `backups [run --wait]` — and waits on deployments with `?wait=` (`deployflow.await`: 120 s per request — the log is saved only when a deployment ends, so a shorter window shows nothing sooner; long calls run on `client.long`, which has no 30 s `Client.Timeout`, bounded by wait + 30 s; the watch's requests and pauses run on a context ending at `--timeout` + 5 s, and a proxy's 502/504 is lost contact, exit 4; after a 504 on a held request the watch polls without `?wait=`). **An older server is detected, never guessed at:** an answer to `?wait=` back in under half the asked wait while `running` gets the old poll pause before the next request (an old server ignores the parameter and would otherwise be asked again at once, past 60/min); `config`/`domain-status` are sent only for well-formed refs, so a 400 "`<ref>/config` is neither a numeric id nor…" can only mean an older server (`client.refShaped`); a plain-text router 404 on `/backups` means an older server only once `whoami` works — otherwise the agent API is off (`client.routeMissing`); `--wait-for` is preceded by the same `whoami` probe (an older server's ordinary read can fail with a 500 before any shape shows) and an array answer is still an older server; the `/backups` probe returns whoami's own error unless it is the router 404 too, and a whoami that reports an instance means the route is blocked in between, not an old server; `--since/--until/--contains`, which an older server silently ignores, are preceded by a `whoami` probe (`instance.version` came in the same release). Each gives `client.OldServerError` → exit 2. `TestKrillCLIClientAgainstTheServer` (`internal/server`) drives the client against the real current handlers; the drift test now also compares nested objects.
 
+## Stock application lifecycle (KRL-110)
+
+`Service.Deploy`, `Reload` and `Stop` call the same [Go operations](deploy.md#app-lifecycle-controls)
+as the panel, after `requireWrite` and `resolveApp`. The cookie path still requires
+an admin or owner and checks each URL parent. It neither constructs an API identity
+nor calls REST. Only the API validates a bare image tag with `webhook.ValidTag`;
+it never edits the repository. Rebuild refuses images even though the panel's
+unadvertised image Rebuild POST re-pulls.
+
+Reload returns `restart/ok` without an ID or `deploy/running` with the accepted
+ID. The latter follows ordinary admission, including on global zero desired.
+In-flight maps to `conflict` (409), org cap, queue full and shutdown to
+`unavailable` (503, `Retry-After: 30`). MCP prefixes tool errors with those codes.
+A failed state read, restart or Stop stays an internal error, not a queue refusal.
+Stop records the token owner and token ID on cancellation. Log failed stage,
+scale result and cancelled IDs before `AppWriteError` redacts the cause. An error
+can follow successful scale; check both live status and deployment history.
+
+[Fixed ingress](#agent-api-in-installed-fixed-ingress-krl-052) dispatches its
+selected-image REST Deploy before stock admission. No fixed MCP Deploy or
+fixed Reload, Rebuild or Stop. Return-only mounts no app operations.
+
 ## Conditional application settings (KRL-108)
 
 `readSettings` checks the section capability before reading a PUT with

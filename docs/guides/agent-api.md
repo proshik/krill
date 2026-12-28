@@ -131,8 +131,8 @@ and deployment ID, submit via REST or MCP rather than inferring it from CLI hist
 | `GET /api/v1/apps/{app}/env` | read | Variable **names** and their source (`literal` / `db-link` / `bucket-link`) — never values. |
 | `POST /api/v1/apps/{app}/deploy` | write | Optional body `{"tag":"v1.2.3"}` for image apps — a bare tag, not a full image reference. Returns `{deployment_id, status}`. |
 | `POST /api/v1/apps/{app}/rebuild` | write | Build without cache; Dockerfile apps only. Returns `{deployment_id, status}`. |
-| `POST /api/v1/apps/{app}/reload` | write | Restart the tasks in place — same image, no build, no pull (`{"action":"restart","status":"ok"}`). A stopped app is deployed instead: `{"action":"deploy","status":"running","deployment_id":…}`. |
-| `POST /api/v1/apps/{app}/stop` | write | Scale to zero; a deploy brings it back. A deploy that has not applied its spec yet is cancelled — but a tag it carried is already the app's tag, so a later deploy without `tag` ships that one; pass the previous tag to go back. If Stop answers with an error, the service may already be scaled to zero while the cancelled deploy still reads `running` (its outcome could not be written); call Stop again before a new deploy — it retries the write. |
+| `POST /api/v1/apps/{app}/reload` | write | If the service exists and wants tasks, restart its current spec (`{"action":"restart","status":"ok"}`). Missing or zero desired queues a deploy (`{"action":"deploy","status":"running","deployment_id":…}`), even for a global service without eligible nodes. A failed read does neither. |
+| `POST /api/v1/apps/{app}/stop` | write | Cancel unapplied deployments, then scale to zero or remove a global service. An admitted tag stays saved. A later Deploy starts the app with the saved settings. |
 | `POST /api/v1/apps/{app}/apply-settings` | write | `{"expected_latest_deployment_id":42}` — apply saved settings to the pinned image. |
 | `POST /api/v1/apps/{app}/rollback` | write | `{"expected_latest_deployment_id":42,"source_deployment_id":37}` — roll out a confirmed snapshot, not database or volume contents. |
 | `POST /api/v1/apps/{app}/env` | write | `{"key":"K","value":"V"}` or `{"key":"K","remove":true}` — one line, the rest untouched. The value must be a single line (base64-encode a PEM key or JSON). |
@@ -171,7 +171,13 @@ the setting. Even when `label_sync` is `requested`, verify traffic, including ea
 paths after a TLS change. See the [revision and sync contract](../internals/agent-api.md#existing-app-domains-krl-059)
 and [operator recovery steps](../../skills/krill-deploy/SKILL.md#change-an-existing-app-domain).
 
-Deploys are **asynchronous**: `deploy` and `rebuild` return a `deployment_id` at once, and the
+If **Stop** fails, check live status and deployment history before any retry.
+Cancellation can precede a scale failure. Conversely, the service may already
+be down while a cancelled deployment still reads `running` or the saved app
+status is stale. If stopping is still intended and no new work has started,
+Stop again to retry recording the cancellation and status.
+
+Deploys are **asynchronous**: `deploy`, `rebuild` and Reload with `action: "deploy"` return a `deployment_id` at once, and the
 caller waits with `GET /api/v1/deployments/{id}?wait=120` (repeat while it still says `running`)
 until `running` becomes `done` or `error`. `done`
 means Swarm finished the rolling update with the new tasks running. A deployment is `running`
@@ -382,11 +388,11 @@ under the earlier piece's time. Shorter lines are not affected. A fix is planned
   not be checked, the transactional store is unavailable or Swarm discovery
   failed. Do not reissue the token or automatically replay a conditional save.
   Respect `Retry-After`, then re-read config or placement and verify intent.
-- A deploy, rebuild or reload that is not accepted creates no deployment and changes nothing:
+- Stock Deploy, Rebuild and Reload **when it needs a deployment** can be refused:
   `409 conflict` when this app already has a deployment in progress (poll it), `503
-  unavailable` with `Retry-After` when the queue is full, the organization has
-  `KRILL_MAX_BUILDS_PER_ORG` deployments in progress, or Krill is shutting down. An accepted one
-  always returns a `deployment_id`.
+  unavailable` with `Retry-After: 30` when the queue is full, the organization has
+  `KRILL_MAX_BUILDS_PER_ORG` deployments in progress, or Krill is shutting down.
+  A refused tag is not saved. Admission returns a `deployment_id`; a restart does not.
 - Reading env values is deliberately impossible: everything an agent reads reaches its model
   provider. Writing a value is allowed.
 - Tokens cross the network in clear text over plain HTTP. Krill logs a warning at startup when

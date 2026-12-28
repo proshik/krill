@@ -20,6 +20,7 @@ import (
 
 	"github.com/proshik/krill/internal/api"
 	db "github.com/proshik/krill/internal/database/gen"
+	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/org"
 	"github.com/proshik/krill/internal/server"
 )
@@ -511,6 +512,28 @@ func (e *appWriteEngine) ServiceRestart(context.Context, string) error {
 func (e *appWriteEngine) ServiceScale(context.Context, string, uint64) error {
 	e.scales.Add(1)
 	return nil
+}
+
+func TestPanelReloadFailureAudit(t *testing.T) {
+	for stage, engine := range map[string]docker.Engine{
+		"state":   &reloadEngine{readErr: errors.New("write-canary")},
+		"restart": &appWriteEngine{},
+	} {
+		t.Run(stage, func(t *testing.T) {
+			f := lifecycleServer(t, engine, noopBuilder{}, false)
+			var logs writeLog
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			defer slog.SetDefault(old)
+			w := postForm(t, f.Config.Handler, f.ui+"/reload", f.cookie, nil)
+			logs.Lock()
+			defer logs.Unlock()
+			log := logs.buf.String()
+			if !hasErrFlash(w) || !strings.Contains(log, "stage="+stage) || strings.Contains(log, "write-canary") {
+				t.Fatal("missing reload failure stage or leaked engine diagnostics")
+			}
+		})
+	}
 }
 
 func TestAppWriteBodies(t *testing.T) {

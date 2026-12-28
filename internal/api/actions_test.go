@@ -475,7 +475,12 @@ func TestReloadDeploysAStoppedApp(t *testing.T) {
 func TestStopScalesTheAppsServiceToZero(t *testing.T) {
 	f := newAPIFixture(t)
 	eng := &stubActionsEngine{}
-	svc := api.NewService(f.q, eng, nil)
+	if err := api.NewService(f.q, eng, nil).Stop(t.Context(), f.ident, f.appIDString); err == nil || eng.scaled != "" {
+		t.Fatal("Stop bypassed deployment cancellation without a deployer")
+	}
+	dep := deploy.New(eng, noopBuilder{}, deploy.NewDBStore(f.q), deploy.NewLogHub(), "krill-net")
+	t.Cleanup(dep.Stop)
+	svc := api.NewService(f.q, eng, dep)
 	if err := svc.Stop(t.Context(), f.ident, f.appIDString); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
