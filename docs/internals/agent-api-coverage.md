@@ -54,7 +54,7 @@ explain the contracts; the [operator skill](../../skills/krill-deploy/SKILL.md) 
 | Attach/detach named volume, change owner | `PUT /apps/{ref}/volumes` | `krill_set_volume` | `set-volume APP` | Available ([KRL-060]). Operator, config revision and JSON stdin. Owner in config; detach keeps data, refuses schedules. |
 | Publish/remove TCP/UDP host port | `PUT /apps/{ref}/ports` | `krill_set_port` | `set-port APP` | Available ([KRL-060]). Operator, config revision and JSON stdin. No firewall change. |
 | Change healthcheck | `PUT /apps/{ref}/healthcheck` | `krill_set_healthcheck` | `set-healthcheck APP` | Available ([KRL-060]). Operator, config revision and JSON stdin. Timings readable; command write-only. |
-| Set CPU, memory, replicas, restart condition/attempts | `GET /apps/{ref}/config` | `krill_app_config` | `config` | Partial: effective limits and sources, no save · [KRL-069]. |
+| Set CPU, memory, replicas, restart condition/attempts | `PUT /apps/{ref}/resources` | `krill_set_resources` | `set-resources APP` | Available ([KRL-069]). Operator in this org, config revision, JSON stdin. Draft only; empty limit restores inheritance. Read effective values and sources via config, not live usage. |
 | Select any/pinned/global placement and nodes | `GET /apps/{ref}/config` | `krill_app_config` | `config` | Partial: no selection write or label reconciliation · [KRL-070]. |
 | Override container command or pre-deploy command | — | — | — | Excluded: arbitrary code on a later deploy, not ordinary resource fields. Never expose stored commands. |
 

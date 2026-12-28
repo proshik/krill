@@ -29,7 +29,7 @@ For apps and databases, the operational tools **read and operate what already ex
 | `krill_stop` | write | Scale to zero replicas, cancelling a deploy that has not applied yet (a tag it carried stays the app's tag); `krill_deploy` brings it back |
 | `krill_set_env` | write | Set, add or remove one variable, leaving the rest of the file untouched |
 | `krill_batch_env` | write | [Save multiple literal edits atomically](#save-runtime-drafts) |
-| `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck` | operator | [Save one runtime change](#save-runtime-drafts) in this organization only |
+| `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck`, `krill_set_resources` | operator | [Save one runtime change](#save-runtime-drafts) in this organization only |
 | `krill_backup_now` | write | Start a configured backup now (`kind` + `id` from `krill_list_backups`); asynchronous, answers `started_at` |
 | `krill_create_database` | provision | Create a logical Postgres database in `environment` (`project/env`) on an existing `server` |
 | `krill_create_app` | provision | Create an image app in `environment` — not deployed; primary `domain` optional (default internal, no HTTPS) |
@@ -63,7 +63,8 @@ An app is addressed as `project/environment/app` or by numeric id — `krill_lis
 1. Verify installation, org, app and explicit production approval. Read `krill_app_config` and keep `revision`. Missing revision or installed ingress: stop. Send `app` and `expected_revision` with every call below. `can_write` alone does not prove operator access.
 2. Only change requested fields. For a literal batch, check names and origins via `krill_list_env`. Pass `edits` such as `[{"key":"MODE","value":"worker"},{"key":"OLD_MODE","remove":true}]` to `krill_batch_env`. Do not invent values, change classifications, unlink, or split a failed batch. Use protected REST or CLI stdin for secrets, **not** tool arguments or argv.
 3. With a live operator in this org: `krill_set_volume` takes `name`, `action` (`add` with `mount_path` and optional `owner`, `owner` with `uid:gid` or `""`, or `detach`). Check placement before chown and `krill_list_backups` before detach; keep schedules and data. `krill_set_port` takes `action` (`add` or `remove`), `host_port`, `protocol` (`tcp` or `udp`), plus `container_port` only on add. Confirm exposure outside Traefik. `krill_set_healthcheck` patches `command`, `interval`, `timeout`, `start_period`, `retries`. Preserve a hidden command by omission; `command:""` alone removes the override. Never embed secrets or use a check as a shell.
-4. A receipt `{id,revision}` is **saved only**. Re-read config, check `pending` (`known:false` is inconclusive). After a conflict or lost reply, compare state and stop if intent is unclear. Never automatically refresh the revision, overwrite a hidden value to probe it or deploy as part of saving. Apply separately with approval.
+4. `krill_set_resources` requires an operator token for this org with **both** live org admin/owner and instance admin. Send only requested fields: `cpu_limit:"0.5"` (minimum 0.01), `memory_limit:"256m"` (minimum 6 MiB), `replicas` (1–20), `restart_condition` (`any`, `on-failure`, `none`), `restart_max_attempts` (0–2147483647, 0 unlimited). To reset just CPU, send `cpu_limit:""` with `app` and `expected_revision`. Never copy an inherited value back as an override. Check `resources.cpu_limit_source` and `memory_limit_source` (`explicit`, `default`, `none`) on re-read. These are next-deploy settings; global services ignore replicas.
+5. A receipt `{id,revision}` is **saved only**. Re-read config, check `pending` (`known:false` is inconclusive). After a conflict or lost reply, compare state and stop if intent is unclear. Never automatically refresh the revision, overwrite a hidden value to probe it or deploy as part of saving. Apply separately with approval.
 
 ## Apply saved settings or roll back
 
@@ -130,7 +131,7 @@ Use the `krill-cli` command line when the krill MCP server is not connected, whe
 | `krill_stop` | `stop APP` |
 | `krill_set_env` | legacy single edit; `env rm KEY APP` for removal. Use `env batch` for values instead of argv. |
 | `krill_batch_env` | `env batch APP` — REST body on protected stdin, including `expected_revision` |
-| `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck` | `set-volume APP`, `set-port APP`, `set-healthcheck APP` — same stdin convention, no `app` in the body |
+| `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck`, `krill_set_resources` | `set-volume APP`, `set-port APP`, `set-healthcheck APP`, `set-resources APP` — same stdin convention, no `app` in the body |
 | `krill_backup_now` | `backups run KIND ID [--wait]` — `--wait` follows this run and compares `last_run_at` with `started_at` for you |
 | `krill_create_*`, `krill_add_domain`, `krill_link_database` | none — provisioning is MCP or REST only |
 

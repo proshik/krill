@@ -81,7 +81,7 @@ Apple-silicon laptop and deployed to an amd64 server loads fine and dies on star
 ## Commands
 
 `deploy` (alias `up`) · `init` · `login` · `context [use|rm]` · `whoami` · `apps` · `status` ·
-`config` · `set-volume` · `set-port` · `set-healthcheck` · `domains` · `logs` ·
+`config` · `set-volume` · `set-port` · `set-healthcheck` · `set-resources` · `domains` · `logs` ·
 `deployments` · `deployment ID [--watch]` · `env [set|rm|batch]` ·
 `backups [run]` · `stop` · `reload` · `rebuild` · `version` · `completion`
 
@@ -134,9 +134,22 @@ explicit APP, need no local project or Docker, and print `{id,revision}` as JSON
 | `set-volume APP` | operator | `action` (`add`, `owner`, `detach`), `name`, mount path or owner as applicable |
 | `set-port APP` | operator | `action` (`add`, `remove`), `host_port`, `protocol`; `container_port` on add |
 | `set-healthcheck APP` | operator | Only the fields to change. Omit `command` to keep it. |
+| `set-resources APP` | operator | Patch `memory_limit`, `cpu_limit`, `replicas`, `restart_condition` or `restart_max_attempts`. Omit to keep, use `""` to reset a limit. |
 | `env batch APP` | write | `edits` array of literal sets and removals, all or none |
 
-For example, with a protected request file outside the repository:
+For example, to restore only the CPU default, put
+`{"expected_revision":"<reviewed revision>","cpu_limit":""}` in a protected
+file outside the repository. Use an operator token with current org admin/owner
+and instance admin rights. Verify `resources.cpu_limit_source` is `default` or
+`none` and check `pending` before deciding whether to Apply. Fixed ingress and
+gateway transitions block saving.
+
+```sh
+krill-cli -c prod set-resources acme/production/bot < "$REQUEST_FILE"
+krill-cli -c prod --json config acme/production/bot
+```
+
+For a literal env batch, use a separate file:
 
 ```sh
 krill-cli -c prod env batch acme/production/bot < "$REQUEST_FILE"

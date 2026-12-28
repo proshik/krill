@@ -49,7 +49,7 @@ claude mcp add --transport http krill https://krill.example.com/mcp \
 | read | `krill_whoami`, `krill_list_apps`, `krill_app_status`, `krill_app_logs`, `krill_deployments`, `krill_deployment_status`, `krill_list_env`, `krill_app_config`, `krill_list_backups`, `krill_domain_status`, `krill_domain_settings`, `krill_app_link` (granted client org) |
 | write | `krill_deploy`, `krill_rebuild`, `krill_reload`, `krill_stop`, `krill_set_env`, `krill_batch_env`, `krill_set_domain`, `krill_backup_now`, `krill_app_set_egress` (granted client org; confirm production saves before calling) |
 | provision | `krill_create_database`, `krill_create_app`, `krill_add_domain`, `krill_link_database` |
-| operator | `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck`, `krill_link_status`, `krill_link_set_role`, `krill_link_pairing_code`, `krill_link_pair`, `krill_link_remove_peer`, `krill_link_unpair`, `krill_link_set_destinations`, `krill_link_set_org_grants` |
+| operator | `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck`, `krill_set_resources`, `krill_link_status`, `krill_link_set_role`, `krill_link_pairing_code`, `krill_link_pair`, `krill_link_remove_peer`, `krill_link_unpair`, `krill_link_set_destinations`, `krill_link_set_org_grants` |
 
 Apps are addressed by a `project/environment/app` path or a numeric id; `krill_list_apps`
 returns both.
@@ -170,7 +170,31 @@ values and commands, not command arguments, query parameters or a model transcri
 | `/volumes` | `krill_set_volume` | operator | `action: "add"`, `name`, `mount_path`, optional `owner`; `action: "owner"`, `name`, `owner`; or `action: "detach"`, `name`. |
 | `/ports` | `krill_set_port` | operator | `action: "add"` or `"remove"`, `host_port`, `protocol` (`tcp` or `udp`). Include `container_port` only for add. Ports are integers 1–65535. |
 | `/healthcheck` | `krill_set_healthcheck` | operator | Patch `command`, `interval`, `timeout`, `start_period`, `retries` (integer 0–2147483647). Omitted fields stay unchanged. |
+| `/resources` | `krill_set_resources` | operator | At least one of `memory_limit`, `cpu_limit` (strings), `replicas` (integer 1–20), `restart_condition` (`any`, `on-failure`, `none`), `restart_max_attempts` (integer 0–2147483647; 0 means unlimited). |
 | `/env-batch` | `krill_batch_env` | write | `edits`: 1–128 distinct keys, each with `value` (including `""`) or `remove:true`. |
+
+Example resource draft: set half a CPU and two replicas, restore memory
+inheritance and leave restart settings unchanged.
+
+```json
+{"expected_revision":"<revision>","cpu_limit":"0.5","memory_limit":"","replicas":2}
+```
+
+Resource writes are restricted to the token's organization. Existing `operator`
+tokens qualify only while the owner is both an org admin/owner and an instance
+admin, even on an open MCP session. `write` and `provision` do not qualify.
+Use a unique app path or the verified ID. Both `config` and resource writes
+reject ambiguous paths (400); a foreign app is 404 after the permissions check.
+Ingress ownership or transition blocks these writes (423).
+
+Limits use the same units as Advanced (`256m`, `1g`, `0.5` CPUs). Surrounding
+whitespace is trimmed. A nonempty limit must be finite, positive, fit in the
+supported integer range and reach 6 MiB or 0.01 CPU respectively. Send `""`
+to clear one override, not `0` or `null`. Omit fields to keep them. In `config`,
+`resources.memory_limit_source` and `cpu_limit_source` are `explicit`, `default`
+or `none` (no limit value). These are effective **next-deploy** settings, not a
+live measurement. A changed effective spec appears under `pending.sections` as
+`runtime` when comparable. Global placement ignores replica count.
 
 Example batch (replace the revision with the one reviewed):
 

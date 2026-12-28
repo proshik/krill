@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/proshik/krill/internal/api"
 	"github.com/proshik/krill/internal/auth"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/deploy"
@@ -1017,34 +1018,23 @@ func (s *Server) saveAdvanced(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	command := strings.TrimSpace(r.FormValue("command"))
-	memLimit := strings.TrimSpace(r.FormValue("memory_limit"))
-	if _, err := docker.ParseMemoryBytes(memLimit); err != nil {
-		s.flashErrT(w, r, "flash.err.invalid_mem")
-		return
-	}
-	cpuLimit := strings.TrimSpace(r.FormValue("cpu_limit"))
-	if _, err := docker.ParseNanoCPUs(cpuLimit); err != nil {
-		s.flashErrT(w, r, "flash.err.invalid_cpu")
-		return
-	}
-	replicas, err := strconv.Atoi(strings.TrimSpace(r.FormValue("replicas")))
-	if err != nil || replicas < 1 || replicas > 20 {
+	replicas, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("replicas")), 10, 32)
+	if err != nil {
 		s.flashErrT(w, r, "flash.err.replicas_range")
 		return
 	}
-	cond := r.FormValue("restart_condition")
-	if cond != "any" && cond != "on-failure" && cond != "none" {
-		s.flashErrT(w, r, "flash.err.invalid_restart_cond")
-		return
+	var attempts int64
+	if raw := strings.TrimSpace(r.FormValue("restart_max_attempts")); raw != "" {
+		attempts, err = strconv.ParseInt(raw, 10, 32)
+		if err != nil {
+			s.flashErrT(w, r, "flash.err.max_attempts")
+			return
+		}
 	}
-	maxAttStr := strings.TrimSpace(r.FormValue("restart_max_attempts"))
-	if maxAttStr == "" {
-		maxAttStr = "0"
-	}
-	maxAtt, err := strconv.Atoi(maxAttStr)
-	if err != nil || maxAtt < 0 {
-		s.flashErrT(w, r, "flash.err.max_attempts")
-		return
+	resources := api.ResourceChange{
+		MemoryLimit: new(r.FormValue("memory_limit")), CPULimit: new(r.FormValue("cpu_limit")),
+		Replicas: new(int32(replicas)), RestartCondition: new(r.FormValue("restart_condition")),
+		RestartMaxAttempts: new(int32(attempts)),
 	}
 	hcCmd := strings.TrimSpace(r.FormValue("healthcheck_cmd"))
 	hcInterval := strings.TrimSpace(r.FormValue("healthcheck_interval"))
@@ -1071,23 +1061,44 @@ func (s *Server) saveAdvanced(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := s.q.UpdateApplicationAdvanced(r.Context(), db.UpdateApplicationAdvancedParams{
+	if s.apiSvc != nil {
+		release, err := s.apiSvc.LockResourceWrite(r.Context())
+		if err != nil {
+			s.flashErrT(w, r, "flash.err.save_settings")
+			return
+		}
+		defer release()
+	}
+	if err := api.CheckResourceIngress(r.Context(), s.q, c.App.ID); err != nil {
+		logFrom(r).Error("saveAdvanced: could not confirm stock routing", "err_type", fmt.Sprintf("%T", err), "app_id", c.App.ID)
+		s.flashErrT(w, r, "flash.err.save_settings")
+		return
+	}
+	if err := resources.SaveAdvanced(r.Context(), s.q, db.UpdateApplicationAdvancedParams{
 		ID:                     c.App.ID,
 		Command:                nilIfEmpty(command),
 		PredeployCommand:       strings.TrimSpace(r.FormValue("predeploy_command")),
-		MemoryLimit:            nilIfEmpty(memLimit),
-		CpuLimit:               nilIfEmpty(cpuLimit),
-		Replicas:               int32(replicas),
-		RestartCondition:       cond,
-		RestartMaxAttempts:     int32(maxAtt),
 		HealthcheckCmd:         nilIfEmpty(hcCmd),
 		HealthcheckInterval:    nilIfEmpty(hcInterval),
 		HealthcheckTimeout:     nilIfEmpty(hcTimeout),
 		HealthcheckRetries:     int32PtrIfSet(hcRetries),
 		HealthcheckStartPeriod: nilIfEmpty(hcStart),
 	}); err != nil {
-		logFrom(r).Error("saveAdvanced: failed to update advanced settings", "err", err, "app_id", c.App.ID)
-		s.flashErrT(w, r, "flash.err.save_settings")
+		switch err {
+		case api.ErrMemoryLimit:
+			s.flashErrT(w, r, "flash.err.invalid_mem")
+		case api.ErrCPULimit:
+			s.flashErrT(w, r, "flash.err.invalid_cpu")
+		case api.ErrReplicas:
+			s.flashErrT(w, r, "flash.err.replicas_range")
+		case api.ErrRestartCondition:
+			s.flashErrT(w, r, "flash.err.invalid_restart_cond")
+		case api.ErrRestartAttempts:
+			s.flashErrT(w, r, "flash.err.max_attempts")
+		default:
+			logFrom(r).Error("saveAdvanced: failed to update advanced settings", "err_type", fmt.Sprintf("%T", err), "app_id", c.App.ID)
+			s.flashErrT(w, r, "flash.err.save_settings")
+		}
 		return
 	}
 	logFrom(r).Info("advanced settings updated", "app_id", c.App.ID, "app_name", c.App.Name)

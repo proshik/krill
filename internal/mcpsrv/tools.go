@@ -171,6 +171,7 @@ var toolRegistrations = []toolRegistration{
 	runtimeTool[volumeArgs]("krill_set_volume", "volumes", "Operator: add a named volume (mount_path, optional owner), set action owner (empty clears), or detach by name without destroying data. Backup schedules block detach."),
 	runtimeTool[portArgs]("krill_set_port", "ports", "Operator: add or remove a raw published host_port and protocol (tcp/udp). Include container_port only for add. Bypasses Traefik."),
 	runtimeTool[healthArgs]("krill_set_healthcheck", "healthcheck", "Operator: patch the container healthcheck. Omit command to preserve it, or send only an empty command to remove the override. Never put secrets in tool arguments."),
+	{toolSetResources, registerSetResources},
 	runtimeTool[batchArgs]("krill_batch_env", "env-batch", "Write: atomically edit 1-128 distinct literal keys with value or remove:true. Use protected REST or CLI stdin for sensitive input, not a model transcript."),
 	{toolListBackups, registerListBackups},
 	{toolBackupNow, registerBackupNow},

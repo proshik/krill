@@ -32,6 +32,8 @@ func TestSplitAppRef(t *testing.T) {
 		{"acme/production/bot/rebuild", "acme/production/bot", "rebuild"},
 		{"acme/production/bot/reload", "acme/production/bot", "reload"},
 		{"acme/production/bot/stop", "acme/production/bot", "stop"},
+		{"acme/production/resources", "acme/production/resources", ""},
+		{"acme/production/resources/resources", "acme/production/resources", "resources"},
 		{"acme/production/bot/deployments", "acme/production/bot", "deployments"},
 
 		// A bare verb-looking single segment: is "deploy" an app named

@@ -10,6 +10,88 @@ import (
 	"time"
 )
 
+const applicationsByExactPath = `-- name: ApplicationsByExactPath :many
+SELECT a.id, a.environment_id, a.name, a.image, a.tag, a.domain, a.port, a.status, a.created_at, a.updated_at, a.source_type, a.git_url, a.git_branch, a.dockerfile_path, a.registry_id, a.memory_limit, a.cpu_limit, a.replicas, a.restart_condition, a.restart_max_attempts, a.healthcheck_cmd, a.healthcheck_interval, a.healthcheck_timeout, a.healthcheck_retries, a.healthcheck_start_period, a.command, a.env_text, a.git_credential_id, a.build_args, a.build_secrets, a.placement_mode, a.placement_nodes, a.auto_deploy, a.webhook_secret, a.metrics_enabled, a.metrics_token, a.metrics_token_env, a.env_public_keys, a.predeploy_command FROM projects p
+JOIN environments e ON e.project_id = p.id
+JOIN applications a ON a.environment_id = e.id
+WHERE p.organization_id = $1 AND p.name = $2
+    AND e.name = $3 AND a.name = $4
+LIMIT 2
+`
+
+type ApplicationsByExactPathParams struct {
+	OrgID       int64  `json:"org_id"`
+	ProjectName string `json:"project_name"`
+	EnvName     string `json:"env_name"`
+	AppName     string `json:"app_name"`
+}
+
+// Resolve the whole path in one snapshot, even during concurrent project renames.
+func (q *Queries) ApplicationsByExactPath(ctx context.Context, arg ApplicationsByExactPathParams) ([]Application, error) {
+	rows, err := q.db.Query(ctx, applicationsByExactPath,
+		arg.OrgID,
+		arg.ProjectName,
+		arg.EnvName,
+		arg.AppName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Application
+	for rows.Next() {
+		var i Application
+		if err := rows.Scan(
+			&i.ID,
+			&i.EnvironmentID,
+			&i.Name,
+			&i.Image,
+			&i.Tag,
+			&i.Domain,
+			&i.Port,
+			&i.Status,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.SourceType,
+			&i.GitUrl,
+			&i.GitBranch,
+			&i.DockerfilePath,
+			&i.RegistryID,
+			&i.MemoryLimit,
+			&i.CpuLimit,
+			&i.Replicas,
+			&i.RestartCondition,
+			&i.RestartMaxAttempts,
+			&i.HealthcheckCmd,
+			&i.HealthcheckInterval,
+			&i.HealthcheckTimeout,
+			&i.HealthcheckRetries,
+			&i.HealthcheckStartPeriod,
+			&i.Command,
+			&i.EnvText,
+			&i.GitCredentialID,
+			&i.BuildArgs,
+			&i.BuildSecrets,
+			&i.PlacementMode,
+			&i.PlacementNodes,
+			&i.AutoDeploy,
+			&i.WebhookSecret,
+			&i.MetricsEnabled,
+			&i.MetricsToken,
+			&i.MetricsTokenEnv,
+			&i.EnvPublicKeys,
+			&i.PredeployCommand,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countApplicationsByProject = `-- name: CountApplicationsByProject :one
 SELECT count(*) FROM applications a
 JOIN environments e ON e.id = a.environment_id
@@ -624,6 +706,54 @@ func (q *Queries) LockApplicationRow(ctx context.Context, id int64) (int64, erro
 	row := q.db.QueryRow(ctx, lockApplicationRow, id)
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockResourceTargets = `-- name: LockResourceTargets :many
+SELECT a.id FROM projects p
+JOIN environments e ON e.project_id = p.id
+JOIN applications a ON a.environment_id = e.id
+WHERE p.organization_id = $1 AND
+    (($2::boolean AND a.id = $3) OR
+     (NOT $2::boolean AND p.name = $4 AND e.name = $5 AND a.name = $6))
+ORDER BY a.id LIMIT 2
+FOR SHARE OF p, e FOR UPDATE OF a
+`
+
+type LockResourceTargetsParams struct {
+	OrgID       int64  `json:"org_id"`
+	ByID        bool   `json:"by_id"`
+	AppID       int64  `json:"app_id"`
+	ProjectName string `json:"project_name"`
+	EnvName     string `json:"env_name"`
+	AppName     string `json:"app_name"`
+}
+
+// Display names need not be unique. Resolve and lock up to two matches in one snapshot.
+func (q *Queries) LockResourceTargets(ctx context.Context, arg LockResourceTargetsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, lockResourceTargets,
+		arg.OrgID,
+		arg.ByID,
+		arg.AppID,
+		arg.ProjectName,
+		arg.EnvName,
+		arg.AppName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setApplicationAutoDeploy = `-- name: SetApplicationAutoDeploy :exec

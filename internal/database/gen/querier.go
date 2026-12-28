@@ -21,6 +21,8 @@ type Querier interface {
 	AddLinkEgressServed(ctx context.Context, arg AddLinkEgressServedParams) error
 	AdvanceEnvironmentCloneCleanup(ctx context.Context, arg AdvanceEnvironmentCloneCleanupParams) (string, error)
 	AppNotifyTarget(ctx context.Context, id int64) (AppNotifyTargetRow, error)
+	// Resolve the whole path in one snapshot, even during concurrent project renames.
+	ApplicationsByExactPath(ctx context.Context, arg ApplicationsByExactPathParams) ([]Application, error)
 	// Named by the logical database (several of them share one server).
 	BackupNotifyTarget(ctx context.Context, id int64) (BackupNotifyTargetRow, error)
 	BucketBackupNotifyTarget(ctx context.Context, id int64) (BucketBackupNotifyTargetRow, error)
@@ -456,6 +458,8 @@ type Querier interface {
 	LockLinkIngressPeers(ctx context.Context, names []string) ([]LockLinkIngressPeersRow, error)
 	LockLinkPairingCode(ctx context.Context, secretSha256 string) (LockLinkPairingCodeRow, error)
 	LockLinkSettings(ctx context.Context) (LinkSetting, error)
+	// Display names need not be unique. Resolve and lock up to two matches in one snapshot.
+	LockResourceTargets(ctx context.Context, arg LockResourceTargetsParams) ([]int64, error)
 	MarkEnvironmentCloneFencesPruned(ctx context.Context, requestKey string) (int64, error)
 	// A connect with the current certificate retires the previous one.
 	MarkLinkPeerConnected(ctx context.Context, arg MarkLinkPeerConnectedParams) error

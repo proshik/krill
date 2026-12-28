@@ -123,7 +123,7 @@ type ConfigPending struct {
 
 // AppConfig reports an application's saved settings, never a secret.
 func (s *Service) AppConfig(ctx context.Context, id Identity, ref string) (AppConfig, error) {
-	app, err := s.resolveApp(ctx, id, ref)
+	app, err := s.lookupApp(ctx, id, ref, true)
 	if err != nil {
 		return AppConfig{}, err
 	}

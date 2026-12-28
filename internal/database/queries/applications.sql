@@ -37,6 +37,26 @@ JOIN projects p ON p.id = e.project_id
 JOIN organizations o ON o.id = p.organization_id
 WHERE a.id = $1;
 
+-- name: ApplicationsByExactPath :many
+-- Resolve the whole path in one snapshot, even during concurrent project renames.
+SELECT a.* FROM projects p
+JOIN environments e ON e.project_id = p.id
+JOIN applications a ON a.environment_id = e.id
+WHERE p.organization_id = @org_id AND p.name = @project_name
+    AND e.name = @env_name AND a.name = @app_name
+LIMIT 2;
+
+-- name: LockResourceTargets :many
+-- Display names need not be unique. Resolve and lock up to two matches in one snapshot.
+SELECT a.id FROM projects p
+JOIN environments e ON e.project_id = p.id
+JOIN applications a ON a.environment_id = e.id
+WHERE p.organization_id = @org_id AND
+    ((@by_id::boolean AND a.id = @app_id) OR
+     (NOT @by_id::boolean AND p.name = @project_name AND e.name = @env_name AND a.name = @app_name))
+ORDER BY a.id LIMIT 2
+FOR SHARE OF p, e FOR UPDATE OF a;
+
 -- name: DeleteApplication :exec
 DELETE FROM applications WHERE id = $1;
 
