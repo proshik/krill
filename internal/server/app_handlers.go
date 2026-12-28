@@ -375,6 +375,16 @@ func (s *Server) appDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tab := appTab(r.URL.Query().Get("tab"), isAdminRole(c.Role))
+	if tab == "settings" || tab == "variables" {
+		w.Header().Set("Cache-Control", "no-store")
+		if isAdminRole(c.Role) {
+			if !s.loadDraft(w, r, &c, tab) {
+				return
+			}
+		} else {
+			c.App.Command, c.App.PredeployCommand, c.App.HealthcheckCmd = nil, "", nil
+		}
+	}
 	if !s.fillAppSheet(w, r, &c, tab) {
 		return
 	}
@@ -945,129 +955,57 @@ func (s *Server) actorName(ctx context.Context, uid int64) string {
 }
 
 func (s *Server) saveEnv(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadAppCtx(w, r)
-	if !ok {
-		return
-	}
-	raw := r.FormValue("env")
-	if _, dups := parseEnv(raw); len(dups) > 0 {
-		s.flashErr(w, r, i18n.Tf(r.Context(), "flash.err.duplicate_var", dups[0]))
-		return
-	}
-	if c.App.MetricsEnabled && deploy.EnvNameInUse(raw, nil, c.App.MetricsTokenEnv) {
-		s.flashErr(w, r, i18n.Tf(r.Context(), "flash.err.metrics_env_taken", c.App.MetricsTokenEnv))
-		return
-	}
-	publicKeys := envtext.PublicKeys(c.App.EnvText, c.App.EnvPublicKeys)
-	if _, present := r.Form["env_public_keys"]; present {
-		publicKeys = strings.Split(r.FormValue("env_public_keys"), "\n")
-	}
-	if err := s.q.UpdateApplicationEnvClassified(r.Context(), db.UpdateApplicationEnvClassifiedParams{
-		ID: c.App.ID, EnvText: raw, EnvPublicKeys: envtext.PublicKeys(raw, publicKeys),
-	}); err != nil {
-		logFrom(r).Error("saveEnv: failed to update application env", "err", err, "app_id", c.App.ID)
-		s.flashErr(w, r, err.Error())
-		return
-	}
-	logFrom(r).Info("environment variables updated", "app_id", c.App.ID, "app_name", c.App.Name)
-	s.flashOK(w, r, "flash.ok.env_saved")
-	http.Redirect(w, r, appURL(c)+"?tab=env", http.StatusSeeOther)
+	s.saveDraft(w, r, "env", func(ctx context.Context, q *db.Queries, a db.Application) error {
+		var public []string
+		if r.PostForm.Has("env_public_keys") {
+			public = strings.Split(strings.ReplaceAll(r.PostForm.Get("env_public_keys"), "\r\n", "\n"), "\n")
+		}
+		return api.SaveEnvForm(ctx, q, a, r.PostForm.Get("env"), public)
+	})
 }
 
-// saveAdvanced validates and persists the app's advanced container settings.
-// Applied on the next deploy (the ServiceSpec is rebuilt from these values).
 func (s *Server) saveAdvanced(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadAppCtx(w, r)
-	if !ok {
-		return
-	}
-	command := strings.TrimSpace(r.FormValue("command"))
-	replicas, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("replicas")), 10, 32)
-	if err != nil {
-		s.flashErrT(w, r, "flash.err.replicas_range")
-		return
-	}
-	var attempts int64
-	if raw := strings.TrimSpace(r.FormValue("restart_max_attempts")); raw != "" {
-		attempts, err = strconv.ParseInt(raw, 10, 32)
+	s.saveDraft(w, r, "advanced", func(ctx context.Context, q *db.Queries, a db.Application) error {
+		if err := api.CheckResourceIngress(ctx, q, a.ID); err != nil {
+			return err
+		}
+		get := r.PostForm.Get
+		replicas, err := strconv.ParseInt(strings.TrimSpace(get("replicas")), 10, 32)
 		if err != nil {
-			s.flashErrT(w, r, "flash.err.max_attempts")
-			return
+			return api.ErrReplicas
 		}
-	}
-	resources := api.ResourceChange{
-		MemoryLimit: new(r.FormValue("memory_limit")), CPULimit: new(r.FormValue("cpu_limit")),
-		Replicas: new(int32(replicas)), RestartCondition: new(r.FormValue("restart_condition")),
-		RestartMaxAttempts: new(int32(attempts)),
-	}
-	hcCmd := strings.TrimSpace(r.FormValue("healthcheck_cmd"))
-	hcInterval := strings.TrimSpace(r.FormValue("healthcheck_interval"))
-	hcTimeout := strings.TrimSpace(r.FormValue("healthcheck_timeout"))
-	hcStart := strings.TrimSpace(r.FormValue("healthcheck_start_period"))
-	hcRetries := strings.TrimSpace(r.FormValue("healthcheck_retries"))
-	if hcCmd == "" {
-		hcInterval, hcTimeout, hcStart, hcRetries = "", "", "", ""
-	} else {
-		for _, d := range []string{hcInterval, hcTimeout, hcStart} {
-			if d == "" {
-				continue
-			}
-			if _, perr := time.ParseDuration(d); perr != nil {
-				s.flashErrT(w, r, "flash.err.invalid_hc_duration")
-				return
+		var attempts int64
+		if raw := strings.TrimSpace(get("restart_max_attempts")); raw != "" {
+			attempts, err = strconv.ParseInt(raw, 10, 32)
+			if err != nil {
+				return api.ErrRestartAttempts
 			}
 		}
-		if hcRetries != "" {
-			if n, perr := strconv.Atoi(hcRetries); perr != nil || n < 0 {
-				s.flashErrT(w, r, "flash.err.hc_retries")
-				return
+		resources := api.ResourceChange{
+			MemoryLimit: new(get("memory_limit")), CPULimit: new(get("cpu_limit")),
+			Replicas: new(int32(replicas)), RestartCondition: new(get("restart_condition")), RestartMaxAttempts: new(int32(attempts)),
+		}
+		// Unlike an API patch, blanks clear the rest of the form, including
+		// timings left in the browser when the health command was removed.
+		params := db.UpdateApplicationAdvancedParams{ID: a.ID, Command: nilIfEmpty(get("command")), PredeployCommand: strings.TrimSpace(get("predeploy_command"))}
+		if command := nilIfEmpty(get("healthcheck_cmd")); command != nil {
+			health := api.HealthChange{
+				Command: command, Interval: nilIfEmpty(get("healthcheck_interval")),
+				Timeout: nilIfEmpty(get("healthcheck_timeout")), StartPeriod: nilIfEmpty(get("healthcheck_start_period")),
+			}
+			if raw := strings.TrimSpace(get("healthcheck_retries")); raw != "" {
+				n, err := strconv.ParseInt(raw, 10, 32)
+				if err != nil {
+					return api.ErrHealthRetries
+				}
+				health.Retries = new(int32(n))
+			}
+			if err := health.Apply(&params); err != nil {
+				return err
 			}
 		}
-	}
-
-	if s.apiSvc != nil {
-		release, err := s.apiSvc.LockResourceWrite(r.Context())
-		if err != nil {
-			s.flashErrT(w, r, "flash.err.save_settings")
-			return
-		}
-		defer release()
-	}
-	if err := api.CheckResourceIngress(r.Context(), s.q, c.App.ID); err != nil {
-		logFrom(r).Error("saveAdvanced: could not confirm stock routing", "err_type", fmt.Sprintf("%T", err), "app_id", c.App.ID)
-		s.flashErrT(w, r, "flash.err.save_settings")
-		return
-	}
-	if err := resources.SaveAdvanced(r.Context(), s.q, db.UpdateApplicationAdvancedParams{
-		ID:                     c.App.ID,
-		Command:                nilIfEmpty(command),
-		PredeployCommand:       strings.TrimSpace(r.FormValue("predeploy_command")),
-		HealthcheckCmd:         nilIfEmpty(hcCmd),
-		HealthcheckInterval:    nilIfEmpty(hcInterval),
-		HealthcheckTimeout:     nilIfEmpty(hcTimeout),
-		HealthcheckRetries:     int32PtrIfSet(hcRetries),
-		HealthcheckStartPeriod: nilIfEmpty(hcStart),
-	}); err != nil {
-		switch err {
-		case api.ErrMemoryLimit:
-			s.flashErrT(w, r, "flash.err.invalid_mem")
-		case api.ErrCPULimit:
-			s.flashErrT(w, r, "flash.err.invalid_cpu")
-		case api.ErrReplicas:
-			s.flashErrT(w, r, "flash.err.replicas_range")
-		case api.ErrRestartCondition:
-			s.flashErrT(w, r, "flash.err.invalid_restart_cond")
-		case api.ErrRestartAttempts:
-			s.flashErrT(w, r, "flash.err.max_attempts")
-		default:
-			logFrom(r).Error("saveAdvanced: failed to update advanced settings", "err_type", fmt.Sprintf("%T", err), "app_id", c.App.ID)
-			s.flashErrT(w, r, "flash.err.save_settings")
-		}
-		return
-	}
-	logFrom(r).Info("advanced settings updated", "app_id", c.App.ID, "app_name", c.App.Name)
-	s.flashOK(w, r, "flash.ok.advanced_saved")
-	http.Redirect(w, r, appURL(c)+"?tab=settings#s-res", http.StatusSeeOther)
+		return resources.SaveAdvanced(ctx, q, params)
+	})
 }
 
 func nilIfEmpty(s string) *string {
@@ -1076,19 +1014,6 @@ func nilIfEmpty(s string) *string {
 		return nil
 	}
 	return &s
-}
-
-func int32PtrIfSet(s string) *int32 {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		return nil
-	}
-	v := int32(n)
-	return &v
 }
 
 // removeAppVolume deletes a Docker named volume, retrying briefly: right after

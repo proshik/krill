@@ -101,6 +101,7 @@ templ variablesTab(c AppCtx) {
 	<form
 		class="sec"
 		id="env-form"
+		autocomplete="off"
 		hx-history="false"
 		method="post"
 		action={ templ.SafeURL(c.base() + "/env") }
@@ -128,7 +129,9 @@ templ variablesTab(c AppCtx) {
 				</button>
 			</div>
 		</div>
-		<textarea id="env-textarea" name="env" hidden>{ c.App.EnvText }</textarea>
+		<input type="hidden" name="expected_revision" value={ c.RuntimeRevision }/>
+		// HTML parsers discard the first newline immediately after a textarea start tag.
+		<textarea id="env-textarea" name="env" hidden>{ "\n" + c.App.EnvText }</textarea>
 		<input id="env-public-keys" type="hidden" name="env_public_keys" value={ strings.Join(c.App.EnvPublicKeys, "\n") }/>
 		<p class="hint">{ i18n.T(ctx, "env.classification_hint") }</p>
 		<div class="kv-view" id="env-kv" style="display:none">

@@ -8,18 +8,21 @@ async (page) => {
   await page.bringToFront();
   const appURL = page.url();
   const appPath = new URL(appURL).pathname;
-  const original = "# Keep comment=unchanged\n PUBLIC =  ordinary  \nTOKEN=private=one\nOTHER=private-two\n";
+  const original = "\n# Keep comment=unchanged\n PUBLIC =  ordinary  \nTOKEN=private=one\nOTHER=private-two\n";
   // The second app of this environment, from the canvas behind the sheet.
   const secondPath = await page.locator('a.svc[href*="/apps/"]').evaluateAll(
     (as, self) => as.map(a => new URL(a.href).pathname).find(p => p !== self), appPath);
   assert(secondPath, 'the environment needs a second app');
   const secondURL = new URL(secondPath + '?tab=variables', appURL).href;
-  const post = async (path, form) => {
+  const saveEnv = async (app, form) => {
+    const path = app + '/env';
+    await page.goto(new URL(app + '?tab=variables', page.url()).href);
+    form.expected_revision = await page.locator('#env-form [name=expected_revision]').inputValue();
     const r = await page.request.post(new URL(path, appURL).href, { form, headers: { Origin: new URL(appURL).origin }, maxRedirects: 0 });
-    assert(r.status() === 303, 'seeding ' + path + ' answered ' + r.status());
+    assert(r.status() === 303 && r.headers()['set-cookie']?.includes('krill_flash=ok:'), 'seeding ' + path + ' answered ' + r.status());
   };
-  await post(appPath + '/env', { env: original, env_public_keys: 'PUBLIC' });
-  await post(secondPath + '/env', { env: 'LEGACY=private-legacy', env_public_keys: '' });
+  await saveEnv(appPath, { env: original, env_public_keys: 'PUBLIC' });
+  await saveEnv(secondPath, { env: 'LEGACY=private-legacy', env_public_keys: '' });
   await page.goto(appURL);
   await page.waitForSelector('#env-form');
   // Saving redirects to the app's variables (?tab=env): wait for the submitted
@@ -49,7 +52,7 @@ async (page) => {
   assert(widths.every(w => w.key === widths[0].key && w.value === widths[0].value), 'variable and secret columns differ');
   assert(await page.locator('#env-variable-rows .env-val').getAttribute('type') === 'text', 'ordinary value hidden');
   assert(await page.locator('#env-secret-rows .env-val').evaluateAll(es => es.every(e => e.type === 'password')), 'secret exposed on mount');
-  // History must restore values and classification from the same unsaved state.
+  // Back must fetch the saved draft, not cache unsaved secrets and classifications.
   await (await keyRow('TOKEN')).locator('button').last().click();
   await page.locator('[onclick="krillEnvAddRow(true)"]').click();
   const replacement = page.locator('#env-variable-rows .env-row').last();
@@ -57,16 +60,13 @@ async (page) => {
   await replacement.locator('.env-val').fill('public-history');
   await (await keyRow('PUBLIC')).locator('.env-val').fill('ordinary-history');
   await (await keyRow('OTHER')).locator('.env-val').fill('secret-history');
-  const historyText = await page.locator('#env-textarea').inputValue();
   await page.locator('.sheet nav.seg a[href="' + appPath + '"]').click();
   await page.waitForFunction(() => !document.getElementById('env-form'));
+  assert(!await page.evaluate(() => /secret-history|private-two/.test(JSON.stringify([sessionStorage, localStorage]))), 'history cached a secret');
   await page.goBack();
   await page.waitForSelector('#env-form');
-  assert(await (await keyRow('TOKEN')).locator('.env-val').inputValue() === 'public-history', 'history restored the old secret as an ordinary value');
-  assert(await (await keyRow('PUBLIC')).locator('.env-val').inputValue() === 'ordinary-history', 'history lost ordinary edit');
-  assert(await (await keyRow('OTHER')).locator('.env-val').inputValue() === 'secret-history', 'history lost secret edit');
-  assert(await (await keyRow('OTHER')).locator('.env-val').getAttribute('type') === 'password', 'history revealed an unchanged secret classification');
-  assert(await page.locator('#env-textarea').inputValue() === historyText, 'history source text differs');
+  await secretsMasked(['TOKEN', 'OTHER'], 'back restored a secret as an ordinary value');
+  assert(await page.locator('#env-textarea').inputValue() === original, 'back did not fetch the saved draft');
   await page.reload();
   await page.locator('[data-env-mode=kv]').click();
   let token = await keyRow('TOKEN');

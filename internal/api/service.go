@@ -24,6 +24,7 @@ type Service struct {
 	q                *db.Queries
 	engine           docker.Engine
 	dep              *deploy.Deployer
+	envTx            deploy.ConfigTx
 	ingressDeploy    func(context.Context, db.Application, string) (int64, error)
 	ingressRead      installedIngressReader
 	ingressLifecycle IngressLifecycle
@@ -52,8 +53,10 @@ type Service struct {
 // engine may be nil in tests that only exercise resolution/tenancy/env — every
 // docker-touching path checks for that and falls back to stored state.
 func NewService(q *db.Queries, eng docker.Engine, dep *deploy.Deployer) *Service {
-	return &Service{q: q, engine: eng, dep: dep, domains: systemDomainProbe(), logWaits: make(chan struct{}, maxLogWaits)}
+	return &Service{q: q, engine: eng, dep: dep, envTx: dep.WithConfigTx, domains: systemDomainProbe(), logWaits: make(chan struct{}, maxLogWaits)}
 }
+
+func (s *Service) SetEnvTransactions(run deploy.ConfigTx) { s.envTx = run }
 
 func (s *Service) SetIngressDeploy(fn func(context.Context, db.Application, string) (int64, error)) {
 	s.ingressDeploy = fn

@@ -89,9 +89,25 @@ without printing the request or retrying with guessed values.
 `krill_set_env` saves a draft. Send `app`, `key` and an explicit single-line
 string `value`. `"value":""` **keeps an empty variable**. To remove it, send
 `remove:true` instead of `value`, never both. A missing value or `remove:false`
-alone is not an edit. Use protected REST or CLI batch stdin for secrets, not
-model arguments or argv. Saving does **not** restart anything. To apply a draft
+alone is not an edit. Use protected REST or, in stock, CLI batch stdin for
+secrets, not model arguments or argv. Saving does **not** restart anything. To apply a draft
 on the current image, use Apply settings when eligible and separately approved.
+
+Single edits use the latest locked text but have **no revision check**, even in
+fixed ingress. A later edit of the same key wins. In stock, prefer a conditional
+batch even for one key. Never use a single edit to bypass a conflict. Only the
+panel can classify keys; new agent keys are secret. Advanced and Variables saves
+invalidate prior config revisions, and agent saves invalidate open forms. Ask
+the editor to reload the page and review before reapplying changes.
+
+### Fixed single key
+
+In **fixed ingress**, there is no conditional batch. For one requested key,
+coordinate with the panel editor and use Variables. If an unconditional change
+is explicitly approved and the Agent API is enabled, use protected HTTPS
+`POST /api/v1/apps/{id}/env` with the JSON body on protected stdin (no secrets
+in argv or logs). If the agent must check a revision, stop. Do not retry a
+lost response or deploy the draft.
 
 ## Save runtime drafts
 
@@ -131,7 +147,7 @@ Before setting a volume owner with `any`, do not infer a single-node cluster fro
 
 ## Set up a new app
 
-With a provision-level token: `krill_create_database` (if it needs one) → `krill_create_app` → `krill_link_database` for the connection variable → `krill_set_env` for each variable the user gave you a value for → `krill_add_domain` (or the app's own `domain`) → `krill_deploy`. Every create is idempotent: repeating one that already worked returns `created: false`, so a retry after a timeout is safe. A `conflict` means something with that name already exists **with other settings** — report it, do not pick another name on your own. Exposing a domain to the internet and turning on HTTPS are production changes: ask first (rule 4).
+With a provision-level token: `krill_create_database` (if it needs one) → `krill_create_app` → `krill_link_database` for the connection variable → a [conditional batch](#save-runtime-drafts) for the literals the user supplied → `krill_add_domain` (or the app's own `domain`) → `krill_deploy`. Every create is idempotent: repeating one that already worked returns `created: false`, so a retry after a timeout is safe. A `conflict` means something with that name already exists **with other settings** — report it, do not pick another name on your own. Exposing a domain to the internet and turning on HTTPS are production changes: ask first (rule 4).
 
 ## When the image has to be built locally
 
@@ -175,7 +191,7 @@ Use the `krill-cli` command line when the krill MCP server is not connected, whe
 | `krill_rollback` | `rollback APP DEPLOYMENT_ID --expected-latest-deployment-id ID` — `DEPLOYMENT_ID` is the historical target; follow the new ID with `deployment ID --watch` |
 | `krill_reload` | `reload APP` can deploy a stopped app but does not report the action or ID. If an exact receipt matters, submit via MCP or REST instead. After CLI use, inspect history and status; the newest deployment alone does not identify your request. Never resubmit just to obtain an ID. |
 | `krill_stop` | `stop APP` |
-| `krill_set_env` | legacy single edit; `env rm KEY APP` for removal. Use `env batch` for values instead of argv. |
+| `krill_set_env` | legacy single edit; `env rm KEY APP` for removal. For values use `env batch` in stock; in fixed use Variables or the [single-key procedure](#fixed-single-key). |
 | `krill_batch_env` | `env batch APP` — REST body on protected stdin, including `expected_revision` |
 | `krill_app_placement`, `krill_set_placement` | `placement APP`, `set-placement APP` — JSON stdin for writes; use the placement revision, check `label_sync.status` |
 | `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck`, `krill_set_resources` | `set-volume APP`, `set-port APP`, `set-healthcheck APP`, `set-resources APP` — same stdin convention, no `app` in the body |

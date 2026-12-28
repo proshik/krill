@@ -20,6 +20,21 @@ Every `en` and `ru` UI value starts lowercase, headings included ("git credentia
 
 `krillGuardForms` in `app.js` gives each boosted form `hx-sync="this:drop"`, because htmx's default queues a second submit and sends it after the first. It also sets an `hx-disabled-elt` list covering the form's submit buttons, including ones tied to it with `form=`. The list uses plain selectors, since htmx splits it on top-level commas and `find` reaches only the first match. A natively submitted form (`hx-boost="false"`, and the confirm dialog's `form.submit()`) is marked busy once by `krillFormBusy`, and a page restored from the back/forward cache is reset. A new form needs nothing extra. The guard doesn't cover two tabs or a retrying client, so a handler whose duplicate is harmful still needs its own server-side guard. Toggles post the state they want (`desiredState`, e.g. `enabled=1`/`0`) instead of flipping the current one, because a duplicate flip undoes the first.
 
+### Conditional application forms (KRL-109)
+
+`loadDraft` reads the app and `expected_revision` together with `api.RuntimeDraft`
+under repeatable read, not from the earlier route lookup. Advanced (`#s-res`)
+and Variables (`#env-form`) are full forms. POST requires exactly one revision
+in the body. `writeDraft` reserves env names or takes the wired Advanced gateway
+lock, then locks the numeric tenant chain, checks the URL parents, locks runtime
+children and rechecks cookie access. Compare the revision before validating and
+saving on that transaction. Missing, malformed, foreign or stale revisions get
+an error toast and 303 to the editor, never a replay. Clients must check the
+flash or persisted state, not just 303. Without transactions neither editor
+can submit. Both pages are uncompressed, `no-store` and excluded from HTMX
+history. Back fetches saved state, not unsaved secrets. This does not erase
+HTMX snapshots already stored by a previous release in an open tab.
+
 ### Unsaved changes in a sibling form ask first
 
 *(2026-11-21)*
@@ -62,7 +77,7 @@ Projects link each environment directly. Only a project without environments lin
 
 `krillFragment` resolves known sections on initial load, hash changes, body swaps and history restoration, not on polls. Successful form redirects include the section fragment. XHR drops it when following a 303, so `htmx:beforeOnLoad` supplies the anchor before HTMX builds history for a return to the same resource. The sheet measures the sticky jump row for scroll margins because its links can wrap.
 
-`#k-frame` also restores the body class on auth and organization-picker pages. Close transient menus and clear busy state before saving history. HTMX snapshots store markup, not listeners, sockets or the original list of DB-link fields. The variables editor, logs and terminals opt out with `hx-history="false"`. Use `refreshOnHistoryMiss` for a fresh document: the history-miss XHR lacks the asset-version header and cannot use the asset gate's refresh response. On `htmx:beforeCleanupElement`, release the element's stream and dispose xterm; a failed navigation must not disconnect the current session. Back never starts an interactive shell on its own.
+`#k-frame` also restores the body class on auth and organization-picker pages. Close transient menus and clear busy state before saving history. HTMX snapshots store markup, not listeners, sockets or the original list of DB-link fields. Settings, Variables, logs and terminals opt out with `hx-history="false"`. Use `refreshOnHistoryMiss` for a fresh document: the history-miss XHR lacks the asset-version header and cannot use the asset gate's refresh response. On `htmx:beforeCleanupElement`, release the element's stream and dispose xterm; a failed navigation must not disconnect the current session. Back never starts an interactive shell on its own.
 
 ### Confirm dialogs + log terminals: `app.js` loads ONCE in the layout `<head>` (deferred), NOT per-tab
 

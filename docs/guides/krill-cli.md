@@ -237,6 +237,12 @@ deploys. Inspect `config` and `pending` before applying separately. If `revision
 is missing, stop. On conflict (exit 3) or loss of contact re-read before deciding;
 never automatically renew a revision or split a batch into single writes.
 
+A panel save in Advanced or Variables can cause this conflict. CLI saves also
+invalidate open forms: reload and review before saving again. `env set` and
+`env rm` edit the latest draft but cannot detect a concurrent edit of the same
+key. Use `env batch` for a conditional edit, even for one key. Only the panel
+can change classification; new CLI keys are secret.
+
 ### Exit codes
 
 | Code | Meaning |

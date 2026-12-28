@@ -9,9 +9,11 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/proshik/krill/internal/api"
 	"github.com/proshik/krill/internal/auth"
+	"github.com/proshik/krill/internal/config"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/org"
@@ -93,6 +95,10 @@ func TestInstalledIngressPanelSessionAndEnvDraft(t *testing.T) {
 	owner, member := session("api-success@k.local"), session("member@example.test")
 	project := fmt.Sprintf("/orgs/%d/projects/%d/environments/%d", fx.orgID, env.ProjectID, env.ID)
 	appPath := fmt.Sprintf("%s/apps/%d", project, app.ID)
+	rev := readDraftRevision(t, request("GET", appPath+"?tab=env", "", "panel-fixture", "", owner))
+	if page := request("GET", appPath+"?tab=settings", "", "panel-fixture", "", owner); page.Code != 200 || revisionInput.Match(page.Body.Bytes()) {
+		t.Fatal("fixed Advanced must be read-only")
+	}
 	for _, tc := range []struct {
 		method, path, origin string
 		cookie               *http.Cookie
@@ -104,15 +110,37 @@ func TestInstalledIngressPanelSessionAndEnvDraft(t *testing.T) {
 		{"POST", appPath + "/env", "https://" + host, member, 403},
 		{"POST", fmt.Sprintf("/orgs/%d/panel-domain", fx.orgID), "https://" + host, owner, 423},
 		{"POST", appPath + "/domains", "https://" + host, owner, 423},
+		{"POST", appPath + "/advanced", "https://" + host, owner, 423},
 		{"POST", appPath + "/env", "https://" + host, owner, 303},
 	} {
-		w := request(tc.method, tc.path, "env=INGRESS_DRAFT%3Dkept", "panel-fixture", tc.origin, tc.cookie)
+		w := request(tc.method, tc.path, "env=INGRESS_DRAFT%3Dkept&expected_revision="+rev, "panel-fixture", tc.origin, tc.cookie)
 		if w.Code != tc.want {
 			t.Errorf("%s %s: status %d, want %d", tc.method, tc.path, w.Code, tc.want)
 		}
 	}
+	if w := request("POST", appPath+"/env", "env=STALE%3Dlost&expected_revision="+rev, "panel-fixture", "https://"+host, owner); !hasErrFlash(w) {
+		t.Fatal("fixed accepted stale form")
+	}
 	if w := request("GET", appPath+"?tab=env", "", "panel-fixture", "", owner); w.Code != 200 || !strings.Contains(w.Body.String(), "INGRESS_DRAFT") {
 		t.Fatalf("saved draft not shown on reload: %d", w.Code)
+	}
+	h = server.InstalledIngressHTTP(pool, nil, &server.ClientIngressBackends{}, panel.Tokens{Forwarded: "panel-fixture"}, api.NewService(q, nil, nil))
+	rev = readDraftRevision(t, request("GET", appPath+"?tab=variables", "", "panel-fixture", "", owner))
+	call := linkMCP(t, &linkEnv{h: h}, fx.token)
+	if _, failed := call("krill_set_env", fmt.Sprintf(`{"app":%q,"key":"NEW","value":"two"}`, fx.path)); failed {
+		t.Fatal("fixed MCP edit failed")
+	}
+	if rec := request("POST", appPath+"/env", "env=OLD%3Done&expected_revision="+rev, "panel-fixture", "https://"+host, owner); !hasErrFlash(rec) {
+		t.Fatal("fixed panel accepted a stale draft after MCP")
+	}
+	if a, err := q.GetApplication(ctx, fx.appID); err != nil || a.EnvText != "INGRESS_DRAFT=kept\nNEW=two" {
+		t.Fatal("fixed lost an edit", err)
+	}
+	h = server.IngressReturnHTTP(pool, config.Config{AgentAPIEnabled: true}, api.NewService(q, nil, nil))
+	for _, suffix := range []string{"/env", "/advanced"} {
+		if rec := request("POST", appPath+suffix, "expected_revision="+rev, "panel-fixture", "https://"+host, owner); rec.Code != 404 {
+			t.Fatalf("return-only %s: %d", suffix, rec.Code)
+		}
 	}
 }
 
@@ -128,6 +156,38 @@ func (installedIngressLogFixture) ServiceStates(context.Context, []string) (map[
 
 func (installedIngressLogFixture) ServiceTasks(context.Context, string) ([]docker.TaskPlacement, error) {
 	return nil, nil
+}
+
+func TestInstalledIngressSingleEnvUsesLockedDraft(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	q := db.New(pool)
+	fx := seedAPISuccessFixture(t, q, org.NewService(q))
+	h := server.InstalledIngressHTTP(pool, nil, &server.ClientIngressBackends{}, panel.Tokens{}, api.NewService(q, nil, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if err := q.WithTx(tx).UpdateApplicationEnvClassified(ctx, db.UpdateApplicationEnvClassifiedParams{ID: fx.appID, EnvText: "# keep\nPUBLIC=one", EnvPublicKeys: []string{"PUBLIC"}}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() {
+		done <- linkREST(&linkEnv{h: h}, fx.token, "POST", "/apps/"+fx.path+"/env", `{"key":"NEW","value":"two"}`).Code
+	}()
+	waitResourceLock(t, ctx, tx)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-done; code != 200 {
+		t.Fatal(code)
+	}
+	a, err := q.GetApplication(ctx, fx.appID)
+	if err != nil || a.EnvText != "# keep\nPUBLIC=one\nNEW=two" || strings.Join(a.EnvPublicKeys, ",") != "PUBLIC" {
+		t.Fatal("single edit lost concurrent draft or classification", err)
+	}
 }
 
 func TestInstalledIngressAgentDraftAndLockedMutations(t *testing.T) {

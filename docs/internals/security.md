@@ -40,6 +40,15 @@ logs and model transcripts; prefer an approved secret-handling channel for the c
 
 **App mutations and DB secrets are admin-gated** (2026-06-06 hardening): the app POST routes (deploy/rebuild/reload/stop/env/advanced) and the DB backup download/objects routes sit inside a `RequireRole(RoleAdmin)` group in `server.go`; plaintext connection-string display is admin-only too. Members are read-only viewers — no deploys, no DB dumps/creds.
 
+The [full application editors](ui.md#conditional-application-forms-krl-109)
+use cookie authentication and the normal CSRF and organization checks, even
+with the Agent API off. A revision proves neither identity nor permission.
+Recheck the session, password-change gate and admin membership in the same
+snapshot as the editor values on GET and under lock on POST.
+Members never receive the Variables editor or saved container, pre-deploy or
+healthcheck commands. Keep submitted values and database error details out of
+flashes and logs, and both editors out of HTMX history.
+
 ### Login hardening
 
 The unknown-email path runs a dummy bcrypt (`auth.dummyHash`) so it costs the same as a real check (no user-enumeration timing oracle); `POST /login` is per-source-IP rate-limited (`internal/server/ratelimit.go`, 10/min).

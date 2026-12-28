@@ -52,7 +52,7 @@ func TestAppMetricsActionsAndVisibility(t *testing.T) {
 	}
 	post("/ports", url.Values{"host_port": {"29001"}, "container_port": {"27015"}, "protocol": {"tcp"}}, true)
 	post("/ports", url.Values{"host_port": {"29001"}, "container_port": {"27015"}, "protocol": {"udp"}}, false)
-	post("/env", url.Values{"env": {"KRILL_METRICS_TOKEN=clash"}}, true)
+	post("/env", url.Values{"expected_revision": {formRevision(t, h, base, cookie, "variables")}, "env": {"KRILL_METRICS_TOKEN=clash"}}, true)
 	post("/metrics/token-env", url.Values{"name": {"1BAD"}}, true)
 	post("/metrics/token-env", url.Values{"name": {"METRICS_TOKEN"}}, false)
 	member := mkUser(t, q, "metrics-member@example.test")

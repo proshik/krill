@@ -96,7 +96,18 @@ only requested resource changes over a locked copy of Advanced. Both use one
 `UpdateApplicationAdvanced` and reject a domain marked `via_relay`. The form
 also takes the gateway writer lock when wired; with the Agent API disabled,
 `newStockAPI` is not constructed and no file lock is supplied to the panel.
-The fixed-ingress router does not mount Advanced.
+The fixed-ingress router does not mount the Advanced POST.
+
+[Both full forms](ui.md#conditional-application-forms-krl-109) save drafts only.
+`HealthChange.Apply` validates the same single-line command, durations (zero or
+at least 1 ms) and nonnegative int32 retries on a fresh Advanced form or a
+locked API snapshot. A supplied start period must leave room for the deployer's
+extra minute of convergence time. Blank form timings clear overrides, including retries;
+clearing the command drops all timings. API omissions preserve existing fields.
+Variables preserves raw text and order. Under `EnvReservationLock`, reject
+duplicate names, DB and bucket link collisions and active metrics names.
+Prune public names against the old text before adding keys unless the panel
+explicitly classifies them, then prune against the new text.
 
 Limit strings are trimmed. Blank restores inheritance independently. Nonblank
 limits must reach 6 MiB or 0.01 CPU without overflow (including saturating float

@@ -143,8 +143,11 @@ echo "traefik_http=$out (expect 200)"
 echo "traefik_body_nginx=$(grep -ci nginx /tmp/e2e_resp.txt 2>/dev/null || echo 0)"
 
 echo "### 13. save env + redeploy"
+REV=$(curl -fsS -b "$JAR" "$APPBASE/apps/$ID?tab=variables" | grep -Eo 'name="expected_revision" value="[0-9a-f]{64}"' | cut -d '"' -f 4)
+[ "${#REV}" = 64 ] || { echo "missing variables form revision" >&2; exit 1; }
 echo "env_save_http=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST \
-  --data-urlencode $'env=FOO=bar\nBAZ=qux' "$APPBASE/apps/$ID/env") (expect 303)"
+  --data-urlencode "expected_revision=$REV" --data-urlencode $'env=FOO=bar\nBAZ=qux' "$APPBASE/apps/$ID/env") (expect 303)"
+curl -fsS -b "$JAR" "$APPBASE/apps/$ID?tab=variables" | grep -F 'BAZ=qux' >/dev/null || { echo "variables not saved" >&2; exit 1; }
 echo "redeploy_http=$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST \
   --data-urlencode "image=nginx" --data-urlencode "tag=1.27-alpine" "$APPBASE/apps/$ID/deploy") (expect 303)"
 for i in $(seq 1 30); do docker service ls --filter name=krill-$ID --format '{{.Image}}' | grep -q '1.27' && break; sleep 2; done

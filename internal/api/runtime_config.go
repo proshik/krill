@@ -43,6 +43,17 @@ func runtimeRevision(ctx context.Context, tx pgx.Tx, id int64) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// RuntimeDraft reads the editor's fields and precondition together. Call in a
+// repeatable-read snapshot or after locking the app and its runtime children.
+func RuntimeDraft(ctx context.Context, tx pgx.Tx, id int64) (db.Application, string, error) {
+	app, err := db.New(tx).GetApplication(ctx, id)
+	if err != nil {
+		return db.Application{}, "", err
+	}
+	revision, err := runtimeRevision(ctx, tx, id)
+	return app, revision, err
+}
+
 func (s *Service) runtimeSnapshot(ctx context.Context, app db.Application) (runtimeSnapshot, error) {
 	snap := runtimeSnapshot{app: app}
 	load := func(q *db.Queries) error {
@@ -57,11 +68,7 @@ func (s *Service) runtimeSnapshot(ctx context.Context, app db.Application) (runt
 	err := s.dep.WithConfigTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		var err error
-		snap.app, err = q.GetApplication(ctx, app.ID)
-		if err != nil {
-			return err
-		}
-		snap.revision, err = runtimeRevision(ctx, tx, app.ID)
+		snap.app, snap.revision, err = RuntimeDraft(ctx, tx, app.ID)
 		if err != nil {
 			return err
 		}
@@ -188,7 +195,7 @@ func (s *Service) conditionalSettings(ctx context.Context, id Identity, ref, sec
 		if appID != target {
 			return Conflict("application changed; read the application again")
 		}
-		if err := lockSettingsChildren(ctx, tx, appID, section); err != nil {
+		if err := LockSettingsChildren(ctx, tx, appID, section); err != nil {
 			return err
 		}
 		if err := recheckAppTarget(ctx, tx, id, selector, appID); err != nil {
@@ -254,7 +261,7 @@ func (s *Service) conditionalSettings(ctx context.Context, id Identity, ref, sec
 	return out, nil
 }
 
-func lockSettingsChildren(ctx context.Context, tx pgx.Tx, appID int64, section string) error {
+func LockSettingsChildren(ctx context.Context, tx pgx.Tx, appID int64, section string) error {
 	// The app lock fences child inserts. Runtime edits also need FOR UPDATE
 	// on existing children to fence FK inserts such as backup schedules.
 	lock := " FOR UPDATE"

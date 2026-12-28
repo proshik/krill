@@ -87,6 +87,7 @@ func newAPIFixture(t *testing.T) *apiFixture {
 	// Engine and deployer are nil: these tests exercise resolution, tenancy and
 	// the level gate, none of which touch docker.
 	svc := api.NewService(q, nil, nil)
+	svc.SetEnvTransactions(deploy.PoolConfigTx(pool))
 	return &apiFixture{
 		pool:        pool,
 		q:           q,

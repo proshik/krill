@@ -31,11 +31,15 @@ async (page) => {
   const checked = await page.request.post(origin + '/_test/check-created');
   assert(checked.ok(), await checked.text());
   const info = await checked.json();
+  await page.goto(origin + info.app_url + '?tab=variables');
+  // DATABASE_URL already comes from the cloned link, not a literal.
+  const text = '# fixture\nPUBLIC=source-public\nTOKEN=staging-secret';
   const env = await form(info.app_url + '/env', {
-    env: '# fixture\nPUBLIC=source-public\nTOKEN=staging-secret\nDATABASE_URL=',
-    env_public_keys: 'PUBLIC\nDATABASE_URL',
+    expected_revision: await page.locator('#env-form [name=expected_revision]').inputValue(),
+    env: text, env_public_keys: 'PUBLIC',
   });
-  assert(env.ok(), 'saving the clone\'s variables failed: ' + env.status());
+  await page.reload();
+  assert(env.ok() && await page.locator('#env-textarea').inputValue() === text, 'clone variables not saved');
 
   // Expose the clone's domain.
   await page.goto(origin + info.app_url + '?tab=domains');

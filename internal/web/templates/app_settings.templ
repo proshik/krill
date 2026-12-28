@@ -32,8 +32,11 @@ templ settingsTab(c AppCtx) {
 	if c.admin() {
 		@autoDeploySection(c)
 	}
-	<form class="sec" id="s-res" method="post" action={ templ.SafeURL(c.base() + "/advanced") } aria-labelledby="res-h">
-		<fieldset class="bare" disabled?={ !c.admin() }>
+	<form class="sec" id="s-res" hx-history="false" autocomplete="off" method="post" action={ templ.SafeURL(c.base() + "/advanced") } aria-labelledby="res-h">
+		<fieldset class="bare" disabled?={ c.RuntimeRevision == "" }>
+			if c.RuntimeRevision != "" {
+				<input type="hidden" name="expected_revision" value={ c.RuntimeRevision }/>
+			}
 			<h3 id="res-h">{ i18n.T(ctx, "app.section_resources") }</h3>
 			<div class="row row--four">
 				<div class="field">
@@ -85,7 +88,7 @@ templ settingsTab(c AppCtx) {
 				<div class="field"><label for="hcr">{ i18n.T(ctx, "app.healthcheck_retries") }</label><input class="input input--mono" id="hcr" name="healthcheck_retries" type="number" min="0" placeholder="3" value={ i32v(c.App.HealthcheckRetries) }/></div>
 				<div class="field"><label for="hcs">{ i18n.T(ctx, "app.healthcheck_start_period") }</label><input class="input input--mono" id="hcs" name="healthcheck_start_period" placeholder="0s" value={ strv(c.App.HealthcheckStartPeriod) }/></div>
 			</div>
-			if c.admin() {
+			if c.RuntimeRevision != "" {
 				<div class="sec-add"><button type="submit" class="pill">{ i18n.T(ctx, "common.save") }</button><span class="hint">{ i18n.T(ctx, "adv.apply_hint") }</span></div>
 			}
 		</fieldset>

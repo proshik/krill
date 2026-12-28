@@ -10,9 +10,12 @@ async (page) => {
   const assert = (condition, message) => { if (!condition) throw new Error(message); };
   const origin = new URL(page.url()).origin;
   const sourceBase = new URL(page.url()).pathname.replace(/\/settings$/, '');
-  const post = async (path, form) => {
+  const saveEnv = async (app, form) => {
+    const path = app + '/env';
+    await page.goto(new URL(app + '?tab=variables', page.url()).href);
+    form.expected_revision = await page.locator('#env-form [name=expected_revision]').inputValue();
     const r = await page.request.post(origin + path, { form, headers: { Origin: origin }, maxRedirects: 0 });
-    assert(r.status() === 303, path + ' answered ' + r.status());
+    assert(r.status() === 303 && r.headers()['set-cookie']?.includes('krill_flash=ok:'), path + ' answered ' + r.status());
   };
   const appPath = async () => {
     const href = await page.locator('a.svc[href*="/apps/"]').first().getAttribute('href');
@@ -24,7 +27,7 @@ async (page) => {
   await page.goto(origin + sourceBase);
   const sourceApp = await appPath();
   const sourceEnv = '# fixture\nPUBLIC=source-public\nTOKEN=source-secret\n';
-  await post(sourceApp + '/env', { env: sourceEnv, env_public_keys: 'PUBLIC' });
+  await saveEnv(sourceApp, { env: sourceEnv, env_public_keys: 'PUBLIC' });
 
   // The clone form on the source's settings: a default name, and a name is required.
   await page.goto(origin + sourceBase + '/settings');
@@ -55,7 +58,7 @@ async (page) => {
   assert(!cloned.includes('source-secret'), 'a secret value was copied');
 
   // Editing the clone leaves the source alone.
-  await post(cloneApp + '/env', { env: 'PUBLIC=staging-public\nTOKEN=staging-secret\n', env_public_keys: 'PUBLIC' });
+  await saveEnv(cloneApp, { env: 'PUBLIC=staging-public\nTOKEN=staging-secret\n', env_public_keys: 'PUBLIC' });
   await page.goto(origin + sourceApp + '?tab=variables');
   assert(await page.locator('#env-textarea').inputValue() === sourceEnv, 'the source changed with its clone');
 

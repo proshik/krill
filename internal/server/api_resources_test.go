@@ -27,6 +27,7 @@ func TestResourcesAdvancedWithoutAgentAPI(t *testing.T) {
 	for field, bad := range map[string]string{"restart_max_attempts": "2147483648", "memory_limit": "1e30g", "cpu_limit": "NaN", "replicas": "21"} {
 		form := url.Values{"command": {"must-not-persist"}, "replicas": {"1"}, "restart_condition": {"any"}}
 		form.Set(field, bad)
+		form.Set("expected_revision", formRevision(t, h, base, cookie, "advanced"))
 		if rec := postForm(t, h, base+"/advanced", cookie, form); !hasErrFlash(rec) {
 			t.Errorf("form accepted invalid %s", field)
 		}
@@ -42,7 +43,8 @@ func TestResourcesDraft(t *testing.T) {
 	f.svc.SetResourceDefaults("128m", "")
 	old := f.revision(t)
 	form := url.Values{
-		"replicas": {"2"}, "restart_condition": {"any"}, "memory_limit": {" 256m "}, "cpu_limit": {" 0.5 "},
+		"expected_revision": {formRevision(t, f.Config.Handler, f.ui, f.cookie, "settings")},
+		"replicas":          {"2"}, "restart_condition": {"any"}, "memory_limit": {" 256m "}, "cpu_limit": {" 0.5 "},
 		"command": {"run canary"}, "predeploy_command": {"before canary"}, "healthcheck_cmd": {"check canary"},
 		"healthcheck_interval": {"10s"}, "healthcheck_timeout": {"2s"}, "healthcheck_retries": {"4"}, "healthcheck_start_period": {"1s"},
 	}
@@ -189,7 +191,11 @@ func TestResourcesGuards(t *testing.T) {
 	}
 	f.svc.SetDomainWriteLock(func(context.Context) (func(), error) { return nil, errors.New("transition") })
 	f.request(t, f.operator, "resources", body, 423)
-	form := url.Values{"replicas": {"3"}, "restart_condition": {"any"}}
+	malformed := postForm(t, f.Config.Handler, f.ui+"/advanced", f.cookie, url.Values{"expected_revision": {"not-a-revision"}, "replicas": {"1"}, "restart_condition": {"any"}})
+	if !hasErrFlash(malformed) || !strings.Contains(flashText(malformed), "Reload") {
+		t.Error("malformed precondition reached gateway")
+	}
+	form := url.Values{"expected_revision": {formRevision(t, f.Config.Handler, f.ui, f.cookie, "settings")}, "replicas": {"3"}, "restart_condition": {"any"}}
 	if rec := postForm(t, f.Config.Handler, f.ui+"/advanced", f.cookie, form); !hasErrFlash(rec) {
 		t.Fatal("form accepted during ingress transition")
 	}
@@ -205,6 +211,9 @@ func TestResourcesGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(t, f.operator, "resources", body, 423)
+	if rec := postForm(t, f.Config.Handler, f.ui+"/advanced", f.cookie, form); !hasErrFlash(rec) {
+		t.Fatal("via_relay form accepted")
+	}
 	f.request(t, f.operator, "resources", draft("stale", `"replicas":3`), 423)
 	f.request(t, f.operator, "resources", draft(rev, `"replicas":0`), 423)
 	if f.revision(t) != rev {

@@ -324,8 +324,13 @@ Success returns `{id,revision}`, **not a deployment**. Read `config` again:
 `pending.known:false` means no reliable comparison, not that settings are live.
 Apply settings or deploy separately. Re-read after a lost response or `409`
 (stale revision, placement, schedule or port conflict); never automatically
-refresh the precondition. A panel save can invalidate the revision. Reload open
-panel forms before submitting them: they still replace their whole section.
+refresh the precondition. Advanced and Variables save whole sections in the
+panel. A panel save invalidates older conditional API writes and vice versa.
+Reload the page and review the latest settings before reapplying an edit.
+Single-key `POST /env` edits the latest draft without a precondition, even in
+fixed ingress. A later edit to that key wins. Prefer an app ID: a concurrent
+rename does not retarget or cancel an already resolved single-key edit. Use a conditional batch in stock
+when a concurrent change must stop the edit. Only the panel can classify keys.
 
 ### Waiting for a log line
 
