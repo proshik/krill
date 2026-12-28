@@ -72,11 +72,7 @@ func TestMemberCannotMutateApp(t *testing.T) {
 		}
 	}
 
-	// As the owner: the RBAC gate must NOT block these paths. We only assert the
-	// owner is not 403; the actual outcome (303 success or handler-level result)
-	// depends on the handler. /stop and /env touch neither deployer nor engine
-	// (engine is nil), so they succeed with 303; we restrict the owner not-403
-	// assertion to those to avoid the nil-deployer panic on /deploy.
+	// The fixture has no deploy worker, so exercise only owner actions that do not enqueue.
 	ownerCookie := loginAs(t, q, "rbac-owner@k.local")
 	for _, suffix := range []string{"/stop", "/env", "/advanced"} {
 		form := url.Values{}
@@ -84,9 +80,15 @@ func TestMemberCannotMutateApp(t *testing.T) {
 			// saveAdvanced requires a valid minimal form to reach the success path.
 			form = url.Values{"replicas": {"1"}, "restart_condition": {"any"}}
 		}
+		if suffix == "/env" {
+			form.Set("env", "")
+		}
+		if suffix != "/stop" {
+			form.Set("expected_revision", formRevision(t, h, base, ownerCookie, suffix[1:]))
+		}
 		rec := postForm(t, h, base+suffix, ownerCookie, form)
-		if rec.Code == http.StatusForbidden {
-			t.Errorf("owner POST %s must NOT be 403 (RBAC should allow), got 403", suffix)
+		if rec.Code != http.StatusSeeOther || hasErrFlash(rec) {
+			t.Errorf("owner POST %s failed: HTTP %d", suffix, rec.Code)
 		}
 	}
 }
@@ -118,7 +120,7 @@ func TestMemberCannotSeeEnvValues(t *testing.T) {
 	// Owner stores a secret env value.
 	const secret = "s3cr3t-value-xyz"
 	ownerCookie := loginAs(t, q, "envsec-owner@k.local")
-	if rec := postForm(t, h, base+"/env", ownerCookie, url.Values{"env": {"SECRET_TOKEN=" + secret}}); rec.Code != http.StatusSeeOther {
+	if rec := postForm(t, h, base+"/env", ownerCookie, url.Values{"expected_revision": {formRevision(t, h, base, ownerCookie, "env")}, "env": {"SECRET_TOKEN=" + secret}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("owner saveEnv want 303, got %d", rec.Code)
 	}
 
@@ -149,6 +151,56 @@ func TestMemberCannotSeeEnvValues(t *testing.T) {
 	}
 }
 
+func TestPanelDraftAdminOnly(t *testing.T) {
+	h, q, orgs := newServer(t)
+	base, owner, id := domainFixture(t, h, q, orgs, "draft.example.test")
+	chain, err := q.GetApplicationChain(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := mkUser(t, q, "editor@example.test")
+	member, err := q.CreateMember(t.Context(), db.CreateMemberParams{OrganizationID: chain.OrgID, UserID: uid, Role: "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	editor := loginAs(t, q, "editor@example.test")
+	for tab, form := range map[string]url.Values{
+		"advanced": {"replicas": {"1"}, "restart_condition": {"any"}, "command": {"command-canary"}, "predeploy_command": {"before-canary"}, "healthcheck_cmd": {"probe-canary"}},
+		"env":      {"env": {"KEY=secret-canary"}},
+	} {
+		form.Set("expected_revision", formRevision(t, h, base, editor, tab))
+		req := httptest.NewRequest("POST", base+"/"+tab, strings.NewReader(form.Encode()))
+		req.AddCookie(editor)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "https://foreign.example.test")
+		denied := httptest.NewRecorder()
+		h.ServeHTTP(denied, req)
+		if denied.Code != 403 {
+			t.Fatal("cross-origin POST not rejected", tab, denied.Code)
+		}
+		if rec := postForm(t, h, base+"/"+tab, editor, form); rec.Code != 303 || hasErrFlash(rec) {
+			t.Fatal("admin save failed", tab)
+		}
+	}
+	if err := q.UpdateMemberRole(t.Context(), db.UpdateMemberRoleParams{ID: member.ID, Role: "member"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tab := range []string{"advanced", "env"} {
+		req := httptest.NewRequest("GET", base+"?tab="+tab, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		req.AddCookie(owner)
+		page := httptest.NewRecorder()
+		h.ServeHTTP(page, req)
+		if page.Code != 200 || page.Header().Get("Content-Encoding") != "" || page.Header().Get("Cache-Control") != "no-store" || !strings.Contains(page.Body.String(), `hx-history="false"`) || !strings.Contains(page.Body.String(), "canary") {
+			t.Fatal("editor not private or missing saved data", tab)
+		}
+		view := getWithCookie(t, h, base+"?tab="+tab, editor)
+		if view.Code != 200 || strings.Contains(view.Body.String(), "canary") || revisionInput.Match(view.Body.Bytes()) {
+			t.Fatal("member saw secret or editable form", tab)
+		}
+	}
+}
+
 // TestSaveEnvPersists verifies the saveEnv success path: an owner POST persists
 // the parsed env map via UpdateApplicationEnv (no engine/deployer involved).
 func TestSaveEnvPersists(t *testing.T) {
@@ -157,7 +209,8 @@ func TestSaveEnvPersists(t *testing.T) {
 	base, cookie, appID := domainFixture(t, h, q, orgSvc, "saveenv.example.com")
 
 	rec := postForm(t, h, base+"/env", cookie, url.Values{
-		"env": {"FOO=bar\nBAZ=qux"},
+		"expected_revision": {formRevision(t, h, base, cookie, "env")},
+		"env":               {"FOO=bar\nBAZ=qux"},
 	})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("saveEnv want 303, got %d body: %s", rec.Code, rec.Body.String())

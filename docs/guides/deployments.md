@@ -9,6 +9,15 @@ deploy. Once you save one of them while the app runs, the app's header shows
 environment canvas get a dot, and the current deployment on the **Deployments**
 tab names what changed after it. Domains apply at once and are not marked.
 
+The **Variables** and **Settings → Resources** forms save a whole section.
+If another tab or an API client saved a change, Krill refuses the older form.
+Even a status update can invalidate it. Refresh the page, review the saved
+settings and re-enter only the changes you still want. Krill does not merge,
+retry or deploy them. Remove duplicate names and literals already supplied by
+links or the metrics token, including empty placeholders in a clone.
+After upgrading, close old panel tabs to discard any Settings pages still
+cached by the previous version.
+
 **Reload** of a running app restarts the containers on the settings they run
 with; it never applies saved changes. (Reload of a stopped app deploys it, with
 the saved settings, like Start.) **Apply settings** deploys the saved settings on

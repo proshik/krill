@@ -39,7 +39,9 @@ func newMCPServers(t *testing.T) (enabled, disabled http.Handler, q *db.Queries,
 		srv.SetHostShare(hostshare.NewStore(pool)) // krill_create_app reserves hosts
 		// Engine/deployer nil: the tools called here touch nothing but the
 		// database.
-		srv.SetAPI(api.NewAuthenticator(q, orgSvc), api.NewService(q, nil, nil))
+		svc := api.NewService(q, nil, nil)
+		svc.SetEnvTransactions(deploy.PoolConfigTx(pool))
+		srv.SetAPI(api.NewAuthenticator(q, orgSvc), svc)
 		return srv.Router()
 	}
 	return build(true), build(false), q, orgSvc

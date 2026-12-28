@@ -62,6 +62,12 @@ revision for env batches, volumes, ports, healthcheck and resources; use the
 separate placement revision for placement. Never auto-retry. Only placement
 also reconciles node labels, after commit. None deploys.
 
+The panel's [Advanced and Variables forms](ui.md#conditional-application-forms-krl-109)
+replace full sections with the same runtime precondition. Only the panel can
+classify keys. Fixed allows the Variables form but not Advanced; return-only
+has neither. Single-key API edits use the latest locked text but have no
+precondition, so they cannot detect stale intent for the same key.
+
 | Action | Panel | REST | MCP | CLI | Access | Modes | Boundary |
 |---|---|---|---|---|---|---|---|
 | List apps | `GET E` | `GET /apps` | `krill_list_apps` | `apps` | read | SF | Covered: not a workspace catalog. |

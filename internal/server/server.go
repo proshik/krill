@@ -43,6 +43,7 @@ type Server struct {
 	org      *org.Service
 	q        *db.Queries
 	deployer *deploy.Deployer
+	draftTx  deploy.ConfigTx
 	engine   docker.Engine
 	logHub   *deploy.DeployLogHub
 	dbsvc    *dbservice.Service
@@ -177,11 +178,13 @@ type monCacheEntry struct {
 
 func New(cfg config.Config, authSvc *auth.Service, orgSvc *org.Service, q *db.Queries, d *deploy.Deployer, e docker.Engine, hub *deploy.DeployLogHub, dbSvc *dbservice.Service) *Server {
 	return &Server{
-		cfg: cfg, auth: authSvc, org: orgSvc, q: q, deployer: d, engine: e, logHub: hub, dbsvc: dbSvc,
+		cfg: cfg, auth: authSvc, org: orgSvc, q: q, deployer: d, draftTx: d.WithConfigTx, engine: e, logHub: hub, dbsvc: dbSvc,
 		logSem:                   make(chan struct{}, maxLiveLogStreams),
 		mustChangePasswordLookup: q.GetUserMustChangePassword,
 	}
 }
+
+func (s *Server) SetDraftTransactions(run deploy.ConfigTx) { s.draftTx = run }
 
 // acquireLogSlot reserves a live-log-stream slot without blocking. The returned
 // release func must be called when the stream ends; ok is false when the cap is

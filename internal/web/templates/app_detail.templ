@@ -23,6 +23,7 @@ type RuntimeView struct {
 }
 
 type AppCtx struct {
+	RuntimeRevision string
 	Runtime    RuntimeView
 	Org        db.Organization
 	Role       string
@@ -211,7 +212,11 @@ templ AppDetail(c AppCtx, tab string) {
 				case "logs":
 					@logsTab(c)
 				case "variables":
-					@variablesTab(c)
+					if c.RuntimeRevision != "" {
+						@variablesTab(c)
+					} else {
+						<p class="empty">{ i18n.T(ctx, "settings.panel_unavailable") }</p>
+					}
 				case "domains":
 					@domainsTab(c)
 				case "metrics":

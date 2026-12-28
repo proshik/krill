@@ -932,7 +932,7 @@ func (b *sbk) populate(t *testing.T, ev *Evidence) {
 	if v := b.q(t, fmt.Sprintf("select coalesce(registry_id, 0) from applications where id=%d", b.app)); v != strconv.FormatInt(b.regID, 10) {
 		b.post(t, ev, b.appPath()+"/registry", url.Values{"registry_id": {strconv.FormatInt(b.regID, 10)}})
 	}
-	b.post(t, ev, b.appPath()+"/env", url.Values{"env": {"ACCEPT_ONE=1\nACCEPT_TWO=two words"}})
+	b.post(t, ev, b.appPath()+"/env", url.Values{"expected_revision": {draftRevision(t, b.ctx, b.client, b.appPath()+"?tab=variables")}, "env": {"ACCEPT_ONE=1\nACCEPT_TWO=two words"}})
 	b.domainID = b.id(t, fmt.Sprintf("select id from domains where application_id=%d and host='%s'", b.app, appDomain))
 	b.post(t, ev, fmt.Sprintf("%s/domains/%d/exposure", b.appPath(), b.domainID), url.Values{"exposed": {"on"}, "paths": {""}})
 	b.post(t, ev, b.appPath()+"/deploy", url.Values{"image": {appRepo}, "tag": {appTag}})

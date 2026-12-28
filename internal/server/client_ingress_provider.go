@@ -56,6 +56,7 @@ type IngressLegacyApp struct {
 func InstalledIngressHTTP(pool *pgxpool.Pool, publisher *traefik.IngressSnapshotPublisher, backends *ClientIngressBackends, tokens panel.Tokens, svc *api.Service) http.Handler {
 	q := db.New(pool)
 	s := New(backends.Config, auth.NewService(q), org.NewService(q), q, nil, backends.Engine, nil, nil)
+	s.SetDraftTransactions(deploy.PoolConfigTx(pool))
 	s.link = backends.Link
 	s.panel.tokens = tokens
 	s.panel.upstream = backends.PanelUpstream
@@ -68,6 +69,7 @@ func InstalledIngressHTTP(pool *pgxpool.Pool, publisher *traefik.IngressSnapshot
 	routes.Get(panel.ProviderPath, legacy.gatewayConfig)
 
 	if svc != nil {
+		svc.SetEnvTransactions(s.draftTx)
 		s.apiSvc, s.apiAuth = svc, api.NewAuthenticator(q, s.org)
 		s.apiLimiter = newTokenLimiter(apiTokenRateLimit, apiTokenRateWindow)
 		svc.SetInstanceURL(s.baseURL)

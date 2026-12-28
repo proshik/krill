@@ -191,7 +191,7 @@ func buildDeployServer(t *testing.T, tokens api.TokenStore, eng docker.Engine) (
 	orgSvc := org.NewService(q)
 	cfg := config.Config{BaseDomain: "127-0-0-1.sslip.io", Network: "krill-net", AllowPrivateEgress: true}
 	hub := deploy.NewLogHub()
-	dep := deploy.New(eng, noopBuilder{}, deploy.NewDBStore(q), hub, "krill-net")
+	dep := deploy.New(eng, noopBuilder{}, deploy.NewDBStore(q, pool), hub, "krill-net")
 	dep.Start(context.Background())
 	t.Cleanup(dep.Stop)
 	dbSvc := dbservice.New(eng, dbservice.NewDBStore(q), hub, "krill-net")

@@ -67,19 +67,19 @@ Use KRL-108's Go save rules directly, not REST or a synthetic bearer identity.
 
 ## Acceptance
 
-- [ ] WHEN rendering either form THEN take fields and opaque runtime revision from one DB
+- [x] WHEN rendering either form THEN take fields and opaque runtime revision from one DB
       snapshot. On POST compare under lock before writing. Missing, malformed, wrong-app or
       stale revisions save nothing and show a localized reload-and-review message, never an
       automatic retry. An older conditional REST/MCP write after a panel save still gets 409.
-- [ ] WHEN current THEN share resource and healthcheck validation, preserve full-form command,
+- [x] WHEN current THEN share resource and healthcheck validation, preserve full-form command,
       predeploy and clear semantics versus API patch omissions. Reserve env names and recheck
       duplicates, link collisions and metrics names under lock. Preserve raw text, comments,
       order and public-key pruning. Only the panel can classify; new keys default secret.
       Never deploy or expose values to agents.
-- [ ] WHEN legacy single-key env writes race THEN edit the latest locked text, not an earlier
+- [x] WHEN legacy single-key env writes race THEN edit the latest locked text, not an earlier
       copy. They invalidate open forms but carry no precondition: a later explicit same-key
       edit cannot detect stale intent. Keep fixed env drafts safe even without a deployer.
-- [ ] WHEN Agent API is off THEN cookie admin/owner forms still work with CSRF and tenant
+- [x] WHEN Agent API is off THEN cookie admin/owner forms still work with CSRF and tenant
       checks, without REST/MCP. Keep Advanced's `via_relay` refusal and gateway lock where
       wired. Fixed allows env only, not Advanced; return-only has neither. No secrets in
       revisions, errors, history, logs or member views. Update internals, matrix, guides and skill.
@@ -97,6 +97,22 @@ Use KRL-108's Go save rules directly, not REST or a synthetic bearer identity.
 
 Only these full forms. No new token, public API field, revision table, automatic merge,
 placement change or live acceptance run. Keep API secrets redacted and editor pages uncompressed.
+
+## Scope notes
+
+- The history guarantee covers pages served by this version. HTMX may still
+  restore HTML cached by an older release in the same tab. The old form has no
+  revision and cannot save. Purging pre-upgrade session storage globally would
+  require changing the shell or app.js, outside this task. Close old tabs when
+  upgrading, especially before switching accounts.
+- A legacy single-key call still selects an app ID at lookup, not at commit.
+  A concurrent rename can change what the original path means. Rechecking the
+  original selector requires passing it from `internal/api/actions.go`, outside
+  `touches`. This task protects the text and classification on the selected app,
+  not stale intent. Use a numeric ID or a conditional batch in stock.
+- A router with neither a pooled deployer nor explicit draft transactions cannot
+  offer an editable form. It still serves the surrounding uncompressed page
+  (including the reduced compression fixture). Both production modes wire a pool.
 
 ## Context
 

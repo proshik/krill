@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -161,7 +162,22 @@ type HealthChange struct {
 	Retries     *int32  `json:"retries,omitempty"`
 }
 
+var (
+	ErrHealthCommand  = Invalid("expected a single-line healthcheck command")
+	ErrHealthDuration = Invalid("invalid healthcheck duration")
+	ErrHealthRetries  = Invalid("invalid healthcheck retries")
+)
+
 func (h *HealthChange) save(ctx context.Context, q *db.Queries, a db.Application) error {
+	p := advancedSettings(a)
+	if err := h.Apply(&p); err != nil {
+		return err
+	}
+	return q.UpdateApplicationAdvanced(ctx, p)
+}
+
+// Apply patches a locked API snapshot or populates a fresh full form.
+func (h *HealthChange) Apply(a *db.UpdateApplicationAdvancedParams) error {
 	timing := h.Interval != nil || h.Timeout != nil || h.StartPeriod != nil || h.Retries != nil
 	if h.Command == nil && !timing {
 		return Invalid("no healthcheck fields supplied")
@@ -169,7 +185,7 @@ func (h *HealthChange) save(ctx context.Context, q *db.Queries, a db.Application
 	if h.Command != nil {
 		cmd := strings.TrimSpace(*h.Command)
 		if strings.ContainsAny(cmd, "\r\n\x00") {
-			return Invalid("expected a single-line healthcheck command")
+			return ErrHealthCommand
 		}
 		a.HealthcheckCmd = &cmd
 	}
@@ -180,9 +196,15 @@ func (h *HealthChange) save(ctx context.Context, q *db.Queries, a db.Application
 		a.HealthcheckCmd, a.HealthcheckInterval, a.HealthcheckTimeout, a.HealthcheckStartPeriod, a.HealthcheckRetries = nil, nil, nil, nil, nil
 	}
 	for _, pair := range []struct {
-		in  *string
-		dst **string
-	}{{h.Interval, &a.HealthcheckInterval}, {h.Timeout, &a.HealthcheckTimeout}, {h.StartPeriod, &a.HealthcheckStartPeriod}} {
+		in       *string
+		dst      **string
+		headroom time.Duration
+	}{
+		{h.Interval, &a.HealthcheckInterval, 0},
+		{h.Timeout, &a.HealthcheckTimeout, 0},
+		// The deployer adds a minute to the start period for convergence.
+		{h.StartPeriod, &a.HealthcheckStartPeriod, time.Minute},
+	} {
 		if pair.in == nil {
 			continue
 		}
@@ -191,18 +213,19 @@ func (h *HealthChange) save(ctx context.Context, q *db.Queries, a db.Application
 			*pair.dst = nil
 			continue
 		}
-		if d, err := time.ParseDuration(v); err != nil || (d != 0 && d < time.Millisecond) {
-			return Invalid("invalid healthcheck duration")
+		d, err := time.ParseDuration(v)
+		if err != nil || (d != 0 && d < time.Millisecond) || d > math.MaxInt64-pair.headroom {
+			return ErrHealthDuration
 		}
 		*pair.dst = &v
 	}
 	if h.Retries != nil {
 		if *h.Retries < 0 {
-			return Invalid("invalid healthcheck retries")
+			return ErrHealthRetries
 		}
 		a.HealthcheckRetries = h.Retries
 	}
-	return q.UpdateApplicationAdvanced(ctx, advancedSettings(a))
+	return nil
 }
 
 func advancedSettings(a db.Application) db.UpdateApplicationAdvancedParams {

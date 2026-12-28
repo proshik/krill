@@ -219,9 +219,10 @@ versions and the app update time, not secret values. It is **not** a sequence,
 a deployment ID or a revision of domains, links or `pending`. A status write can
 invalidate it. A write locks the app (also fencing child FK inserts), then the
 existing volumes and ports before comparing. The returned revision is computed
-inside the transaction. `409 conflict` means re-inspect, not auto-retry. Panel
-forms have no revision: an API write based on pre-panel state conflicts, but a
-later full panel submission can still replace a draft. Reload old forms first.
+inside the transaction. `409 conflict` means re-inspect, not auto-retry.
+[Advanced and Variables](ui.md#conditional-application-forms-krl-109) use the
+same precondition in both directions. A panel save, including classification
+alone, invalidates a previous API read; stale MCP writes return `conflict:`.
 
 Both transports use `decodeRuntime` on the original JSON, including nested env
 edits. Unknown, case-variant, repeated and null fields are invalid. Do not use
@@ -235,8 +236,13 @@ before Go can replace them silently. Batch values must survive the
 `runAgentTool` uses request-scoped identity, not the session opener. CLI sends
 the stdin document to REST and does not print raw response errors. The batch
 preserves comments, order and classification through the same line editing and
-`envtext.PublicKeys` as the single-key path; the latter also locks before
-reading in stock. Neither operation grants classification or link editing.
+`envtext.PublicKeys` as the single-key path. Both reserve the app's env names
+and reject setting linked or active metrics names. Neither grants classification
+or link editing. `saveSingleEnv` rereads the row under `FOR UPDATE` and rechecks
+the request's live bearer grant. It has no revision: the last explicit edit of
+the same key wins. Fixed ingress wires `PoolConfigTx` directly for this edit and
+the panel, not for conditional API writes. Never rely on fixed `config.revision`
+or fall back to writing the earlier, unlocked text.
 
 ## Existing app domains (KRL-059)
 

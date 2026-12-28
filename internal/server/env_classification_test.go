@@ -44,7 +44,7 @@ func TestEnvClassificationPersistsWithoutChangingText(t *testing.T) {
 	}
 	check([]string{}) // Legacy and unknown keys must remain secret.
 	for _, keys := range []string{"PUBLIC\nMISSING", "", "TOKEN"} {
-		rec := postForm(t, s.h, s.webURL+"/env", s.cookie, url.Values{"env": {raw}, "env_public_keys": {keys}})
+		rec := postForm(t, s.h, s.webURL+"/env", s.cookie, url.Values{"expected_revision": {formRevision(t, s.h, s.webURL, s.cookie, "variables")}, "env": {raw}, "env_public_keys": {keys}})
 		if hasErrFlash(rec) {
 			t.Fatal("environment save refused")
 		}
@@ -85,7 +85,7 @@ func TestSaveEnvOldClientDoesNotReviveStalePublicKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 			raw := "PUBLIC=updated\nTOKEN=new-secret"
-			form := url.Values{"env": {raw}}
+			form := url.Values{"expected_revision": {formRevision(t, s.h, s.webURL, s.cookie, "variables")}, "env": {raw}}
 			if tc.explicit {
 				form.Set("env_public_keys", "TOKEN")
 			}
@@ -104,5 +104,58 @@ func TestSaveEnvOldClientDoesNotReviveStalePublicKeys(t *testing.T) {
 				t.Fatalf("public keys = %v, want %v", app.EnvPublicKeys, tc.want)
 			}
 		})
+	}
+}
+
+func TestPanelDraftNamesAndClassification(t *testing.T) {
+	f := runtimeServer(t)
+	h := f.Config.Handler
+	ctx := t.Context()
+	edit := func(rev, raw, keys string, wantError bool) {
+		t.Helper()
+		rec := postForm(t, h, f.ui+"/env", f.cookie, url.Values{"expected_revision": {rev}, "env": {raw}, "env_public_keys": {keys}})
+		if rec.Code != 303 || hasErrFlash(rec) != wantError {
+			t.Fatal("unexpected variables result", rec.Code)
+		}
+	}
+	rev := formRevision(t, h, f.ui, f.cookie, "variables")
+	chain, err := f.q.GetApplicationChain(ctx, f.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := f.q.CreateDBInstance(ctx, db.CreateDBInstanceParams{OrganizationID: f.orgID, Name: "store", AppName: "krill-store", Engine: "minio", Image: "minio"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.q.CreateDBLink(ctx, db.CreateDBLinkParams{ApplicationID: f.id, InstanceID: &inst.ID, VarName: "STORE", Field: "host"}); err != nil {
+		t.Fatal(err)
+	}
+	bucket, err := f.q.CreateS3Bucket(ctx, db.CreateS3BucketParams{InstanceID: inst.ID, EnvironmentID: chain.EnvID, Name: "assets"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.q.CreateBucketLink(ctx, db.CreateBucketLinkParams{ApplicationID: f.id, BucketID: bucket.ID, VarName: "BUCKET", Field: "bucket"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"STORE=", "BUCKET=canary", "A=1\n A =2"} {
+		edit(rev, bad, "", true)
+	}
+	if f.revision(t) != rev {
+		t.Fatal("link/duplicate refusal changed revision")
+	}
+	raw := "# keep\nA=one\nB=two"
+	edit(rev, raw, "A", false)
+	rev = formRevision(t, h, f.ui, f.cookie, "variables")
+	for _, fields := range []url.Values{{}, {"env": {"", "A=other"}}, {"env": {raw}, "env_public_keys": {"A", "B"}}} {
+		fields.Set("expected_revision", rev)
+		if rec := postForm(t, h, f.ui+"/env", f.cookie, fields); !hasErrFlash(rec) || f.revision(t) != rev {
+			t.Fatal("ambiguous or incomplete form overwrote variables")
+		}
+	}
+	edit(rev, raw, "B", false)
+	edit(rev, raw, "A", true)
+	a, err := f.q.GetApplication(ctx, f.id)
+	if err != nil || a.EnvText != raw || !reflect.DeepEqual(a.EnvPublicKeys, []string{"B"}) {
+		t.Fatal("stale classification won", err)
 	}
 }

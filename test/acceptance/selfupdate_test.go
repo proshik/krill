@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -400,6 +401,17 @@ func (s *suite) queryID(t *testing.T, sql string) int64 {
 	return id
 }
 
+func draftRevision(t *testing.T, ctx context.Context, c *Client, path string) string {
+	t.Helper()
+	page, err := c.Get(ctx, path)
+	must(t, err, "GET "+path)
+	matches := regexp.MustCompile(`name="expected_revision" value="([0-9a-f]{64})"`).FindAllStringSubmatch(page.Body, -1)
+	if page.Status != 200 || len(matches) != 1 {
+		t.Fatalf("expected one draft revision on %s (status %d)", path, page.Status)
+	}
+	return matches[0][1]
+}
+
 // createBusyApp creates a project, an environment and an nginx image app
 // whose healthcheck never passes, so a deploy of it stays in flight for
 // minutes (start period plus the convergence timeout).
@@ -416,7 +428,8 @@ func (s *suite) createBusyApp(t *testing.T, ev *Evidence) {
 	s.app.appID = s.queryID(t, fmt.Sprintf("select id from applications where environment_id=%d and name='busyapp'", s.app.envID))
 	// The healthcheck command runs through CMD-SHELL; `false` always fails.
 	s.post(t, ev, s.app.path(s.orgID)+"/advanced", url.Values{
-		"command": {""}, "memory_limit": {""}, "cpu_limit": {""}, "replicas": {"1"},
+		"expected_revision": {draftRevision(t, s.ctx, s.client, s.app.path(s.orgID)+"?tab=settings")},
+		"command":           {""}, "memory_limit": {""}, "cpu_limit": {""}, "replicas": {"1"},
 		"restart_condition": {"any"}, "restart_max_attempts": {"0"},
 		"healthcheck_cmd": {"false"}, "healthcheck_interval": {"5s"}, "healthcheck_timeout": {"3s"},
 		"healthcheck_start_period": {"720s"}, "healthcheck_retries": {"1"},

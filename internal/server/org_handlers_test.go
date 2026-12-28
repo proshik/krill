@@ -75,6 +75,7 @@ func newServer(t *testing.T) (http.Handler, *db.Queries, *org.Service) {
 	srv := server.New(cfg, auth.NewService(q), orgSvc, q, nil, nil, hub, dbSvc)
 	srv.SetHostShare(hostshare.NewStore(pool))
 	srv.SetBackups(backup.New(nil, backup.NewDBStore(q), true), func() {})
+	srv.SetDraftTransactions(deploy.PoolConfigTx(pool))
 	return srv.Router(), q, orgSvc
 }
 
