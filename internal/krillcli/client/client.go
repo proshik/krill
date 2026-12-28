@@ -87,23 +87,43 @@ func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastRe
 // Server returns the base URL, for messages that point the user at the web UI.
 func (c *Client) Server() string { return c.base }
 
-// appPath builds /api/v1/apps/<ref>[/<verb>].
-//
-// The reference is "project/environment/app" and its slashes are real path
-// separators — chi splits the wildcard on them. Escaping the reference as a
-// whole would turn them into %2F and the server would see one segment that
-// matches no application, so each segment is escaped on its own and they are
-// rejoined.
-func appPath(ref, verb string) string {
+func escapeAppRef(ref string) (escaped string, needsExact bool) {
 	parts := strings.Split(ref, "/")
 	for i, p := range parts {
-		parts[i] = url.PathEscape(p)
+		if p == "." || p == ".." {
+			parts[i] = strings.Repeat("%2E", len(p))
+		} else {
+			parts[i] = url.PathEscape(p)
+		}
 	}
-	p := "/api/v1/apps/" + strings.Join(parts, "/")
-	if verb != "" {
-		p += "/" + verb
+	escaped = strings.Join(parts, "/")
+	// Older servers trim the reference or use RawPath verbatim ("%2E" vs ".").
+	return escaped, strings.TrimSpace(ref) != ref || escaped != (&url.URL{Path: ref}).EscapedPath()
+}
+
+func (c *Client) appPath(ctx context.Context, ref, verb string) (string, error) {
+	if !WellFormedRef(ref) {
+		return "", &UsageError{Err: errors.New("APP must be a numeric id or project/environment/app")}
 	}
-	return p
+	escaped, needsExact := escapeAppRef(ref)
+	path := "/api/v1/apps/" + escaped
+	if verb == "" {
+		return path, nil
+	}
+	if needsExact {
+		if err := c.requireExactRefs(ctx); err != nil {
+			return "", err
+		}
+	}
+	return path + "/" + verb, nil
+}
+
+func (c *Client) doApp(ctx context.Context, method, ref, verb string, query url.Values, in, out any) error {
+	path, err := c.appPath(ctx, ref, verb)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, method, withQuery(path, query), in, out)
 }
 
 func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {

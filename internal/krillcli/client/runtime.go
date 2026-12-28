@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"path"
 	"unicode/utf8"
 )
 
@@ -26,15 +25,16 @@ func (c *Client) SaveRuntime(ctx context.Context, ref, section string, raw []byt
 	default:
 		return out, &UsageError{Err: errors.New("unknown runtime section")}
 	}
-	if !WellFormedRef(ref) || path.Clean(ref) != ref || path.Clean("/"+ref) != "/"+ref {
-		return out, &UsageError{Err: errors.New("APP must be an ID or project/environment/app")}
-	}
 	if len(raw) > RuntimeBodyLimit || !utf8.Valid(raw) || !json.Valid(raw) {
 		return out, &UsageError{Err: errors.New("expected a JSON settings request on stdin (64 KiB maximum)")}
 	}
 	// Preserve duplicate keys for the server's strict decoder. A proxy can echo
 	// the body in a refusal, redirect or invalid response; never print that text.
-	req, err := c.newRequest(ctx, http.MethodPut, appPath(ref, section), bytes.NewReader(raw))
+	path, err := c.appPath(ctx, ref, section)
+	if err != nil {
+		return out, err
+	}
+	req, err := c.newRequest(ctx, http.MethodPut, path, bytes.NewReader(raw))
 	if err != nil {
 		return out, err
 	}
@@ -48,7 +48,7 @@ func (c *Client) SaveRuntime(ctx context.Context, ref, section string, raw []byt
 		msg := "settings request refused"
 		switch res.StatusCode {
 		case 400:
-			msg = "invalid settings or missing expected_revision"
+			msg = "invalid settings, revision or app path; use the numeric application id if ambiguous"
 		case 401, 403:
 			msg = "insufficient access for these settings"
 		case 404:

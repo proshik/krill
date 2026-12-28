@@ -5,13 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/oplock"
 )
 
@@ -51,34 +48,14 @@ func (s *Service) placement(ctx context.Context, id Identity, ref string, change
 	var out PlacementResult
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	selector := db.LockResourceTargetsParams{OrgID: id.OrgID}
-	if n, err := strconv.ParseInt(ref, 10, 64); err == nil {
-		selector.ByID, selector.AppID = true, n
-	} else {
-		parts := strings.Split(ref, "/")
-		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" || !utf8.ValidString(ref) || strings.ContainsRune(ref, 0) || strings.TrimSpace(ref) != ref {
-			return out, Invalid("expected an app ID or project/environment/app")
-		}
-		selector.ProjectName, selector.EnvName, selector.AppName = parts[0], parts[1], parts[2]
-	}
-	resolve := func(tx pgx.Tx) (int64, error) {
-		if err := lockRuntimeGrant(ctx, tx, id); err != nil {
-			return 0, err
-		}
-		return lockResourceTarget(ctx, s.q.WithTx(tx), selector)
+	selector, err := parseAppRef(id.OrgID, ref)
+	if err != nil {
+		return out, err
 	}
 	if change != nil {
-		// Recheck the grant even for the preliminary lookup: it can expire
-		// while reading the body. Hold no row locks while waiting for the
-		// gateway, and never wait for a deployment under the gateway lock.
-		var target int64
-		err := s.dep.WithConfigTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
-			var err error
-			target, err = resolve(tx)
-			return err
-		})
+		target, err := s.preflightAppTarget(ctx, id, selector)
 		if err != nil {
-			return out, runtimeError(err)
+			return out, err
 		}
 		key := oplock.AppPlacement(target)
 		if !oplock.TryAcquire(key) {
@@ -93,8 +70,11 @@ func (s *Service) placement(ctx context.Context, id Identity, ref string, change
 	}
 	defer release()
 	err = s.dep.WithConfigTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := lockRuntimeGrant(ctx, tx, id); err != nil {
+			return err
+		}
 		q := s.q.WithTx(tx)
-		appID, err := resolve(tx)
+		appID, err := lockResourceTarget(ctx, q, selector)
 		if err != nil {
 			return err
 		}
@@ -123,12 +103,7 @@ func (s *Service) placement(ctx context.Context, id Identity, ref string, change
 			out.EligibleNodeIDs = append(out.EligibleNodeIDs, n.ID)
 		}
 		slices.Sort(out.EligibleNodeIDs)
-		if !selector.ByID {
-			if _, err := lockResourceTarget(ctx, q, selector); err != nil {
-				return err
-			}
-		}
-		if err := lockRuntimeGrant(ctx, tx, id); err != nil {
+		if err := recheckAppTarget(ctx, tx, id, selector, appID); err != nil {
 			return err
 		}
 		rev, err := runtimeRevision(ctx, tx, appID)

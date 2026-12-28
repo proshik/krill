@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"path"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -37,23 +35,16 @@ func (c *Client) SavePlacement(ctx context.Context, ref string, raw []byte) (Pla
 }
 
 func (c *Client) placement(ctx context.Context, ref, method string, body any) (Placement, error) {
-	project, rest, _ := strings.Cut(ref, "/")
-	if !WellFormedRef(ref) || path.Clean("/"+rest) != "/"+rest || !utf8.ValidString(ref) {
-		return Placement{}, &UsageError{Err: errors.New("APP must be an ID or project/environment/app")}
-	}
-	endpoint := appPath(ref, "placement")
-	// Renaming a project can produce a literal dot segment. PathEscape
-	// leaves it alone, but it must not travel as a relative path.
-	if project == "." || project == ".." {
-		endpoint = strings.Replace(endpoint, "/"+project+"/", "/"+strings.Repeat("%2E", len(project))+"/", 1)
-	}
 	var out Placement
-	err := c.do(ctx, method, endpoint, body, &out)
+	err := c.doApp(ctx, method, ref, "placement", nil, body, &out)
+	if _, ok := errors.AsType[*UsageError](err); ok {
+		return Placement{}, err
+	}
 	if ae, ok := errors.AsType[*APIError](err); ok {
 		msg := "placement request refused"
 		switch ae.HTTPStatus {
 		case 400:
-			msg = "invalid placement or application reference; check mode, node_ids and expected_revision"
+			msg = "invalid placement or application reference; check mode, node_ids and expected_revision; use the numeric application id if ambiguous"
 		case 401, 403:
 			msg = "live operator rights required"
 		case 404:

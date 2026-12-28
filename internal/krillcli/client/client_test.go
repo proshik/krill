@@ -223,6 +223,46 @@ func TestAppRefKeepsLiteralSlashes(t *testing.T) {
 	}
 }
 
+func TestRawAppRefCannotWriteToAnOlderServersLookalike(t *testing.T) {
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/whoami" {
+			t.Error("sent application request to an unverified server")
+		}
+		_, _ = w.Write([]byte(newWhoami))
+	})
+	for _, ref := range []string{"./prod/bot", " Ops/prod/web", "Ops/prod/web "} {
+		if err := c.Stop(t.Context(), ref); err == nil || !strings.Contains(err.Error(), "numeric") {
+			t.Errorf("%q: expected ID hint, got %v", ref, err)
+		}
+	}
+	if _, err := c.Backups(t.Context(), client.BackupFilter{App: " Ops/prod/web"}); err == nil || !strings.Contains(err.Error(), "numeric") {
+		t.Errorf("backup filter: expected ID hint, got %v", err)
+	}
+}
+
+func TestAppRefNeverChangesRoute(t *testing.T) {
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/whoami" {
+			w.Header().Set("Krill-App-References", "exact")
+			return
+		}
+		if got := r.URL.EscapedPath(); got != "/api/v1/apps/%2E/%2E%2E/%2E/stop" {
+			t.Errorf("unexpected request: %s %s", r.Method, got)
+		}
+	})
+	if err := c.Stop(t.Context(), "./../."); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"1/env", "x//stop", "1/", "a/b/c/stop", "p/e/\x00", "\xff/e/a"} {
+		if _, err := c.AppStatus(t.Context(), ref); err == nil {
+			t.Errorf("accepted malformed status ref %q", ref)
+		}
+		if err := c.Stop(t.Context(), ref); err == nil {
+			t.Errorf("accepted malformed stop ref %q", ref)
+		}
+	}
+}
+
 func TestDeployOmitsAnEmptyTag(t *testing.T) {
 	var body string
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {

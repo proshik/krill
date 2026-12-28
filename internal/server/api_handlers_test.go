@@ -68,14 +68,8 @@ func TestSplitAppRef(t *testing.T) {
 		// even when it looks deploy-adjacent.
 		{"acme/production/deployer", "acme/production/deployer", ""},
 
-		// The exact collision this function's doc comment calls out: a
-		// 3-segment reference whose LAST segment happens to spell a verb
-		// (an app literally named "deploy" inside acme/production) is
-		// indistinguishable, syntactically, from a valid 4-segment
-		// "ref/verb" pair — so it is read as one. See
-		// TestAPIAppRouterVerbCollisionWithAppName for how the two HTTP
-		// methods diverge on this exact string at the handler layer.
-		{"acme/production/deploy", "acme/production", "deploy"},
+		{"acme/production/deploy", "acme/production/deploy", ""},
+		{"acme/production/deploy/deploy", "acme/production/deploy", "deploy"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
@@ -479,41 +473,66 @@ func TestAPIDeployReturnsDeploymentID(t *testing.T) {
 	}
 }
 
-// TestAPIAppRouterVerbCollisionWithAppName pins the accepted ambiguity
-// documented on SplitAppRef: a 3-segment app reference whose last segment
-// happens to spell a verb is read as (ref, verb), and the two HTTP methods
-// then diverge on the exact same string — a GET 404s in the router before
-// ever reaching internal/api, while a POST reaches resolveApp and 400s
-// there on the truncated ref. Both are decisions, not accidents; this test
-// is what holds them there instead of letting a future refactor silently
-// pick a third behavior.
-func TestAPIAppRouterVerbCollisionWithAppName(t *testing.T) {
-	h, q, orgSvc, _ := newDeployServer(t)
-	// Any write-level token proves the point: the request never resolves to
-	// a real application on either path (GET 404s in the router itself,
-	// POST 400s on an invalid ref shape), so no app named "deploy" needs to
-	// actually exist in this org for the collision to be exercised.
-	fx := seedAPISuccessFixture(t, q, orgSvc)
+func seedLookalike(t *testing.T, q *db.Queries, orgID, appID int64, slug string) int64 {
+	t.Helper()
+	ctx := t.Context()
+	app, err := q.GetApplication(ctx, appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := q.GetEnvironment(ctx, app.EnvironmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := q.GetProject(ctx, env.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := q.CreateProject(ctx, db.CreateProjectParams{OrganizationID: orgID, Name: project.Name, Slug: slug})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := org.NewService(q).CreateEnvironment(ctx, p.ID, env.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := q.CreateApplication(ctx, db.CreateApplicationParams{EnvironmentID: e.ID, Name: app.Name, Domain: slug + ".example.test", Image: "nginx", SourceType: "image", Tag: "stable", Port: 80})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.ID
+}
 
-	t.Run("GET 404s in the router, never reaches resolveApp", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/apps/acme/production/deploy", nil)
-		req.Header.Set("Authorization", "Bearer "+fx.token)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("want 404, got %d: %s", rec.Code, rec.Body.String())
+func TestAPIAppReferenceBoundary(t *testing.T) {
+	f := runtimeServer(t)
+	e := &linkEnv{h: f.Config.Handler}
+	id := i64(f.id)
+	encoded := "%3" + id[:1] + id[1:]
+	for _, ref := range []string{encoded, "Proj/production/%77eb/", "Proj/production/web//"} {
+		w := linkREST(e, f.write, "GET", "/apps/"+ref, "")
+		var status api.AppStatus
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil || status.ID != f.id {
+			t.Errorf("status %s: HTTP %d, ID %d", ref, w.Code, status.ID)
 		}
-	})
-
-	t.Run("POST reaches resolveApp and 400s on the truncated ref", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/apps/acme/production/deploy", strings.NewReader("{}"))
-		req.Header.Set("Authorization", "Bearer "+fx.token)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("want 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if w := linkREST(e, f.write, "POST", "/apps/"+encoded+"/env/", `{"key":"MODE","value":"safe"}`); w.Code != 200 {
+		t.Fatalf("escaped ID write: %d", w.Code)
+	}
+	for _, ref := range []string{"Proj%2Fproduction/web", "Proj/production%2fweb", "Proj/production/web%2F", "Proj//web", "/production/web", "Proj/production/%00", "%ff/e/a", id + "%2Fenv"} {
+		for _, method := range []string{"GET", "POST"} {
+			path := "/apps/" + ref
+			if method == "POST" {
+				path += "/env"
+			}
+			w := linkREST(e, f.write, method, path, `{"key":"MODE","value":"wrong"}`)
+			if w.Code != 400 {
+				t.Errorf("%s %s: HTTP %d", method, path, w.Code)
+				continue
+			}
+			assertAPIErrorCode(t, w, "invalid")
 		}
-		assertAPIErrorCode(t, rec, "invalid")
-	})
+	}
+	if a, err := f.q.GetApplication(t.Context(), f.id); err != nil || a.EnvText != "MODE=safe" {
+		t.Fatal("invalid reference changed the draft", err)
+	}
 }

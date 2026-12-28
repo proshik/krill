@@ -504,28 +504,26 @@ func checkREST(t *testing.T, h http.Handler, rows []surfaceAction, mode string, 
 	}
 	// Probe the negative space too: adding a method for a known suffix
 	// changes neither the dictionary nor the chi route.
-	if enabled {
-		methods := []string{"*"}
-		if mode == "S" {
-			methods = []string{"GET", "POST", "PUT"}
-		}
-		for _, method := range methods {
-			all.mount(method, "/apps/{ref}")
-			for suffix := range apiVerbs {
-				all.mount(method, "/apps/{ref}/"+suffix)
-			}
+	methods := []string{"*"}
+	if mode == "S" {
+		methods = []string{"GET", "POST", "PUT"}
+	}
+	for _, method := range methods {
+		all.mount(method, "/apps/{ref}")
+		for suffix := range apiVerbs {
+			all.mount(method, "/apps/{ref}/"+suffix)
 		}
 	}
-	params := strings.NewReplacer("{ref}", "1", "{deployID}", "1", "{backupID}", "1", "{kind}", "database", "{project}", "proj", "{env}", "prod", "{id}", "current", "{name}", "peer")
+	params := strings.NewReplacer("{deployID}", "1", "{backupID}", "1", "{kind}", "database", "{project}", "proj", "{env}", "prod", "{id}", "current", "{name}", "peer")
 	tokens, uses := map[string]string{}, map[string]int{}
-	check := func(route, level string, status int, code string) {
+	probe := func(route, level string, status int, code string) {
 		t.Helper()
 		if level != "" && uses[level]%40 == 0 { // Keep each real bearer below its one-minute quota.
 			tokens[level] = issue(t, level)
 		}
 		uses[level]++
 		method, path, _ := strings.Cut(route, " ")
-		if route == "GET /apps/{ref}/domain-settings" {
+		if method == "GET" && strings.HasSuffix(path, "/domain-settings") {
 			path += "?host=example.test"
 		}
 		r := httptest.NewRequest(method, "/api/v1"+params.Replace(path), strings.NewReader(`{}`))
@@ -541,14 +539,22 @@ func checkREST(t *testing.T, h http.Handler, rows []surfaceAction, mode string, 
 				t.Fatalf("%s: %v", route, err)
 			}
 		}
-		// A POST-only suffix on GET can be part of the app name. A two-part
-		// ref then reaches status validation, not a new read permission.
-		if status == 404 && code == "" && enabled && mode != "R" && method == "GET" &&
-			postOnlyVerbs[strings.TrimPrefix(path, "/apps/{ref}/")] && w.Code == 400 && out.Code == "invalid" {
-			return
-		}
 		if w.Code != status || out.Code != code {
 			t.Errorf("%s as %s: got %d %s, want %d %s", route, level, w.Code, out.Code, status, code)
+		}
+	}
+	check := func(route, level string, status int, code string) {
+		t.Helper()
+		probe(strings.Replace(route, "{ref}", "1", 1), level, status, code)
+		if strings.Contains(route, "{ref}") {
+			probe(strings.Replace(route, "{ref}", "proj/prod/deploy", 1), level, status, code)
+		}
+	}
+	for verb := range apiVerbs {
+		if allowed["GET /apps/{ref}"] != "" {
+			probe("GET /apps/proj/prod/"+verb, "read", 404, "not_found")
+		} else {
+			probe("GET /apps/proj/prod/"+verb, "operator", 404, "")
 		}
 	}
 	for route := range all {
@@ -570,10 +576,9 @@ func checkREST(t *testing.T, h http.Handler, rows []surfaceAction, mode string, 
 				check(route, "read", 200, "")
 			}
 		case "write":
+			check(route, "read", 403, "forbidden")
 			if route == "PUT /apps/{ref}/egress" {
 				check(route, "write", 404, "not_found") // Link grant precedes lookup.
-			} else {
-				check(route, "read", 403, "forbidden")
 			}
 		case "provision":
 			check(route, "write", 403, "forbidden")

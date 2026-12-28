@@ -207,6 +207,16 @@ func TestConfigTellsAnOldServerFromAMissingApp(t *testing.T) {
 			t.Fatalf("want the server's not-found, got %v", err)
 		}
 	})
+	t.Run("ambiguous app", func(t *testing.T) {
+		c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"invalid","message":"ambiguous application path; use the numeric application id"}`))
+		})
+		_, err := c.AppConfig(t.Context(), "acme/production/config")
+		if ae, ok := errors.AsType[*client.APIError](err); !ok || ae.Code != "invalid" || !strings.Contains(ae.Message, "numeric") {
+			t.Fatalf("ambiguity mistaken for an older server: %v", err)
+		}
+	})
 	t.Run("an ill-formed reference is refused unsent", func(t *testing.T) {
 		sent := false
 		c, _ := newTestClient(t, func(http.ResponseWriter, *http.Request) { sent = true })

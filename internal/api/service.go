@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/deploy"
 	"github.com/proshik/krill/internal/docker"
@@ -112,63 +114,68 @@ func requireWrite(id Identity) error {
 	return nil
 }
 
+// ValidAppRef checks the shape only, without looking up a tenant or application.
+func ValidAppRef(ref string) bool {
+	_, err := parseAppRef(0, ref)
+	return err == nil
+}
+
+func parseAppRef(orgID int64, ref string) (db.LockResourceTargetsParams, error) {
+	selector := db.LockResourceTargetsParams{OrgID: orgID}
+	if n, err := strconv.ParseInt(ref, 10, 64); err == nil {
+		selector.ByID, selector.AppID = true, n
+		return selector, nil
+	}
+	parts := strings.SplitN(ref, "/", 4)
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" || !utf8.ValidString(ref) || strings.ContainsRune(ref, 0) {
+		return selector, Invalid("expected a numeric application id or project/environment/app")
+	}
+	selector.ProjectName, selector.EnvName, selector.AppName = parts[0], parts[1], parts[2]
+	return selector, nil
+}
+
 // resolveApp accepts either a numeric application id or a
 // "project/environment/app" path, and verifies the whole org→project→env→app
 // chain. A mismatch is reported as not_found, never forbidden: telling the
 // caller an app exists in someone else's org turns id enumeration into recon.
 func (s *Service) resolveApp(ctx context.Context, id Identity, ref string) (db.Application, error) {
-	return s.lookupApp(ctx, id, ref, false)
-}
-
-func (s *Service) lookupApp(ctx context.Context, id Identity, ref string, requireUnique bool) (db.Application, error) {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return db.Application{}, Invalid("app is required: pass a numeric id or a project/environment/app path")
-	}
-
-	if numeric, err := strconv.ParseInt(ref, 10, 64); err == nil {
-		chain, err := s.q.GetApplicationChain(ctx, numeric)
-		if err != nil || chain.OrgID != id.OrgID {
-			return db.Application{}, NotFound(fmt.Sprintf("no application %q in this organization", ref))
-		}
-		app, err := s.q.GetApplication(ctx, numeric)
-		if err != nil {
-			return db.Application{}, NotFound(fmt.Sprintf("no application %q in this organization", ref))
-		}
-		return app, nil
-	}
-
-	parts := strings.Split(ref, "/")
-	if len(parts) != 3 {
-		return db.Application{}, Invalid(fmt.Sprintf("app %q is neither a numeric id nor a project/environment/app path", ref))
-	}
-	if requireUnique {
-		if !utf8.ValidString(ref) || strings.ContainsRune(ref, 0) {
-			return db.Application{}, Invalid("invalid application path")
-		}
-		matches, err := s.q.ApplicationsByExactPath(ctx, db.ApplicationsByExactPathParams{
-			OrgID: id.OrgID, ProjectName: parts[0], EnvName: parts[1], AppName: parts[2],
-		})
-		if err != nil {
-			return db.Application{}, fmt.Errorf("resolve application path: %w", err)
-		}
-		switch len(matches) {
-		case 0:
-			return db.Application{}, NotFound("application not found")
-		case 1:
-			return matches[0], nil
-		default:
-			return db.Application{}, Invalid("ambiguous application path; use the numeric application id")
-		}
-	}
-	apps, err := s.listAppsRaw(ctx, id)
+	selector, err := parseAppRef(id.OrgID, ref)
 	if err != nil {
 		return db.Application{}, err
 	}
-	for _, a := range apps {
-		if a.ProjectName == parts[0] && a.EnvName == parts[1] && a.App.Name == parts[2] {
-			return a.App, nil
+	if selector.ByID {
+		chain, err := s.q.GetApplicationChain(ctx, selector.AppID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return db.Application{}, fmt.Errorf("resolve application chain: %w", err)
 		}
+		if err != nil || chain.OrgID != selector.OrgID {
+			return db.Application{}, NotFound(fmt.Sprintf("no application %q in this organization", ref))
+		}
+		app, err := s.q.GetApplication(ctx, selector.AppID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.Application{}, NotFound("application not found")
+		}
+		return app, err
 	}
-	return db.Application{}, NotFound(fmt.Sprintf("no application %q in this organization", ref))
+	matches, err := s.q.ApplicationsByExactPath(ctx, db.ApplicationsByExactPathParams{
+		OrgID: selector.OrgID, ProjectName: selector.ProjectName, EnvName: selector.EnvName, AppName: selector.AppName,
+	})
+	if err != nil {
+		return db.Application{}, fmt.Errorf("resolve application path: %w", err)
+	}
+	if err := checkAppMatches(len(matches)); err != nil {
+		return db.Application{}, err
+	}
+	return matches[0], nil
+}
+
+func checkAppMatches(count int) error {
+	switch count {
+	case 0:
+		return NotFound("application not found")
+	case 1:
+		return nil
+	default:
+		return Invalid("ambiguous application path; use the numeric application id")
+	}
 }

@@ -76,86 +76,12 @@ var apiVerbs = map[string]bool{
 	"rollback":        true,
 }
 
-// refShapedVerbs were added after apps could take those names, so they are
-// peeled off only when what precedes them is itself a well-formed reference
-// (a numeric id or a project/environment/app path): an app literally named
-// "config" keeps its path-form status route, acme/production/config.
-var refShapedVerbs = map[string]bool{
-	"config": true, "domain-status": true, "domain-settings": true, "link": true, "egress": true,
-	"volumes": true, "ports": true, "healthcheck": true, "resources": true, "placement": true, "env-batch": true,
-}
-
-// wellFormedRef reports a numeric id or a three-segment path.
-func wellFormedRef(ref string) bool {
-	if _, err := strconv.ParseInt(ref, 10, 64); err == nil {
-		return true
-	}
-	return strings.Count(ref, "/") == 2
-}
-
-// postOnlyVerbs are verbs only POST routes use. On any other method they are
-// not peeled off, so an app literally named "domains" or "db-links" keeps its
-// path-form status route (they were added after apps could take those names).
-var postOnlyVerbs = map[string]bool{"domains": true, "db-links": true, "apply-settings": true, "rollback": true}
-
-// SplitAppRef splits the wildcard remainder of an /api/v1/apps/* request into
-// an application reference and an optional trailing verb.
-//
-// The reference itself may contain slashes — it is either a numeric id
-// ("17") or a "project/environment/app" path — so chi's router cannot carve
-// it out as an ordinary path parameter; the whole tail after "/apps/" is
-// captured as one wildcard and split here instead.
-//
-// The split is anchored on the LAST segment: when the remainder has more
-// than one segment and that last segment is a recognized verb (see
-// apiVerbs), it is peeled off as the verb and everything before it (still
-// joined by "/") is the reference. In every other case there is no verb and
-// the whole remainder is the reference — including a single segment that
-// happens to spell a verb (SplitAppRef("deploy") == ("deploy", "")): a verb
-// only ever qualifies a PRECEDING reference, so with nothing before it there
-// is nothing to peel off, and the segment is read as an app reference
-// instead. That keeps the function total — every input, including "",
-// yields a defined pair rather than a case the caller has to guess at.
-//
-// One accepted consequence of anchoring on the last segment: an application
-// whose path-form reference ends in a segment that is itself a verb word
-// (e.g. an app literally named "deploy" inside acme/production) cannot be
-// addressed by its bare status route, and the two HTTP methods fail
-// differently on the exact same string:
-//   - GET .../acme/production/deploy parses as ref="acme/production",
-//     verb="deploy" (see doc comment above), but there is no GET+"deploy"
-//     combination among the twelve routes (apiAppRouter's switch only
-//     recognizes GET with "", "logs", "env" or "deployments") — so it 404s
-//     in the router itself, indistinguishable from a route that was never
-//     registered, and never reaches resolveApp at all.
-//   - POST .../acme/production/deploy parses the same way, but POST+"deploy"
-//     IS a registered combination, so it dispatches to apiDeploy. There
-//     resolveApp rejects the truncated 2-segment ref "acme/production" as
-//     Invalid (400) — a real error, just from a different layer and for a
-//     different reason than the GET case.
-//
-// Either way the app is only unambiguously reachable by numeric id.
-// Reserving verb words as a disallowed app name is a separate concern
-// outside this task's scope.
-//
-// A trailing slash is trimmed before splitting, so ".../17/logs/" behaves
-// exactly like ".../17/logs".
+// SplitAppRef accepts a decoded wildcard. A three-part name always means
+// status, even when the application's name is also a registered suffix.
 func SplitAppRef(rest string) (ref, verb string) {
 	rest = strings.TrimRight(rest, "/")
-	if rest == "" {
-		return "", ""
-	}
-	idx := strings.LastIndex(rest, "/")
-	if idx < 0 {
-		// A single segment is never treated as a bare verb — see doc comment.
-		return rest, ""
-	}
-	last := rest[idx+1:]
-	if apiVerbs[last] {
-		if refShapedVerbs[last] && !wellFormedRef(rest[:idx]) {
-			return rest, ""
-		}
-		return rest[:idx], last
+	if i := strings.LastIndexByte(rest, '/'); i >= 0 && apiVerbs[rest[i+1:]] && api.ValidAppRef(rest[:i]) {
+		return rest[:i], rest[i+1:]
 	}
 	return rest, ""
 }
@@ -172,6 +98,7 @@ func (s *Server) apiWhoami(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, err)
 		return
 	}
+	w.Header().Set("Krill-App-References", "exact")
 	writeAPIJSON(w, res)
 }
 
@@ -190,12 +117,7 @@ func (s *Server) apiListApps(w http.ResponseWriter, r *http.Request) {
 	writeAPIJSON(w, apps)
 }
 
-// apiAppRouter is the single chi handler mounted on /api/v1/apps/* (both GET
-// and POST). It splits the wildcard remainder via SplitAppRef and dispatches
-// on (method, verb) onto one of the nine app-scoped operations. Any
-// combination that isn't one of those nine — including a recognized verb
-// paired with the wrong HTTP method — 404s exactly like a route that was
-// never registered; there is nothing here to disclose either way.
+// The stock and fixed routers share the split but not the operation allowlist.
 func (s *Server) apiAppRouter(w http.ResponseWriter, r *http.Request) {
 	s.dispatchAPIApp(w, r, false)
 }
@@ -206,22 +128,17 @@ func (s *Server) apiInstalledIngressAppRouter(w http.ResponseWriter, r *http.Req
 
 func (s *Server) dispatchAPIApp(w http.ResponseWriter, r *http.Request, installedIngress bool) {
 	rest := chi.URLParam(r, "*")
-	ref, verb := SplitAppRef(rest)
-	// Chi prefers RawPath. Decode once for the draft and its precondition,
-	// including escaped numeric IDs, but never interpret %2F as a separator.
+	// Chi routes RawPath when present, otherwise the already decoded Path.
+	// An escaped separator must never create a segment or a trailing slash.
 	if r.URL.RawPath != "" {
 		decoded, err := url.PathUnescape(rest)
-		if err == nil && strings.Count(decoded, "/") == strings.Count(rest, "/") {
-			if target, action := SplitAppRef(decoded); action == "config" || action == "resources" || action == "placement" {
-				ref, verb = target, action
-			}
-		} else if verb == "config" || verb == "resources" || verb == "placement" {
-			ref = ""
+		if err != nil || strings.Count(decoded, "/") != strings.Count(rest, "/") {
+			rest = ""
+		} else {
+			rest = decoded
 		}
 	}
-	if r.Method != http.MethodPost && postOnlyVerbs[verb] {
-		ref, verb = strings.TrimRight(rest, "/"), ""
-	}
+	ref, verb := SplitAppRef(rest)
 
 	if installedIngress {
 		allowed := false
@@ -243,6 +160,8 @@ func (s *Server) dispatchAPIApp(w http.ResponseWriter, r *http.Request, installe
 	switch {
 	case r.Method == http.MethodGet && verb == "":
 		s.apiAppStatus(w, r, ref)
+	case verb == "" && !api.ValidAppRef(ref):
+		writeAPIError(w, r, api.Invalid("expected a numeric application id or project/environment/app"))
 	case r.Method == http.MethodGet && verb == "logs":
 		s.apiAppLogs(w, r, ref)
 	case r.Method == http.MethodGet && verb == "env":

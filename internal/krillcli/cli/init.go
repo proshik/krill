@@ -44,7 +44,8 @@ push succeeds, the deploy goes green, and the old image keeps running.`,
 				return fmt.Errorf("this organization has no applications yet — create one in the Krill web UI first")
 			}
 
-			app, err := pickApp(apps, appRef)
+			counts := appPathCounts(apps)
+			app, err := pickApp(apps, counts, appRef)
 			if err != nil {
 				return err
 			}
@@ -60,16 +61,16 @@ push succeeds, the deploy goes green, and the old image keeps running.`,
 				fmt.Fprintf(os.Stderr, "warning: %s has no image repository set in Krill; edit image.repository in %s and set the same value in the Krill UI.\n", app.Path, dest)
 			}
 
-			// An app whose NAME is one of the API's verbs cannot be reached by
-			// path — the server reads that segment as an operation — so pin
-			// the file to its numeric id instead of writing a reference that
-			// will 404 on the first command.
+			usePath := (appRef == "" || appRef == app.Path) && counts[app.Path] == 1 && client.WellFormedRef(app.Path)
+			if usePath && client.NeedsExactRefs(app.Path) {
+				usePath, err = s.api.SupportsExactRefs(cmd.Context())
+				if err != nil {
+					return err
+				}
+			}
 			ref := app.Path
-			if reservedVerbs[lastSegment(app.Path)] {
+			if !usePath {
 				ref = strconv.FormatInt(app.ID, 10)
-				fmt.Fprintf(os.Stderr,
-					"note: %s is named after an API verb, so it can only be addressed by id; wrote app: %s\n",
-					app.Path, ref)
 			}
 
 			body := renderConfig(ref, repo)
@@ -85,24 +86,14 @@ push succeeds, the deploy goes green, and the old image keeps running.`,
 	return cmd
 }
 
-// yamlScalar renders a value that is safe as a YAML scalar.
-//
-// Project and environment names are free text in Krill, so a project called
-// "Bot: prod" produces `app: Bot: prod/production/bot` — which is not a
-// mapping value error the user can act on, it is a file that no later command
-// can read at all.
-func yamlScalar(v string) string {
-	if v != "" && v == strings.TrimSpace(v) && !strings.ContainsAny(v, ":#'\"\\\n\t{}[],&*?|<>=!%@`") {
-		return v
-	}
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`)
-	return `"` + r.Replace(v) + `"`
-}
-
-func pickApp(apps []client.App, ref string) (client.App, error) {
+func pickApp(apps []client.App, counts map[string]int, ref string) (client.App, error) {
 	if ref != "" {
+		if !client.WellFormedRef(ref) || counts[ref] > 1 {
+			return client.App{}, usageErr(errors.New("invalid or ambiguous application path; use the numeric application id from `krill-cli apps`"))
+		}
+		id, err := strconv.ParseInt(ref, 10, 64)
 		for _, a := range apps {
-			if a.Path == ref || strconv.FormatInt(a.ID, 10) == ref {
+			if a.Path == ref || err == nil && a.ID == id {
 				return a, nil
 			}
 		}
@@ -113,7 +104,7 @@ func pickApp(apps []client.App, ref string) (client.App, error) {
 	}
 	fmt.Println("Which application does this project deploy to?")
 	for i, a := range apps {
-		fmt.Printf("  %2d) %-38s %s\n", i+1, a.Path, a.SourceType)
+		fmt.Printf("  %2d) %-38s id %d (%s)\n", i+1, a.Path, a.ID, a.SourceType)
 	}
 	fmt.Print("Number: ")
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
@@ -171,5 +162,5 @@ tag:
 delivery: registry
 
 # context: prod       # pin this project to one login context
-`, yamlScalar(appPath), repo, project.DefaultPlatform)
+`, strconv.Quote(appPath), strconv.Quote(repo), project.DefaultPlatform)
 }

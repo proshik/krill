@@ -141,7 +141,11 @@ func (s *Service) SaveRuntime(ctx context.Context, id Identity, ref, section str
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	app, err := s.lookupApp(ctx, id, ref, true)
+	selector, err := parseAppRef(id.OrgID, ref)
+	if err != nil {
+		return out, err
+	}
+	target, err := s.preflightAppTarget(ctx, id, selector)
 	if err != nil {
 		return out, err
 	}
@@ -150,11 +154,11 @@ func (s *Service) SaveRuntime(ctx context.Context, id Identity, ref, section str
 	var locks []string
 	switch section {
 	case "volumes":
-		locks = []string{oplock.AppPlacement(app.ID)}
+		locks = []string{oplock.AppPlacement(target)}
 	case "ports":
-		locks = []string{ContainerPortLock(app.ID), PortReservationLock}
+		locks = []string{ContainerPortLock(target), PortReservationLock}
 	case "env-batch":
-		locks = []string{EnvReservationLock(app.ID)}
+		locks = []string{EnvReservationLock(target)}
 	}
 	for _, lock := range locks {
 		if !oplock.TryAcquire(lock) {
@@ -162,24 +166,22 @@ func (s *Service) SaveRuntime(ctx context.Context, id Identity, ref, section str
 		}
 		defer oplock.Release(lock)
 	}
-	if s.domainWriteLock != nil {
-		release, err := s.domainWriteLock(ctx)
-		if err != nil {
-			return out, &Error{Code: CodeIngressLocked, Message: "gateway ownership could not be verified"}
-		}
-		defer release()
+	release, err := s.LockResourceWrite(ctx)
+	if err != nil {
+		return out, err
 	}
+	defer release()
 	err = s.dep.WithConfigTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		q := s.q.WithTx(tx)
-		if _, err := q.LockApplicationRow(ctx, app.ID); err != nil {
+		if err := lockRuntimeGrant(ctx, tx, id); err != nil {
 			return err
 		}
-		chain, err := q.GetApplicationChain(ctx, app.ID)
+		q := s.q.WithTx(tx)
+		appID, err := lockResourceTarget(ctx, q, selector)
 		if err != nil {
 			return err
 		}
-		if chain.OrgID != id.OrgID {
-			return NotFound("application not found")
+		if appID != target {
+			return Conflict("application changed; read app config again")
 		}
 		// The parent lock fences FK inserts. Lock existing children separately
 		// before reading their versions. FOR UPDATE also fences backup FK inserts.
@@ -188,38 +190,32 @@ func (s *Service) SaveRuntime(ctx context.Context, id Identity, ref, section str
 			`SELECT id FROM app_ports WHERE application_id=$1 ORDER BY id FOR UPDATE`,
 			`SELECT id FROM domains WHERE application_id=$1 ORDER BY id FOR SHARE`,
 		} {
-			if _, err := tx.Exec(ctx, stmt, app.ID); err != nil {
+			if _, err := tx.Exec(ctx, stmt, appID); err != nil {
 				return err
 			}
 		}
-		if err := lockRuntimeGrant(ctx, tx, id); err != nil {
+		if err := recheckAppTarget(ctx, tx, id, selector, appID); err != nil {
 			return err
 		}
-		domains, err := q.ListDomainsByApplication(ctx, app.ID)
-		if err != nil {
+		if err := CheckResourceIngress(ctx, q, appID); err != nil {
 			return err
 		}
-		for _, d := range domains {
-			if d.ViaRelay {
-				return &Error{Code: CodeIngressLocked, Message: IngressGatewayLockedMessage}
-			}
-		}
-		rev, err := runtimeRevision(ctx, tx, app.ID)
+		rev, err := runtimeRevision(ctx, tx, appID)
 		if err != nil {
 			return err
 		}
 		if rev != change.expected {
 			return Conflict("runtime revision changed; read app config again")
 		}
-		current, err := q.GetApplication(ctx, app.ID)
+		current, err := q.GetApplication(ctx, appID)
 		if err != nil {
 			return err
 		}
 		if err := change.save(ctx, q, current); err != nil {
 			return err
 		}
-		out.ID = app.ID
-		out.Revision, err = runtimeRevision(ctx, tx, app.ID)
+		out.ID = appID
+		out.Revision, err = runtimeRevision(ctx, tx, appID)
 		return err
 	})
 	if err != nil {
