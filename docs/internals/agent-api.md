@@ -1,6 +1,7 @@
 # Agent API (MCP + REST)
 
 The agent-facing API: operations, token auth, the MCP session binding, and provisioning.
+For current coverage across the panel, REST, MCP and `krill-cli`, see the [action matrix](agent-api-coverage.md).
 
 ## Agent API — MCP + REST
 

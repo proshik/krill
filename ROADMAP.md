@@ -92,6 +92,29 @@ details, including what already passed live.
 - **Landing page:** a public site for Krill (Hugo + Hextra in `site/`, deployed to GitHub
   Pages by `pages.yml`) with what it is, a walkthrough, a quick start and links to the docs.
 
+## Browser-free management
+
+**Goal, not current parity:** after human bootstrap, manage Krill through REST, MCP or
+`krill-cli` without falling back to panel forms. The [action matrix](docs/internals/agent-api-coverage.md)
+links each gap to its task and records deliberate exclusions. Completion means every in-scope
+operation works on all three surfaces with the same access checks, effects and failure semantics,
+updated runbooks, parity tests and verified end-to-end scenarios. Registration alone is not enough.
+
+**P3, runtime first.** This is delivery order, not a dependency chain or a change to the P2
+[update and Link acceptance](tasks/KRL-061-api-only-operator-acceptance.md).
+
+1. Start with [KRL-060](tasks/KRL-060-app-runtime-settings-api.md) (volumes, ports, healthcheck,
+   atomic env), then [resources](tasks/KRL-069-app-resources-api.md), [placement](tasks/KRL-070-app-placement-api.md),
+   sources, builds, auto-deploy and domain protection (KRL-071–075).
+2. Manage [DB servers](tasks/KRL-076-db-instances-api.md), logical databases, buckets, keys,
+   schedules, recovery and [state backup settings](tasks/KRL-086-state-backup-settings-api.md) (KRL-076–086).
+3. Cover [projects and environments](tasks/KRL-087-workspace-catalog-api.md), cloning, systems,
+   membership, credentials, [infrastructure](tasks/KRL-093-cluster-nodes-api.md), telemetry,
+   notifications and Link diagnostics (KRL-087–100). Risky operations need an owner decision first.
+4. Close existing CLI gaps in [provisioning](tasks/KRL-101-cli-provision.md), [Link](tasks/KRL-102-cli-link-controls.md)
+   and [remote deployment](tasks/KRL-103-cli-remote-deploy.md). Add [drift checks](tasks/KRL-104-agent-surface-drift.md)
+   and run the separate [environment acceptance](tasks/KRL-105-browser-free-acceptance.md).
+
 ## Live-acceptance queue
 
 Verified in code and tests, but not yet exercised on a real environment. Each open entry is a

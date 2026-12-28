@@ -22,7 +22,11 @@ touches:
   - internal/mcpsrv/**
   - internal/krillcli/**
   - docs/internals/agent-api.md
+  - docs/internals/agent-api-coverage.md
   - docs/internals/deploy.md
+  - docs/guides/agent-api.md
+  - docs/guides/krill-cli.md
+  - skills/krill-deploy/SKILL.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-24"

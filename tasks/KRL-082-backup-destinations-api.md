@@ -1,0 +1,87 @@
+---
+id: KRL-082
+title: Управлять назначениями S3 для резервных копий организации
+kind: feature
+status: backlog
+priority: 3
+component: krill
+depends_on: []
+needs_person: true
+touches:
+  - tasks/KRL-082-backup-destinations-api.md
+  - internal/api/destinations*.go
+  - internal/api/service.go
+  - internal/server/server.go
+  - internal/server/api_destinations*.go
+  - internal/server/destination_handlers.go
+  - internal/backup/s3.go
+  - internal/database/queries/destinations.sql
+  - internal/database/gen/destinations.sql.go
+  - internal/database/gen/querier.go
+  - docs/guides/backups.md
+  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/destinations*.go
+  - internal/mcpsrv/server_test.go
+  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/destinations*.go
+  - internal/krillcli/client/destinations*.go
+  - internal/krillcli/client/client_drift_test.go
+  - internal/server/krillcli_client_test.go
+  - docs/internals/databases.md
+  - docs/internals/agent-api.md
+  - docs/internals/agent-api-coverage.md
+  - docs/guides/agent-api.md
+  - docs/guides/krill-cli.md
+  - skills/krill-deploy/SKILL.md
+harness: any
+reviews: {spec: 1, code: 2}
+created: "2026-12-28"
+---
+
+## Goal
+
+Выбирать хранилище по безопасным метаданным и создавать проверенное назначение, не раскрывая
+ключей или URL с учётными данными.
+
+Сначала согласовать с владельцем допустимые действия, способ подтверждения и отказы. До
+решения не открывать рискованные операции; нерешённый вопрос записать в карточке, не считать
+её выполненной.
+
+## Acceptance
+
+- [ ] WHEN администратор указал endpoint, регион, бакет и защищённую ссылку на ввод владельца
+      THEN общая проверка адреса и прав на бакет предшествует сохранению, ключи защищены через
+      secret.Enc, чтение показывает готовность и зависимости.
+- [ ] WHEN назначение используется расписанием БД, тома или бакета THEN удаление запрещено
+      даже при гонке; свободное снимается только с подтверждением ID и ревизии, без удаления
+      объектов S3.
+- [ ] WHEN проверка адреса запрещена, таймаут или повтор с другими параметрами THEN нет
+      записи, сетевого обхода или выдачи ошибки SDK с ключами; точный повтор не плодит
+      дубликаты.
+- [ ] WHEN объект вне организации токена или нарушена цепочка родителей THEN при достаточном
+      уровне — 404; недостаточный уровень или утрата живой роли admin/owner блокируют запись
+      до поиска объекта, включая открытую MCP-сессию.
+- [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
+      `internal/api`; тесты паритета, матрица, руководства, internals и
+      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+
+## Checks
+
+- Проверить на временном S3 правильный и недоступный бакет, запрещённое перенаправление,
+  параллельное назначение расписания и отсутствие ключей в CLI, MCP и аудите.
+- На локальном изолированном сервере с тестовой PostgreSQL сопоставить REST, MCP и собранный
+  krill-cli по данным и ошибкам; проверить отзыв роли, чужой ID и отказ при активном ingress.
+- После изменения SQL — `make generate`. `make test`, `taskmoor validate`.
+
+## Limits / non-goals
+
+Не менять глобальную политику egress. Не давать произвольную сетевую пробу, не передавать
+ключи модели. Не смешивать со state backup (KRL-086).
+Не расширять автоматически права `write`/`provision`. Не расширять список разрешений
+активного ingress. Не возвращать и не журналировать секреты.
+
+## Context
+
+`internal/server/destination_handlers.go:14–124` — список, проверка и удаление;
+`internal/api/backups.go:45–51` — только имя назначения у расписания.
+База `78e56cb`: сверено по исходникам, живой сценарий не проверен.

@@ -1,0 +1,92 @@
+---
+id: KRL-074
+title: Править пути существующего домена и снимать вторичное назначение
+kind: feature
+status: backlog
+priority: 3
+component: krill
+depends_on: []
+needs_person: true
+touches:
+  - tasks/KRL-074-app-domain-paths-api.md
+  - internal/api/domain_paths*.go
+  - internal/api/service.go
+  - internal/server/server.go
+  - internal/server/api_domain_paths*.go
+  - internal/server/api_handlers.go
+  - internal/server/api_handlers_test.go
+  - internal/server/domain_handlers.go
+  - internal/server/api_domain_settings.go
+  - internal/api/domain_settings.go
+  - internal/hostshare/settings.go
+  - internal/hostshare/store.go
+  - internal/database/queries/domains.sql
+  - internal/database/gen/domains.sql.go
+  - internal/database/gen/querier.go
+  - docs/guides/domains.md
+  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/domain_paths*.go
+  - internal/mcpsrv/server_test.go
+  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/domain_paths*.go
+  - internal/krillcli/client/domain_paths*.go
+  - internal/krillcli/client/client_drift_test.go
+  - internal/server/krillcli_client_test.go
+  - docs/internals/networking.md
+  - docs/internals/agent-api.md
+  - docs/internals/agent-api-coverage.md
+  - docs/guides/agent-api.md
+  - docs/guides/krill-cli.md
+  - skills/krill-deploy/SKILL.md
+harness: any
+reviews: {spec: 1, code: 2}
+created: "2026-12-28"
+---
+
+## Goal
+
+Дополнить KRL-059 операциями над маршрутами, не заменяя уже доступные переключатели и
+создание домена.
+
+Сначала согласовать с владельцем допустимые действия, способ подтверждения и отказы. До
+решения не открывать рискованные операции; нерешённый вопрос записать в карточке, не считать
+её выполненной.
+
+## Acceptance
+
+- [ ] WHEN задан полный набор путей с ревизией THEN общая проверка hostshare сохраняет
+      непересекающиеся сегменты, не сбрасывает TLS и защиту, отдельно сообщает об обновлении
+      labels и непроверенном маршруте.
+- [ ] WHEN освобождается домен THEN требуются явное подтверждение конкретного назначения и
+      свежая ревизия; основной, последний, зарезервированный или чужой домен удалить нельзя.
+- [ ] WHEN два приложения спорят за путь или catch-all, меняется primary либо запрос повторён
+      со старой ревизией THEN не более одной совместимой записи под блокировкой хоста,
+      конфликт без автоповтора и изменений соседей.
+- [ ] WHEN объект вне организации токена или нарушена цепочка родителей THEN при достаточном
+      уровне — 404; недостаточный уровень или утрата живой роли admin/owner блокируют запись
+      до поиска объекта, включая открытую MCP-сессию.
+- [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
+      `internal/api`; тесты паритета, матрица, руководства, internals и
+      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+
+## Checks
+
+- На локальном Traefik проверить /api, /api/v1, /apix, redirect, конфликт между окружениями и
+  отказ sync после записи. Сопоставить с KRL-019 и KRL-020 без их live-прогона.
+- На локальном изолированном сервере с тестовой PostgreSQL сопоставить REST, MCP и собранный
+  krill-cli по данным и ошибкам; проверить отзыв роли, чужой ID и отказ при активном ingress.
+- После изменения SQL — `make generate`. `make test`, `taskmoor validate`.
+
+## Limits / non-goals
+
+Без смены DNS, обхода резервов панели/Link и удаления приложений. Не трактовать пустые пути
+как безопасное отключение.
+Не расширять автоматически права `write`/`provision`. Не расширять список разрешений
+активного ingress. Не возвращать и не журналировать секреты.
+
+## Context
+
+`internal/server/domain_handlers.go:209–266` — exposure с путями и удаление;
+`internal/hostshare/settings.go:82–164` — условная правка;
+`internal/api/domain_settings.go:97–106` — блокировка ingress.
+База `78e56cb`: сверено по исходникам, живой сценарий не проверен.
