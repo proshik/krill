@@ -72,6 +72,24 @@ Deploy/Reload/Rebuild/Stop (and Apply settings, see [above](#saved-settings-that
 
 nullable `applications` columns `memory_limit`/`cpu_limit`/`replicas`/`restart_condition`/`restart_max_attempts`/`healthcheck_*`; human units (`256m`/`0.5`/`30s`) parsed by `docker.ParseMemoryBytes`/`ParseNanoCPUs` → `ServiceSpec` `Resources.Limits` + `RestartPolicy` + `Healthcheck` in `buildSwarmSpec`; carried from the store into the deploy spec. UI: app "Advanced" tab (no reservations/placement/raw-JSON yet).
 
+`api.ResourceChange.SaveAdvanced` validates the five resource fields for both
+`saveAdvanced` and [conditional resource edits](agent-api.md#application-resource-drafts-krl-069).
+The form supplies all fields, including commands and healthcheck. The API supplies
+only requested resource changes over a locked copy of Advanced. Both use one
+`UpdateApplicationAdvanced` and reject a domain marked `via_relay`. The form
+also takes the gateway writer lock when wired; with the Agent API disabled,
+`newStockAPI` is not constructed and no file lock is supplied to the panel.
+The fixed-ingress router does not mount Advanced.
+
+Limit strings are trimmed. Blank restores inheritance independently. Nonblank
+limits must reach 6 MiB or 0.01 CPU without overflow (including saturating float
+conversions on arm64). Swarm can accept smaller values that the Linux container
+runtime rejects. The form must correct or clear an old
+invalid value on submission; an API patch need not send unrelated fields.
+`config.resources` describes the next rollout, not live Swarm limits. The existing
+`runtime` comparison uses effective limits, so removing an override equal to the
+default, or changing replicas in global mode, need not mark the app pending.
+
 ### Editing the saved runtime through the agent API
 
 [Conditional runtime edits](agent-api.md#runtime-drafts-krl-060) leave the running

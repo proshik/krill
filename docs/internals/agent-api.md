@@ -26,6 +26,32 @@ twelve agent-facing operations over apps that **already exist** (plus four creat
 - **Routes:** `config` and `domain-status` are `refShapedVerbs`: peeled off only after a well-formed reference (a numeric id or three segments), so an existing app named `config` keeps `GET …/proj/env/config`. See `docs/superpowers/specs/2026-11-26-agent-api-harness-gaps.md` (local).
 - **krill-cli parity (2026-11-26):** the CLI (`internal/krillcli`) reaches every diagnostic operation — `whoami`, `status` (tasks, health, usage; one extra deployment read for `settling` while the last deploy runs), `config`, `domains`, `logs --since/--until/--contains/--wait-for`, `backups [run --wait]` — and waits on deployments with `?wait=` (`deployflow.await`: 120 s per request — the log is saved only when a deployment ends, so a shorter window shows nothing sooner; long calls run on `client.long`, which has no 30 s `Client.Timeout`, bounded by wait + 30 s; the watch's requests and pauses run on a context ending at `--timeout` + 5 s, and a proxy's 502/504 is lost contact, exit 4; after a 504 on a held request the watch polls without `?wait=`). **An older server is detected, never guessed at:** an answer to `?wait=` back in under half the asked wait while `running` gets the old poll pause before the next request (an old server ignores the parameter and would otherwise be asked again at once, past 60/min); `config`/`domain-status` are sent only for well-formed refs, so a 400 "`<ref>/config` is neither a numeric id nor…" can only mean an older server (`client.refShaped`); a plain-text router 404 on `/backups` means an older server only once `whoami` works — otherwise the agent API is off (`client.routeMissing`); `--wait-for` is preceded by the same `whoami` probe (an older server's ordinary read can fail with a 500 before any shape shows) and an array answer is still an older server; the `/backups` probe returns whoami's own error unless it is the router 404 too, and a whoami that reports an instance means the route is blocked in between, not an old server; `--since/--until/--contains`, which an older server silently ignores, are preceded by a `whoami` probe (`instance.version` came in the same release). Each gives `client.OldServerError` → exit 2. `TestKrillCLIClientAgainstTheServer` (`internal/server`) drives the client against the real current handlers; the drift test now also compares nested objects.
 
+## Application resource drafts (KRL-069)
+
+`config` stays an organization-scoped `read` but now refuses ambiguous paths
+rather than returning another app's revision. Unique lookups use
+`ApplicationsByExactPath` to resolve names in one statement snapshot, including
+when projects are renamed concurrently. `PUT /api/v1/apps/{app}/resources`,
+`krill_set_resources` and `krill-cli set-resources APP` require an `operator`
+token in that organization, including tokens already issued. Neither `write`
+nor `provision` gains this permission. Both live org admin/owner and instance
+admin are required even in an open MCP session. No change to the fixed-ingress
+allowlist. The panel keeps cookie authentication and org admin/owner RBAC,
+independent of the Agent API switch.
+
+`Service.SaveResources` takes the [runtime draft](#runtime-drafts-krl-060)
+precondition and returns the same `{id,revision}` receipt. Both adapters pass
+original JSON to `exactObject` after `validRuntimeUnicode`. Check access before
+reading a REST body and again in the service. Hold the stock gateway writer lock
+through commit. Inside `WithConfigTx`, lock the grant before resolving the app
+and check expiry again after lock waits. `LockResourceTargets` joins and locks
+the tenant chain, returning up to two matches to detect ambiguous names. After
+locking existing ports, volumes and domains, check the path again in a fresh
+statement snapshot: a different project may have taken that name while waiting.
+Compare `runtimeRevision` and take all omitted fields from the locked row. Reject
+`via_relay` and use the [same save as the form](deploy.md#advanced-container-settings).
+No change to the single-key env exception or the separate Apply precondition.
+
 ## Runtime drafts (KRL-060)
 
 | PUT under `/api/v1/apps/{app}` | MCP | CLI (JSON stdin) | Minimum |

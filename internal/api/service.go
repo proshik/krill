@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/deploy"
@@ -141,24 +142,33 @@ func (s *Service) lookupApp(ctx context.Context, id Identity, ref string, requir
 	if len(parts) != 3 {
 		return db.Application{}, Invalid(fmt.Sprintf("app %q is neither a numeric id nor a project/environment/app path", ref))
 	}
+	if requireUnique {
+		if !utf8.ValidString(ref) || strings.ContainsRune(ref, 0) {
+			return db.Application{}, Invalid("invalid application path")
+		}
+		matches, err := s.q.ApplicationsByExactPath(ctx, db.ApplicationsByExactPathParams{
+			OrgID: id.OrgID, ProjectName: parts[0], EnvName: parts[1], AppName: parts[2],
+		})
+		if err != nil {
+			return db.Application{}, fmt.Errorf("resolve application path: %w", err)
+		}
+		switch len(matches) {
+		case 0:
+			return db.Application{}, NotFound("application not found")
+		case 1:
+			return matches[0], nil
+		default:
+			return db.Application{}, Invalid("ambiguous application path; use the numeric application id")
+		}
+	}
 	apps, err := s.listAppsRaw(ctx, id)
 	if err != nil {
 		return db.Application{}, err
 	}
-	var match db.Application
 	for _, a := range apps {
 		if a.ProjectName == parts[0] && a.EnvName == parts[1] && a.App.Name == parts[2] {
-			if match.ID != 0 {
-				return db.Application{}, Invalid("ambiguous application path; use the numeric application id")
-			}
-			match = a.App
-			if !requireUnique {
-				break
-			}
+			return a.App, nil
 		}
-	}
-	if match.ID != 0 {
-		return match, nil
 	}
 	return db.Application{}, NotFound(fmt.Sprintf("no application %q in this organization", ref))
 }
