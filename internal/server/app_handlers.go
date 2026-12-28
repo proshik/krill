@@ -816,30 +816,21 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 			if err := s.q.UpdateApplicationSource(r.Context(), db.UpdateApplicationSourceParams{
 				ID: c.App.ID, GitUrl: gitURL, GitBranch: gitBranch, DockerfilePath: dockerfilePath,
 			}); err != nil {
-				logFrom(r).Error("deployApp: failed to update application source", "err", err, "app_id", c.App.ID)
+				logFrom(r).Error("deployApp: failed to update application source", "err_type", fmt.Sprintf("%T", err), "app_id", c.App.ID)
 				s.flashErrT(w, r, "flash.err.update_source")
 				return
 			}
 		}
 	}
-	// An image app's new reference travels with the deploy job and reaches the
-	// application row only once the job is accepted: written here first, a
-	// refused deploy would leave a tag nobody deployed, and a deploy already in
-	// flight could pick it up.
-	var err error
-	image := strings.TrimSpace(r.FormValue("image"))
-	tag := strings.TrimSpace(r.FormValue("tag"))
-	if c.App.SourceType != "dockerfile" && image != "" && tag != "" {
-		_, err = s.deployer.EnqueueImageErr(c.App.ID, deploy.TriggerManual, image, tag)
-	} else {
-		_, err = s.deployer.EnqueueErr(c.App.ID, deploy.TriggerManual)
-	}
+	id, err := s.deployer.DeployApp(c.App, deploy.TriggerManual,
+		strings.TrimSpace(r.FormValue("image")), strings.TrimSpace(r.FormValue("tag")))
 	if err != nil {
-		logFrom(r).Warn("deployApp: deployment not accepted", "err", err, "app_id", c.App.ID)
-		s.flashErrT(w, r, deployRefusalKey(err, "flash.err.queue_deploy"))
+		key := deployRefusalKey(err, "flash.err.queue_deploy")
+		logFrom(r).Warn("deployApp: deployment not accepted", "reason", key, "err_type", fmt.Sprintf("%T", err), "app_id", c.App.ID)
+		s.flashErrT(w, r, key)
 		return
 	}
-	logFrom(r).Info("deploy enqueued", "app_id", c.App.ID, "app_name", c.App.Name)
+	logFrom(r).Info("deploy enqueued", "app_id", c.App.ID, "app_name", c.App.Name, "deployment_id", id)
 	s.flashOK(w, r, "flash.ok.deploy_queued")
 	http.Redirect(w, r, appURL(c)+"?tab=deployments", http.StatusSeeOther)
 }
@@ -870,33 +861,23 @@ func (s *Server) reloadApp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.engine != nil {
-		st, err := s.engine.ServiceState(r.Context(), dockerName(c.App.ID))
+	result, err := deploy.ReloadApp(r.Context(), s.deployer, s.engine, c.App, deploy.TriggerManual)
+	if result.Stage == deploy.ReloadDeploy {
 		if err != nil {
-			logFrom(r).Error("reloadApp: failed to read service state", "err", err, "app_id", c.App.ID)
-			s.flashErrT(w, r, "flash.err.reload_app")
+			key := deployRefusalKey(err, "flash.err.queue_deploy")
+			logFrom(r).Warn("reloadApp: deployment not accepted", "reason", key, "err_type", fmt.Sprintf("%T", err), "app_id", c.App.ID)
+			s.flashErrT(w, r, key)
 			return
 		}
-		if !st.Found || st.Desired == 0 {
-			if s.deployer == nil {
-				s.flashErrT(w, r, "flash.err.queue_deploy")
-				return
-			}
-			if _, err := s.deployer.EnqueueErr(c.App.ID, deploy.TriggerManual); err != nil {
-				logFrom(r).Warn("reloadApp: deployment of a stopped app not accepted", "err", err, "app_id", c.App.ID)
-				s.flashErrT(w, r, deployRefusalKey(err, "flash.err.queue_deploy"))
-				return
-			}
-			logFrom(r).Info("reload of a stopped application enqueued as a deploy", "app_id", c.App.ID, "app_name", c.App.Name)
-			s.flashOK(w, r, "flash.ok.deploy_queued")
-			http.Redirect(w, r, appURL(c)+"?tab=deployments", http.StatusSeeOther)
-			return
-		}
-		if err := s.engine.ServiceRestart(r.Context(), dockerName(c.App.ID)); err != nil {
-			logFrom(r).Error("reloadApp: failed to restart service", "err", err, "app_id", c.App.ID)
-			s.flashErrT(w, r, "flash.err.reload_app")
-			return
-		}
+		logFrom(r).Info("reload enqueued as a deploy", "app_id", c.App.ID, "app_name", c.App.Name, "deployment_id", result.DeploymentID)
+		s.flashOK(w, r, "flash.ok.deploy_queued")
+		http.Redirect(w, r, appURL(c)+"?tab=deployments", http.StatusSeeOther)
+		return
+	}
+	if err != nil {
+		logFrom(r).Error("reloadApp: reload failed", "stage", result.Stage, "err_type", fmt.Sprintf("%T", err), "app_id", c.App.ID)
+		s.flashErrT(w, r, "flash.err.reload_app")
+		return
 	}
 	logFrom(r).Info("application reloaded", "app_id", c.App.ID, "app_name", c.App.Name)
 	s.flashOK(w, r, "flash.ok.reload_requested")
@@ -911,29 +892,25 @@ func (s *Server) stopApp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	scale := func(ctx context.Context) error {
-		if s.engine == nil {
-			return nil
-		}
-		return s.engine.ServiceScale(ctx, dockerName(c.App.ID), 0)
-	}
-	var cancelled []int64
-	var err error
-	if s.deployer != nil {
-		cancelled, err = s.deployer.StopApp(r.Context(), c.App.ID, s.actorName(r.Context(), auth.UserID(r.Context())), scale)
-	} else {
-		err = scale(r.Context())
-	}
+	ctx := r.Context()
+	result, err := deploy.StopApplication(ctx, s.deployer, s.engine, c.App.ID, s.actorName(ctx, auth.UserID(ctx)))
+	log := logFrom(r).With("app_id", c.App.ID, "cancelled_deploys", result.Cancelled)
 	if err != nil {
-		logFrom(r).Error("stopApp: failed to scale to zero", "err", err, "app_id", c.App.ID, "cancelled_deploys", cancelled)
-		s.flashErrT(w, r, "flash.err.stop_application")
+		log.Error("stopApp: stop failed", "stage", result.FailedAt, "scaled", result.Scaled, "err_type", fmt.Sprintf("%T", err))
+		key := "flash.err.stop_application"
+		switch {
+		case result.FailedAt == deploy.StopStatus:
+			key = "flash.err.stop_status"
+		case result.Scaled:
+			key = "flash.err.stop_partial"
+		case result.FailedAt == deploy.StopCancel:
+			key = "flash.err.stop_cancel"
+		}
+		s.flashErrT(w, r, key)
 		return
 	}
-	if err := s.q.UpdateApplicationStatus(r.Context(), db.UpdateApplicationStatusParams{ID: c.App.ID, Status: deploy.StatusIdle}); err != nil {
-		logFrom(r).Error("stopApp: failed to update status", "err", err, "app_id", c.App.ID)
-	}
-	logFrom(r).Info("application stopped", "app_id", c.App.ID, "app_name", c.App.Name, "cancelled_deploys", cancelled)
-	if len(cancelled) > 0 {
+	log.Info("application stopped", "app_name", c.App.Name)
+	if len(result.Cancelled) > 0 {
 		s.flashOK(w, r, "flash.ok.stop_cancelled_deploy")
 	} else {
 		s.flashOK(w, r, "flash.ok.app_stopped")

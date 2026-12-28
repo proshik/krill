@@ -50,7 +50,7 @@ func TestMemberCannotMutateApp(t *testing.T) {
 		"/environments/" + i64(e.ID) + "/apps/" + i64(a.ID)
 
 	// The mutating POST paths that must be admin-gated.
-	mutations := []string{"/deploy", "/apply-settings", "/stop", "/env", "/advanced"}
+	mutations := []string{"/deploy", "/rebuild", "/reload", "/apply-settings", "/stop", "/env", "/advanced"}
 
 	// As a member: every mutation must be 403, blocked by RequireRole before the
 	// handler — so the nil deployer/engine in the test server is never reached.
@@ -72,9 +72,9 @@ func TestMemberCannotMutateApp(t *testing.T) {
 		}
 	}
 
-	// The fixture has no deploy worker, so exercise only owner actions that do not enqueue.
+	// This fixture has no engine or deployer. Exercise the owner's draft saves here.
 	ownerCookie := loginAs(t, q, "rbac-owner@k.local")
-	for _, suffix := range []string{"/stop", "/env", "/advanced"} {
+	for _, suffix := range []string{"/env", "/advanced"} {
 		form := url.Values{}
 		if suffix == "/advanced" {
 			// saveAdvanced requires a valid minimal form to reach the success path.
@@ -83,9 +83,7 @@ func TestMemberCannotMutateApp(t *testing.T) {
 		if suffix == "/env" {
 			form.Set("env", "")
 		}
-		if suffix != "/stop" {
-			form.Set("expected_revision", formRevision(t, h, base, ownerCookie, suffix[1:]))
-		}
+		form.Set("expected_revision", formRevision(t, h, base, ownerCookie, suffix[1:]))
 		rec := postForm(t, h, base+suffix, ownerCookie, form)
 		if rec.Code != http.StatusSeeOther || hasErrFlash(rec) {
 			t.Errorf("owner POST %s failed: HTTP %d", suffix, rec.Code)
@@ -225,24 +223,53 @@ func TestSaveEnvPersists(t *testing.T) {
 	}
 }
 
-// TestStopAppMarksIdle verifies stopApp's nil-engine path: with no engine wired
-// (as in the test server) it skips the scale-to-zero and simply marks the app
-// idle, then redirects with 303.
-func TestStopAppMarksIdle(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-	base, cookie, appID := domainFixture(t, h, q, orgSvc, "stopapp.example.com")
-
-	rec := postForm(t, h, base+"/stop", cookie, url.Values{})
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("stopApp want 303, got %d body: %s", rec.Code, rec.Body.String())
-	}
-
-	a, err := q.GetApplication(ctx, appID)
+func TestLifecycleDemotion(t *testing.T) {
+	eng := &appWriteEngine{}
+	f := lifecycleServer(t, eng, noopBuilder{}, true)
+	ctx := t.Context()
+	e := &linkEnv{h: f.Config.Handler}
+	call := linkMCP(t, e, f.write)
+	cookie := loginAs(t, f.q, "admin@example.test")
+	member, err := f.q.GetMembership(ctx, db.GetMembershipParams{OrganizationID: f.orgID, UserID: f.uid})
 	if err != nil {
-		t.Fatalf("GetApplication: %v", err)
+		t.Fatal(err)
 	}
-	if a.Status != deploy.StatusIdle {
-		t.Errorf("Status want %q, got %q", deploy.StatusIdle, a.Status)
+	if err := f.q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: member.ID, Role: "member"}); err != nil {
+		t.Fatal(err)
+	}
+	ref := i64(f.id)
+	for _, verb := range []string{"deploy", "rebuild", "reload", "stop"} {
+		if w := postForm(t, e.h, f.ui+"/"+verb, cookie, nil); w.Code != 403 {
+			t.Errorf("demoted panel %s: HTTP %d", verb, w.Code)
+		}
+		if w := linkREST(e, f.write, "POST", "/apps/"+ref+"/"+verb, `{}`); w.Code != 403 {
+			t.Errorf("demoted REST %s: HTTP %d", verb, w.Code)
+		}
+		if text, failed := call("krill_"+verb, `{"app":"`+ref+`"}`); !failed || !strings.HasPrefix(text, "forbidden:") {
+			t.Errorf("open MCP session did not refuse %s", verb)
+		}
+	}
+	if rows, err := f.q.ListDeploymentsByApplication(ctx, f.id); err != nil || len(rows) != 0 || eng.restarts.Load()+eng.scales.Load() != 0 {
+		t.Fatal("denied request reached the engine or queue", err)
+	}
+}
+
+func TestPanelLifecycleWithoutEngine(t *testing.T) {
+	h, q, orgSvc := newServer(t)
+	base, cookie, id := domainFixture(t, h, q, orgSvc, "no-engine.example.test")
+	if err := q.UpdateApplicationStatus(t.Context(), db.UpdateApplicationStatusParams{ID: id, Status: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"reload", "stop"} {
+		rec := postForm(t, h, base+"/"+verb, cookie, nil)
+		if rec.Code != http.StatusSeeOther || !hasErrFlash(rec) {
+			t.Errorf("%s without engine: HTTP %d, flash %q", verb, rec.Code, flashText(rec))
+		}
+	}
+	if app, err := q.GetApplication(t.Context(), id); err != nil || app.Status != "running" {
+		t.Errorf("status after unavailable engine: %q, %v", app.Status, err)
+	}
+	if rows, err := q.ListDeploymentsByApplication(t.Context(), id); err != nil || len(rows) != 0 {
+		t.Fatalf("unavailable engine: %d deployments, %v", len(rows), err)
 	}
 }

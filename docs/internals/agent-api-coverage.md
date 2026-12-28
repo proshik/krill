@@ -56,6 +56,11 @@ Use exact int64 values. Single env takes `key` with string `value` (including
 `""`) or `remove:true` without `value`. Nulls, extra or repeated fields and
 trailing data are invalid.
 
+[Stock lifecycle](agent-api.md#stock-application-lifecycle-krl-110) uses cookie
+admin/owner in the panel even with the API off, and a live write grant in the
+app's organization over REST and MCP. The job carries an accepted image tag.
+Only the panel can save Git edits, even if admission then fails.
+
 The six [conditional saves](agent-api.md#conditional-application-settings-krl-108)
 use one exact JSON object (64 KiB, protected stdin in the CLI). Use the config
 revision for env batches, volumes, ports, healthcheck and resources; use the
@@ -80,9 +85,9 @@ precondition, so they cannot detect stale intent for the same key.
 | Auto-deploy settings and secret regeneration | `GET A/`, `POST A/autodeploy/enable`, `POST A/autodeploy/disable`, `POST A/autodeploy/regenerate` | — | — | — | — | S | Gap [KRL-073] (autodeploy): not incoming hook delivery or secret export. |
 | Deploy saved source or change image tag | `POST A/deploy` | `POST /apps/{ref}/deploy` | `krill_deploy` | `deploy=up` | write | S | Gap [KRL-103] (remote_deploy): CLI only calls this as part of local image delivery with a project and `docker` on `PATH`, even with both skip flags. Admission is not convergence. |
 | Fixed image Deploy | — | `POST /apps/{ref}/deploy` | — | — | write | F | Exception: REST-only selected app, preloaded native tag, running environment preserved; no general deploy or dedicated CLI flow. |
-| Rebuild Dockerfile without cache | `POST A/rebuild` | `POST /apps/{ref}/rebuild` | `krill_rebuild` | `rebuild` | write | S | Exception: API refuses image rebuild; the panel can re-pull via ordinary Deploy. |
-| Reload | `POST A/reload` | `POST /apps/{ref}/reload` | `krill_reload` | `reload` | write | S | Gap [KRL-103] (remote_deploy): stopped apps deploy instead of restarting; CLI loses action and deployment ID. |
-| Stop | `POST A/stop` | `POST /apps/{ref}/stop` | `krill_stop` | `stop` | write | S | Covered: cancels unapplied work. |
+| Rebuild Dockerfile without cache | `POST A/rebuild` | `POST /apps/{ref}/rebuild` | `krill_rebuild` | `rebuild` | write | S | Exception: API refuses images. The panel hides the image button but a direct Rebuild POST re-pulls. |
+| Reload | `POST A/reload` | `POST /apps/{ref}/reload` | `krill_reload` | `reload` | write | S | Gap [KRL-103] (remote_deploy): missing or zero desired (including global) queues a deploy; CLI loses action and deployment ID. |
+| Stop | `POST A/stop` | `POST /apps/{ref}/stop` | `krill_stop` | `stop` | write | S | Covered: cancels unapplied work, scales to zero or removes a global service. Failure can follow successful scale. |
 | Apply saved settings | `POST A/apply-settings` | `POST /apps/{ref}/apply-settings` | `krill_apply_settings` | `apply-settings` | write | S | Covered: pinned image, expected latest deployment ID. |
 | Roll back release | `POST A/deployments/{deployID}/rollback` | `POST /apps/{ref}/rollback` | `krill_rollback` | `rollback` | write | S | Covered: selected snapshot and expected latest ID; no data or route restore. |
 | Read runtime logs or wait for a line | `GET A/logs` | `GET /apps/{ref}/logs` | `krill_app_logs` | `logs` | read | SF | Exception: bounded windows or new-line wait, not indefinite WebSocket follow. Output can contain secrets. |

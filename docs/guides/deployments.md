@@ -1,5 +1,22 @@
 # Deployments
 
+## Deploy, reload or stop
+
+On the Deployments tab, **Deploy** queues work. Check its result in the history.
+A refused deploy does not replace the image or tag, but Git source edits are
+saved before Krill checks the queue. **Rebuild** builds a Dockerfile without
+cache. For an image, use Deploy to pull it again.
+
+**Reload** restarts the current spec without applying saved settings when the
+service exists and wants tasks. Otherwise it queues a full deploy with saved
+settings, even for a global service with no eligible nodes. If Krill cannot
+read the service, it does neither.
+
+**Stop** cancels queued and preparing deployments, then scales to zero or removes
+a global service. It does not revert a tag accepted with a deployment. An error
+can mean the stop request went through but Krill could not save the deployment
+outcome or app status. Check the live state and history before starting again.
+
 ## Settings that are not deployed yet
 
 Variables, database and bucket links, the metrics token, resources, the command,
@@ -18,9 +35,7 @@ links or the metrics token, including empty placeholders in a clone.
 After upgrading, close old panel tabs to discard any Settings pages still
 cached by the previous version.
 
-**Reload** of a running app restarts the containers on the settings they run
-with; it never applies saved changes. (Reload of a stopped app deploys it, with
-the saved settings, like Start.) **Apply settings** deploys the saved settings on
+**Apply settings** deploys the saved settings on
 the image the app runs now: it does not pull the image's tag again or rebuild the
 source, and runs the pre-deploy command as a deploy would. It is offered when the
 image or build settings themselves did not change and the running image is

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 
+	"github.com/go-chi/chi/v5/middleware"
+
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/deploy"
-	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/envtext"
 	"github.com/proshik/krill/internal/webhook"
 )
@@ -27,14 +29,8 @@ type DeployAccepted struct {
 // matching what the web UI's own env editor already requires.
 var envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// Deploy triggers a new deployment of ref. When tag is non-empty the
-// application's image is retagged first — that only makes sense for a
-// source_type=image app (a dockerfile app has no image/tag of its own to
-// move; its source is a git ref, and the operation that rebuilds it is
-// Rebuild). Deploy never waits for convergence: it enqueues the job and
-// returns the new deployment id immediately, so an agent calling this
-// synchronously mid-build can poll DeploymentStatus instead of blocking for
-// however long the build takes.
+// Deploy queues the saved source or, for an image app, a validated tag
+// carried by the job. The deployment ID is admission, not convergence.
 func (s *Service) Deploy(ctx context.Context, id Identity, ref, tag string) (DeployAccepted, error) {
 	// requireWrite must run before resolveApp: resolving first would let a
 	// read-only token distinguish "app not found" from "app found but
@@ -69,21 +65,7 @@ func (s *Service) Deploy(ctx context.Context, id Identity, ref, tag string) (Dep
 		}
 		return DeployAccepted{DeploymentID: deployID, Status: "running"}, nil
 	}
-	if s.dep == nil {
-		return DeployAccepted{}, fmt.Errorf("deploy: no deployer configured")
-	}
-
-	// The tag travels with the deploy job and reaches the application row only
-	// once the deployer has accepted the job. A refused deploy — one already in
-	// flight, the organization at its limit, a full queue — therefore leaves the
-	// app's tag untouched, and a deploy already queued cannot ship this one.
-	var deployID int64
-	var qerr error
-	if tag != "" {
-		deployID, qerr = s.dep.EnqueueImageErr(app.ID, deploy.TriggerAPI, app.Image, tag)
-	} else {
-		deployID, qerr = s.dep.EnqueueErr(app.ID, deploy.TriggerAPI)
-	}
+	deployID, qerr := s.dep.DeployApp(app, deploy.TriggerAPI, app.Image, tag)
 	if qerr != nil {
 		return DeployAccepted{}, refusal("deploy", qerr)
 	}
@@ -143,33 +125,21 @@ func (s *Service) Reload(ctx context.Context, id Identity, ref string) (ReloadRe
 	if err != nil {
 		return ReloadResult{}, err
 	}
-	if s.engine == nil {
-		return ReloadResult{}, fmt.Errorf("reload: no docker engine configured")
-	}
-	st, err := s.engine.ServiceState(ctx, docker.ServiceName(app.ID))
+	result, err := deploy.ReloadApp(ctx, s.dep, s.engine, app, deploy.TriggerAPI)
 	if err != nil {
-		return ReloadResult{}, fmt.Errorf("reload: service state: %w", err)
-	}
-	if !st.Found || st.Desired == 0 {
-		if s.dep == nil {
-			return ReloadResult{}, fmt.Errorf("reload: the app is stopped and no deployer is configured")
+		if result.Stage == deploy.ReloadDeploy {
+			return ReloadResult{}, refusal("reload", err)
 		}
-		deployID, qerr := s.dep.EnqueueErr(app.ID, deploy.TriggerAPI)
-		if qerr != nil {
-			return ReloadResult{}, refusal("reload", qerr)
-		}
-		return ReloadResult{Action: "deploy", Status: "running", DeploymentID: deployID}, nil
+		return ReloadResult{}, fmt.Errorf("reload: %s: %w", result.Stage, err)
 	}
-	if err := s.engine.ServiceRestart(ctx, docker.ServiceName(app.ID)); err != nil {
-		return ReloadResult{}, fmt.Errorf("reload: service restart: %w", err)
+	status := "ok"
+	if result.Stage == deploy.ReloadDeploy {
+		status = "running"
 	}
-	return ReloadResult{Action: "restart", Status: "ok"}, nil
+	return ReloadResult{Action: result.Stage, Status: status, DeploymentID: result.DeploymentID}, nil
 }
 
-// Stop scales the application's service to zero replicas and marks the app
-// idle. The service definition and its history are untouched — Deploy brings
-// it back up. A deploy of the app that has not applied its service spec yet is
-// cancelled first, exactly as the UI's Stop does (deploy.Deployer.StopApp).
+// Stop cancels unapplied jobs before scaling to zero (removing a global service).
 func (s *Service) Stop(ctx context.Context, id Identity, ref string) error {
 	if err := requireWrite(id); err != nil {
 		return err
@@ -178,22 +148,16 @@ func (s *Service) Stop(ctx context.Context, id Identity, ref string) error {
 	if err != nil {
 		return err
 	}
-	if s.engine == nil {
-		return fmt.Errorf("stop: no docker engine configured")
-	}
-	scale := func(ctx context.Context) error {
-		return s.engine.ServiceScale(ctx, docker.ServiceName(app.ID), 0)
-	}
-	if s.dep != nil {
-		_, err = s.dep.StopApp(ctx, app.ID, s.actorName(ctx, id), scale)
-	} else {
-		err = scale(ctx)
-	}
-	if err != nil {
-		return fmt.Errorf("stop: service scale: %w", err)
-	}
-	if err := s.q.UpdateApplicationStatus(ctx, db.UpdateApplicationStatusParams{ID: app.ID, Status: deploy.StatusIdle}); err != nil {
-		return fmt.Errorf("stop: record the app stopped: %w", err)
+	result, err := deploy.StopApplication(ctx, s.dep, s.engine, app.ID, s.actorName(ctx, id))
+	if err != nil || len(result.Cancelled) > 0 {
+		log := slog.With("request_id", middleware.GetReqID(ctx), "app_id", app.ID,
+			"org_id", id.OrgID, "user_id", id.UserID, "token_id", id.TokenID,
+			"cancelled_deploys", result.Cancelled, "scaled", result.Scaled)
+		if err != nil {
+			log.ErrorContext(ctx, "api stop failed", "stage", result.FailedAt, "err_type", fmt.Sprintf("%T", err))
+			return fmt.Errorf("stop: %s: %w", result.FailedAt, err)
+		}
+		log.InfoContext(ctx, "api stop cancelled deployments")
 	}
 	return nil
 }

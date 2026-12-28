@@ -95,9 +95,13 @@ Other command groups include [release actions](../internals/agent-api.md#apply-s
 `login`, `context`, `init`, `version` and shell completion manage local state or output.
 `deploy` (alias `up`) still requires a project and `docker` on `PATH` even with
 `--skip-build --skip-push --allow-missing-image`.
-For plain remote Deploy use stock REST or MCP. **Reload can deploy a stopped app**; this
+For plain remote Deploy use stock REST or MCP. **Reload can deploy** when the service
+is missing or wants zero tasks, including global mode with no eligible node. This
 CLI does not report which action ran or its ID. For an exact receipt use REST or MCP at
 submission time. Do not attribute another caller's newest deployment to your command.
+If Stop fails, check `status` and `deployments`: cancellation or scale-down may
+already have happened. Stopping a global service removes it. Fixed ingress only
+supports a special REST Deploy for the selected image, not these CLI actions.
 
 Every command takes `-c/--context NAME` (which stored login to use) and `--json`. With `--json`,
 the read commands (`whoami`, `apps`, `status`, `config`, `domains`, `logs`, `deployments`,
