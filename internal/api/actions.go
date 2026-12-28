@@ -300,6 +300,15 @@ func (s *Service) SetEnv(ctx context.Context, id Identity, ref, key, value strin
 	if err != nil {
 		return err
 	}
+	edit := EnvEdit{Key: key, Value: &value}
+	if remove {
+		edit.Value = nil
+		edit.Remove = true
+	}
+	return s.saveSingleEnv(ctx, app, edit)
+}
+
+func validateEnvEdit(app db.Application, key, value string, remove bool) error {
 	if !envKeyRe.MatchString(key) {
 		return Invalid(fmt.Sprintf("invalid env key %q: must match %s", key, envKeyRe.String()))
 	}
@@ -318,18 +327,6 @@ func (s *Service) SetEnv(ctx context.Context, id Identity, ref, key, value strin
 
 	if !remove && app.MetricsEnabled && key == app.MetricsTokenEnv {
 		return Conflict(fmt.Sprintf("%s is the app's metrics token variable; rename it on the Metrics tab or pick another key", key))
-	}
-	newText, err := editEnvLine(app.EnvText, key, value, remove)
-	if err != nil {
-		return err
-	}
-	// An older binary can remove a key without pruning its classification. New
-	// API keys must stay secret even if stale metadata still names that key.
-	publicKeys := envtext.PublicKeys(app.EnvText, app.EnvPublicKeys)
-	if err := s.q.UpdateApplicationEnvClassified(ctx, db.UpdateApplicationEnvClassifiedParams{
-		ID: app.ID, EnvText: newText, EnvPublicKeys: envtext.PublicKeys(newText, publicKeys),
-	}); err != nil {
-		return fmt.Errorf("set env: update: %w", err)
 	}
 	return nil
 }

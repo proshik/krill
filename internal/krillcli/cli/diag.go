@@ -110,6 +110,9 @@ project/environment/app path.`,
 
 func printConfig(w io.Writer, c client.AppConfig) {
 	fmt.Fprintf(w, "%s  (id %d)\n", c.Path, c.ID)
+	if c.Revision != "" {
+		fmt.Fprintf(w, "  revision     %s\n", c.Revision)
+	}
 	src := c.Source
 	switch src.Type {
 	case "image":
@@ -180,7 +183,7 @@ func printConfig(w io.Writer, c client.AppConfig) {
 		fmt.Fprintf(w, "  published    %d → %d/%s\n", p.HostPort, p.ContainerPort, p.Protocol)
 	}
 	for _, v := range c.Volumes {
-		fmt.Fprintf(w, "  volume       %s → %s\n", v.Name, v.MountPath)
+		fmt.Fprintf(w, "  volume       %s → %s  owner %s\n", v.Name, v.MountPath, orText(v.Owner, "unset"))
 	}
 	for _, d := range c.Domains {
 		var flags []string

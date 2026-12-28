@@ -64,6 +64,10 @@ var apiVerbs = map[string]bool{
 	"link":          true,
 	"egress":        true,
 
+	"volumes":         true,
+	"ports":           true,
+	"healthcheck":     true,
+	"env-batch":       true,
 	"domain-settings": true,
 	"apply-settings":  true,
 	"rollback":        true,
@@ -73,7 +77,10 @@ var apiVerbs = map[string]bool{
 // peeled off only when what precedes them is itself a well-formed reference
 // (a numeric id or a project/environment/app path): an app literally named
 // "config" keeps its path-form status route, acme/production/config.
-var refShapedVerbs = map[string]bool{"config": true, "domain-status": true, "domain-settings": true, "link": true, "egress": true}
+var refShapedVerbs = map[string]bool{
+	"config": true, "domain-status": true, "domain-settings": true, "link": true, "egress": true,
+	"volumes": true, "ports": true, "healthcheck": true, "env-batch": true,
+}
 
 // wellFormedRef reports a numeric id or a three-segment path.
 func wellFormedRef(ref string) bool {
@@ -228,7 +235,10 @@ func (s *Server) dispatchAPIApp(w http.ResponseWriter, r *http.Request, installe
 	case r.Method == http.MethodGet && verb == "deployments":
 		s.apiListDeployments(w, r, ref)
 	case r.Method == http.MethodGet && verb == "config":
+		w.Header().Set("Cache-Control", "no-store")
 		s.apiAppConfig(w, r, ref)
+	case r.Method == http.MethodPut && (verb == "volumes" || verb == "ports" || verb == "healthcheck" || verb == "env-batch"):
+		s.apiRuntimeSettings(w, r, ref, verb)
 	case (r.Method == http.MethodGet || r.Method == http.MethodPut) && verb == "domain-settings":
 		s.apiDomainSettings(w, r, ref)
 	case r.Method == http.MethodGet && verb == "domain-status":

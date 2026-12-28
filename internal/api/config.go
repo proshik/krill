@@ -21,6 +21,7 @@ import (
 // credential), no webhook secret or metrics token, no registry or git
 // credentials, no basic-auth users.
 type AppConfig struct {
+	Revision    string          `json:"revision,omitempty"`
 	ID          int64           `json:"id"`
 	Path        string          `json:"path"`
 	Source      ConfigSource    `json:"source"`
@@ -84,6 +85,7 @@ type ConfigPort struct {
 
 // ConfigVolume is a named volume and where it is mounted.
 type ConfigVolume struct {
+	Owner     string `json:"owner,omitempty"`
 	Name      string `json:"name"`
 	MountPath string `json:"mount_path"`
 }
@@ -125,6 +127,11 @@ func (s *Service) AppConfig(ctx context.Context, id Identity, ref string) (AppCo
 	if err != nil {
 		return AppConfig{}, err
 	}
+	snap, err := s.runtimeSnapshot(ctx, app)
+	if err != nil {
+		return AppConfig{}, err
+	}
+	app = snap.app
 	p, err := s.appPath(ctx, app)
 	if err != nil {
 		return AppConfig{}, err
@@ -155,19 +162,16 @@ func (s *Service) AppConfig(ctx context.Context, id Identity, ref string) (AppCo
 		return AppConfig{}, err
 	}
 
-	ports, err := s.q.ListAppPorts(ctx, app.ID)
-	if err != nil {
-		return AppConfig{}, fmt.Errorf("app config: list ports: %w", err)
-	}
-	for _, pt := range ports {
+	out.Revision = snap.revision
+	for _, pt := range snap.ports {
 		out.Ports = append(out.Ports, ConfigPort{HostPort: pt.HostPort, ContainerPort: pt.ContainerPort, Protocol: pt.Protocol})
 	}
-	vols, err := s.q.ListVolumesByApplication(ctx, app.ID)
-	if err != nil {
-		return AppConfig{}, fmt.Errorf("app config: list volumes: %w", err)
-	}
-	for _, v := range vols {
-		out.Volumes = append(out.Volumes, ConfigVolume{Name: v.Name, MountPath: v.MountPath})
+	for _, v := range snap.volumes {
+		vol := ConfigVolume{Name: v.Name, MountPath: v.MountPath}
+		if v.Owner != nil {
+			vol.Owner = *v.Owner
+		}
+		out.Volumes = append(out.Volumes, vol)
 	}
 	doms, err := s.q.ListDomainsByApplication(ctx, app.ID)
 	if err != nil {

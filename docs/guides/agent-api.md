@@ -8,7 +8,7 @@ checks.
 You can **read and operate what already exists** — status (with Swarm tasks, container health and
 memory/CPU), logs (with a time window, a substring filter and waiting for a line), saved settings,
 backups, domain settings, DNS and certificate checks, deploy / rebuild / reload / stop,
-single-variable env edits and starting a configured backup. Four operations **create** what moving an
+env edits, [runtime drafts](#save-runtime-settings) and starting a configured backup. Four operations **create** what moving an
 app onto Krill needs — a logical database, an image app, a domain, a database link — and only for
 a token with **provision** access. Krill Link has app-scoped operations
 and **instance-wide** operations for operator tokens. Link operators can remove peers,
@@ -23,8 +23,8 @@ old copies. See the [Link runbook](../../skills/krill-deploy/SKILL.md#manage-kri
 Open **Settings → API tokens** and create one: a name, a level (**read**, **write**,
 **provision**, or **operator**) and an expiry (never, 30 or 90 days). Each level includes
 the previous one when the owner has the required rights. Give CI the lowest level it needs:
-use write for deploys, provision for resource creation, and operator only for instance-wide
-Link management. Organization admins and owners can create tokens; only an instance admin
+use write for deploys and env drafts, provision for resource creation, and operator
+for privileged runtime changes and instance operations. Organization admins and owners can create tokens; only an instance admin
 can choose operator. Any member can list and revoke their own.
 
 - The token (`krill_pat_…`) is shown **once**. Krill stores only its SHA-256 hash; a lost token
@@ -47,9 +47,9 @@ claude mcp add --transport http krill https://krill.example.com/mcp \
 | Level | Tools |
 |-------|-------|
 | read | `krill_whoami`, `krill_list_apps`, `krill_app_status`, `krill_app_logs`, `krill_deployments`, `krill_deployment_status`, `krill_list_env`, `krill_app_config`, `krill_list_backups`, `krill_domain_status`, `krill_domain_settings`, `krill_app_link` (granted client org) |
-| write | `krill_deploy`, `krill_rebuild`, `krill_reload`, `krill_stop`, `krill_set_env`, `krill_set_domain`, `krill_backup_now`, `krill_app_set_egress` (granted client org; confirm production saves before calling) |
+| write | `krill_deploy`, `krill_rebuild`, `krill_reload`, `krill_stop`, `krill_set_env`, `krill_batch_env`, `krill_set_domain`, `krill_backup_now`, `krill_app_set_egress` (granted client org; confirm production saves before calling) |
 | provision | `krill_create_database`, `krill_create_app`, `krill_add_domain`, `krill_link_database` |
-| operator | `krill_link_status`, `krill_link_set_role`, `krill_link_pairing_code`, `krill_link_pair`, `krill_link_remove_peer`, `krill_link_unpair`, `krill_link_set_destinations`, `krill_link_set_org_grants` |
+| operator | `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck`, `krill_link_status`, `krill_link_set_role`, `krill_link_pairing_code`, `krill_link_pair`, `krill_link_remove_peer`, `krill_link_unpair`, `krill_link_set_destinations`, `krill_link_set_org_grants` |
 
 Apps are addressed by a `project/environment/app` path or a numeric id; `krill_list_apps`
 returns both.
@@ -96,7 +96,7 @@ command line.
 | `GET /api/v1/apps/{app}/logs` | read | Runtime log tail: the most recent lines across all of the app's tasks (current and recently stopped), merged by time, oldest first. `?tail=` (default 200, max 1000), `?level=` (`trace` … `fatal`) — drops only lines whose detected level is below it; a line with no detected level (`"lvl": ""`) is always kept. The level comes from a `level=` field or a severity word (`INFO`, `WARN`, `ERROR`, …) near the start of the line, so most unstructured output has none and passes the filter. `?since=` and `?until=` take an RFC3339 time or a duration ago (`10m`, `2h`); `until` needs `since`. `?contains=` keeps lines whose message contains the text, ignoring case (it searches up to each task's last 10 000 lines of the window, or 50 000 lines in all for a window with an end; a search that may have missed lines ends with a "log read incomplete" line). A line over 16 KB is cut, saying so. `?wait_for=` waits instead — see below. |
 | `GET /api/v1/apps/{app}/deployments` | read | History, newest first. `?limit=` (default 20, max 50). |
 | `GET /api/v1/deployments/{id}` | read | One deployment and the last ~8 KB of its build log. `?wait=` (seconds, max 120) waits while it is still running and answers once it is done or failed, or when the time is up (plus at most a quarter second for the closing reads — give a client timeout of the wait plus a few seconds). `"settling": true` means the spec is applied and Swarm is still converging — still `running`, not done. |
-| `GET /api/v1/apps/{app}/config` | read | Saved settings, never a secret: source (image and tag, or git repository — scheme, host and path only, left out when it cannot be read safely —, branch, Dockerfile path, build args and secrets by name), resources (replicas, memory/CPU limits and whether they are the app's own or the instance default, restart policy, placement), healthcheck timing (not its command), ports, volumes, domains (paths, exposed, HTTPS, redirect, which protection kinds), links by variable, and `pending` — the settings sections saved but not applied yet. |
+| `GET /api/v1/apps/{app}/config` | read | Saved settings, never a secret: source (image and tag, or git repository — scheme, host and path only, left out when it cannot be read safely —, branch, Dockerfile path, build args and secrets by name), resources (replicas, memory/CPU limits and whether they are the app's own or the instance default, restart policy, placement), healthcheck timing (not its command), ports, volumes with owners, [runtime revision](#save-runtime-settings), domains (paths, exposed, HTTPS, redirect, which protection kinds), links by variable, and `pending` — the settings sections saved but not applied yet. |
 | `GET /api/v1/apps/{app}/domain-settings?host=HOST` | read | [Saved settings](../internals/agent-api.md#existing-app-domains-krl-059) of one existing domain, its revision, the primary host and how many apps share this host. |
 | `PUT /api/v1/apps/{app}/domain-settings` | write | Set one boolean with `host`, `setting`, `value` and `expected_revision`. Check `label_sync` separately from `changed`. |
 | `GET /api/v1/apps/{app}/domain-status` | read | For each domain: what DNS resolves it to from the control plane, whether that is one of the addresses Krill knows for its gateway — `KRILL_ADVERTISE_ADDR` and the node its gateway task runs on (`points_at_gateway`; `gateway_known` is false when Krill knows none, and the addresses themselves are not listed — they are the nodes'). Behind NAT or a private network, the public address can be none of them, and for an HTTPS domain the certificate the gateway serves for it — issuer, validity, `days_left`, `trusted`, `default_cert` (Traefik's own self-signed certificate: none issued yet). |
@@ -154,6 +154,53 @@ when the deployment ends, and the live log is on the app's Deploys tab. A deploy
 converges ends `error` with `⚠ service still starting` and `❌ service did not converge` in its
 log. While it is in that last phase the answer says `"settling": true`. An env
 edit changes the app's configuration but restarts nothing; it takes effect on the next deploy.
+
+### Save runtime settings
+
+First read `GET /api/v1/apps/{app}/config` (`krill_app_config`). It shows saved
+ports, mount paths and owners, healthcheck timing and an opaque `revision` in
+stock Krill. Send that value as `expected_revision` **in every body** below.
+MCP takes the same object plus `app`. One JSON object, at most 64 KiB, exact
+field names, no duplicates, nulls or extra fields. These writes are unavailable
+in fixed ingress. Use protected stdin or a secure HTTPS client for sensitive
+values and commands, not command arguments, query parameters or a model transcript.
+
+| PUT under `/api/v1/apps/{app}` | MCP | Minimum | Fields besides `expected_revision` |
+|---|---|---|---|
+| `/volumes` | `krill_set_volume` | operator | `action: "add"`, `name`, `mount_path`, optional `owner`; `action: "owner"`, `name`, `owner`; or `action: "detach"`, `name`. |
+| `/ports` | `krill_set_port` | operator | `action: "add"` or `"remove"`, `host_port`, `protocol` (`tcp` or `udp`). Include `container_port` only for add. Ports are integers 1–65535. |
+| `/healthcheck` | `krill_set_healthcheck` | operator | Patch `command`, `interval`, `timeout`, `start_period`, `retries` (integer 0–2147483647). Omitted fields stay unchanged. |
+| `/env-batch` | `krill_batch_env` | write | `edits`: 1–128 distinct keys, each with `value` (including `""`) or `remove:true`. |
+
+Example batch (replace the revision with the one reviewed):
+
+```json
+{"expected_revision":"<revision>","edits":[{"key":"MODE","value":"worker"},{"key":"OLD_MODE","remove":true}]}
+```
+
+- Named mounts need a unique slug and clean absolute path on this app. `owner`
+  is `uid:gid` or `uid` (0–65535); `""` clears automatic chown. With workers,
+  select explicit placement first. Detach keeps Docker data and refuses any
+  backup schedule, even paused. Review schedules instead of deleting them to retry.
+- Published ports bypass Traefik. The host/protocol pair must be free; TCP also
+  checks DB and console ports and refuses publishing a metrics endpoint.
+- A new check needs a single-line command. Omit it when editing timings only.
+  Use duration strings such as `30s` (zero or at least `1ms`), `""` to reset a
+  duration, or `command:""` alone to clear the override and its timings. The
+  image's healthcheck may still run. The command runs inside the container on a
+  later rollout; do not embed credentials.
+- Only literal `KEY=VALUE` lines change. No CR, LF, NUL or leading/trailing
+  whitespace in values. Internal spaces are preserved. A duplicate key, an
+  attempt to set a linked or active metrics variable, or any invalid edit
+  rejects the batch. Removal does not unlink. Surviving keys keep their public or
+  secret classification; new keys default to secret.
+
+Success returns `{id,revision}`, **not a deployment**. Read `config` again:
+`pending.known:false` means no reliable comparison, not that settings are live.
+Apply settings or deploy separately. Re-read after a lost response or `409`
+(stale revision, placement, schedule or port conflict); never automatically
+refresh the precondition. A panel save can invalidate the revision. Reload open
+panel forms before submitting them: they still replace their whole section.
 
 ### Waiting for a log line
 

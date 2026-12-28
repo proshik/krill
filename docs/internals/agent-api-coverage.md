@@ -34,8 +34,8 @@ explain the contracts; the [operator skill](../../skills/krill-deploy/SKILL.md) 
 | UI action | REST | MCP | CLI | Coverage and boundary |
 |---|---|---|---|---|
 | List apps; inspect app, domains, replicas, tasks, health, usage | `GET /apps`, `GET /apps/{ref}` | `krill_list_apps`, `krill_app_status` | `apps`, `status [APP]` | Available; recent tasks and probes are best effort, unknown is not zero. |
-| Read saved source, limits, placement, checks, mounts, ports, links, domains and pending sections | `GET /apps/{ref}/config` | `krill_app_config` | `config [APP]` | Available, redacted. Pending can be unknown. Write gaps below. |
-| Create image app | `POST /environments/{project}/{env}/apps` | `krill_create_app` | — | Partial · [KRL-101] CLI. Provision; optional registry and primary domain, no deploy. Initial env is separate (batch: [KRL-060]). |
+| Read saved source, limits, placement, checks, mounts and owners, ports, runtime revision, links, domains and pending sections | `GET /apps/{ref}/config` | `krill_app_config` | `config [APP]` | Available, redacted. Pending can be unknown. Write gaps below. |
+| Create image app | `POST /environments/{project}/{env}/apps` | `krill_create_app` | — | Partial · [KRL-101] CLI. Provision; optional registry and primary domain, no deploy. Initial env is a separate draft (`env-batch` for several keys). |
 | Create Git/Dockerfile app; change repo, branch, Dockerfile path or image repository on deploy | `GET /apps/{ref}/config`, `POST /apps/{ref}/deploy` | `krill_app_config`, `krill_deploy` | `config`, `deploy` (image flow) | Partial: sanitized read, deploy saved source or change tag only · [KRL-071]. |
 | List registry tags; select/clear registry or Git credential on an existing app | `GET /apps/{ref}/config` | `krill_app_config` | `config` | Partial: registry name, not tag discovery or binding · [KRL-092]. |
 | List/create/delete registries and Git credentials | — | — | — | UI only · [KRL-092]. Never retrieve credentials. |
@@ -49,9 +49,11 @@ explain the contracts; the [operator skill](../../skills/krill-deploy/SKILL.md) 
 | List deployments, open attempt, follow status and build logs | `GET /apps/{ref}/deployments`, `GET /deployments/{deployID}` | `krill_deployments`, `krill_deployment_status` | `deployments`, `deployment ID --watch` | Partial by design: status wait and bounded log tail, not full live console export; `settling` is still running. [KRL-014] covers CI and diagnostics. |
 | Open interactive terminal | — | — | — | Excluded: arbitrary exec and secret access. |
 | List env keys and origins; set/remove one literal | `GET /apps/{ref}/env`, `POST /apps/{ref}/env` | `krill_list_env`, `krill_set_env` | `env`, `env set`, `env rm` | Available, draft only. Never return values; existing CLI set uses argv, not a secret channel. |
-| Save several env edits atomically | `POST /apps/{ref}/env` | `krill_set_env` | `env set`, `env rm` | Partial: single key only · [KRL-060]. Raw file/value export excluded. |
+| Save several env edits atomically | `PUT /apps/{ref}/env-batch` | `krill_batch_env` | `env batch APP` | Available ([KRL-060]). Write, `expected_revision` from config, JSON stdin. Literal edits only; no value export. |
 | Review/change public vs secret classification for cloning | — | — | — | UI only · [KRL-088]. Single-key API edits preserve classification and default new keys to secret. |
-| Attach/detach named volume, change owner; publish/remove TCP/UDP port; change healthcheck | `GET /apps/{ref}/config` | `krill_app_config` | `config` | Partial: mount name/path (not owner), ports, timings (not command) · [KRL-060]. Detach is not data erasure; account for cascading schedules. |
+| Attach/detach named volume, change owner | `PUT /apps/{ref}/volumes` | `krill_set_volume` | `set-volume APP` | Available ([KRL-060]). Operator, config revision and JSON stdin. Owner in config; detach keeps data, refuses schedules. |
+| Publish/remove TCP/UDP host port | `PUT /apps/{ref}/ports` | `krill_set_port` | `set-port APP` | Available ([KRL-060]). Operator, config revision and JSON stdin. No firewall change. |
+| Change healthcheck | `PUT /apps/{ref}/healthcheck` | `krill_set_healthcheck` | `set-healthcheck APP` | Available ([KRL-060]). Operator, config revision and JSON stdin. Timings readable; command write-only. |
 | Set CPU, memory, replicas, restart condition/attempts | `GET /apps/{ref}/config` | `krill_app_config` | `config` | Partial: effective limits and sources, no save · [KRL-069]. |
 | Select any/pinned/global placement and nodes | `GET /apps/{ref}/config` | `krill_app_config` | `config` | Partial: no selection write or label reconciliation · [KRL-070]. |
 | Override container command or pre-deploy command | — | — | — | Excluded: arbitrary code on a later deploy, not ordinary resource fields. Never expose stored commands. |
