@@ -12,29 +12,25 @@ touches:
   - internal/api/notifications*.go
   - internal/api/service.go
   - internal/server/server.go
+  - internal/server/api_routes_operations.go
   - internal/server/api_notifications*.go
   - internal/server/notification_handlers.go
   - internal/notify/digest.go
   - internal/notify/store.go
   - internal/database/queries/notifications.sql
   - internal/database/gen/notifications.sql.go
-  - internal/database/gen/querier.go
   - docs/guides/notifications.md
   - docs/internals/security.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_operations.go
   - internal/mcpsrv/notifications*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_operations.go
   - internal/krillcli/cli/notifications*.go
   - internal/krillcli/client/notifications*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_notifications*_test.go
   - docs/internals/operations.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/monitoring.md
+  - docs/guides/agent-api/monitoring.md
+  - skills/krill-deploy/references/monitoring.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -65,7 +61,7 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/monitoring.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -84,6 +80,8 @@ KRL-021. Не показывать bot token и закрытые идентиф�
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `GET O/notifications` (панель).
 
 `internal/server/notification_handlers.go:32–88` — форма и preview;
 `internal/server/notification_handlers.go:155–220` — события и пороги;

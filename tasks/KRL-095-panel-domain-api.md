@@ -12,6 +12,7 @@ touches:
   - internal/api/panel_domain*.go
   - internal/api/service.go
   - internal/server/server.go
+  - internal/server/api_routes_operations.go
   - internal/server/api_panel_domain*.go
   - internal/server/panel_handlers.go
   - internal/server/firewall_handlers.go
@@ -19,22 +20,17 @@ touches:
   - internal/panel/store.go
   - internal/database/queries/panel_gateway.sql
   - internal/database/gen/panel_gateway.sql.go
-  - internal/database/gen/querier.go
   - docs/internals/security.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_operations.go
   - internal/mcpsrv/panel_domain*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_operations.go
   - internal/krillcli/cli/panel_domain*.go
   - internal/krillcli/client/panel_domain*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_panel_domain*_test.go
   - docs/internals/networking.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/operations.md
+  - docs/guides/agent-api/operations.md
+  - skills/krill-deploy/references/operations.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -65,7 +61,7 @@ created: "2026-12-28"
       MCP-сессии; `write` и `provision` недостаточны.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/operations.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -85,6 +81,8 @@ created: "2026-12-28"
 разрешений активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `GET O/panel-domain`, `POST O/panel-domain` (панель).
 
 `internal/server/panel_handlers.go:177` — HSTS; `internal/server/panel_handlers.go:435–576`
 — домен и CIDR; `internal/server/panel_handlers.go:608–788` — direct port, включая record;

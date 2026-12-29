@@ -8,17 +8,14 @@ component: krill
 depends_on: []
 touches:
   - tasks/KRL-101-cli-provision.md
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_provision.go
   - internal/krillcli/cli/provision*.go
   - internal/krillcli/client/provision*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_provision*_test.go
   - internal/server/api_provision_test.go
-  - docs/guides/krill-cli.md
-  - docs/guides/agent-api.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - skills/krill-deploy/SKILL.md
+  - docs/guides/agent-api/provision.md
+  - docs/internals/agent-api/provision.md
+  - skills/krill-deploy/references/provision.md
 harness: any
 reviews: {spec: 0, code: 2}
 created: "2026-12-28"
@@ -43,7 +40,7 @@ created: "2026-12-28"
       роль admin/owner либо действующий operator. Чужая цель — 404, активный ingress — отказ.
 - [ ] WHEN тесты сравнивают все четыре команды с REST и MCP THEN совпадают поля, ошибки
       и эффекты; `--json` не смешан с диагностикой, руководства, матрица, internals и
-      `skills/krill-deploy/SKILL.md` показывают повтор и подтверждение публичного доступа.
+      `skills/krill-deploy/references/provision.md` показывают повтор и подтверждение публичного доступа.
 
 ## Checks
 
@@ -60,7 +57,10 @@ Dockerfile, bucket links и загрузку образа. KRL-014 провер�
 
 ## Context
 
-`internal/api/provision.go:38–112` — входы и результаты; `internal/server/api_handlers.go:510–573`
-и `internal/mcpsrv/tools.go:554–609` — четыре существующих адаптера.
-`internal/krillcli/cli/root.go:159–184` их не регистрирует. На `78e56cb` сверено по коду;
-сквозной прогон новых команд не выполнялся.
+Регистрация и подсказки корня, `apps` и `init` — `commands_provision.go`. Все четыре строки
+матрицы и оба клиента описаны в разделе `provision`, не в разделе диагностики БД.
+
+`internal/api/provision.go:38–112` — входы и результаты; `internal/server/api_handlers.go:453–532`
+и `internal/mcpsrv/tools_data.go:3–9` — четыре существующих адаптера.
+`internal/krillcli/cli/commands_provision.go:5–14` регистрирует только локальный `init`.
+Сверено по коду; сквозной прогон новых команд не выполнялся.

@@ -9,28 +9,28 @@ depends_on: []
 touches:
   - tasks/KRL-100-link-session-inventory-api.md
   - internal/api/link_inventory*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/server/api_routes_link.go
   - internal/server/api_link_inventory*.go
+  - internal/link/service.go
+  - internal/link/relay.go
+  - internal/link/client.go
+  - internal/link/session_inventory*.go
+  - internal/krillcli/cli/link.go
   - internal/server/link_handlers.go
   - internal/server/link_egress_handlers.go
   - internal/api/link.go
   - internal/link/service_egress.go
   - docs/guides/link.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_link.go
   - internal/mcpsrv/link_inventory*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_link.go
   - internal/krillcli/cli/link_inventory*.go
   - internal/krillcli/client/link_inventory*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_link_inventory*_test.go
   - docs/internals/networking.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/link.md
+  - docs/guides/agent-api/link.md
+  - skills/krill-deploy/references/link.md
 harness: any
 reviews: {spec: 0, code: 1}
 created: "2026-12-28"
@@ -56,7 +56,7 @@ created: "2026-12-28"
       MCP-сессии; `write` и `provision` недостаточны.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/link.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -75,6 +75,11 @@ KRL-055 уже даёт traffic, KRL-102 добавляет CLI к старом�
 разрешений активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `GET O/link` (панель).
+
+Сверять данные одного сеанса в `internal/link`, не приписывать ему накопленные по peer
+счётчики. Подкоманду подключать в `newLinkCmd`: это общий файл с KRL-102.
 
 `internal/server/link_handlers.go:90–170` — состояние сеанса;
 `internal/server/link_egress_handlers.go:98–153` — сервисы; `internal/api/link.go:35–71` —

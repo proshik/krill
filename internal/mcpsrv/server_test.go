@@ -606,6 +606,30 @@ func TestProxiedRequestWithDomainHostIsAccepted(t *testing.T) {
 // must list those fields flat, exactly as REST accepts them — a nested
 // "CreateAppInput" property would make every call fail validation.
 func TestProvisionToolSchemasAreFlat(t *testing.T) {
+	checkToolSchemas(t, map[string][]string{
+		"krill_set_env":         {"app", "key", "value", "remove"},
+		"krill_deploy":          {"app", "tag"},
+		"krill_rebuild":         {"app"},
+		"krill_reload":          {"app"},
+		"krill_stop":            {"app"},
+		"krill_apply_settings":  {"app", "expected_latest_deployment_id"},
+		"krill_rollback":        {"app", "expected_latest_deployment_id", "source_deployment_id"},
+		"krill_create_database": {"environment", "name", "server", "db_name", "username"},
+		"krill_create_app":      {"environment", "name", "image", "tag", "port", "registry", "domain"},
+		"krill_add_domain":      {"app", "host", "tls", "exposed", "paths"},
+		"krill_link_database":   {"app", "var", "database", "server", "field", "scheme"},
+		"krill_set_volume":      {"app", "expected_revision", "action", "name", "mount_path", "owner"},
+		"krill_set_port":        {"app", "expected_revision", "action", "host_port", "protocol", "container_port"},
+		"krill_set_healthcheck": {"app", "expected_revision", "command", "interval", "timeout", "retries", "start_period"},
+		"krill_set_resources":   {"app", "expected_revision", "memory_limit", "cpu_limit", "replicas", "restart_condition", "restart_max_attempts"},
+		"krill_batch_env":       {"app", "expected_revision", "edits"},
+		"krill_app_placement":   {"app"},
+		"krill_set_placement":   {"app", "expected_revision", "mode", "node_ids"},
+	})
+}
+
+func checkToolSchemas(t *testing.T, want map[string][]string) {
+	t.Helper()
 	ts := httptest.NewServer(mcpsrv.New(api.NewService(nil, nil, nil), nil, nil, noIdleTimeout).Handler())
 	defer ts.Close()
 	_, sid := postJSONRPC(t, ts.URL,
@@ -624,37 +648,6 @@ func TestProvisionToolSchemasAreFlat(t *testing.T) {
 	}
 	if err := json.Unmarshal(listEnv.Result, &res); err != nil {
 		t.Fatal(err)
-	}
-	want := map[string][]string{
-		"krill_set_env":               {"app", "key", "value", "remove"},
-		"krill_deploy":                {"app", "tag"},
-		"krill_rebuild":               {"app"},
-		"krill_reload":                {"app"},
-		"krill_stop":                  {"app"},
-		"krill_apply_settings":        {"app", "expected_latest_deployment_id"},
-		"krill_rollback":              {"app", "expected_latest_deployment_id", "source_deployment_id"},
-		"krill_create_database":       {"environment", "name", "server", "db_name", "username"},
-		"krill_create_app":            {"environment", "name", "image", "tag", "port", "registry", "domain"},
-		"krill_add_domain":            {"app", "host", "tls", "exposed", "paths"},
-		"krill_link_database":         {"app", "var", "database", "server", "field", "scheme"},
-		"krill_link_remove_peer":      {"name"},
-		"krill_link_unpair":           {},
-		"krill_link_pairing_code":     {"peer_name"},
-		"krill_link_pair":             {"code"},
-		"krill_link_set_destinations": {"destinations"},
-		"krill_link_set_org_grants":   {"orgs"},
-		"krill_link_status":           {},
-		"krill_link_ingress_status":   {},
-		"krill_link_set_role":         {"role", "link_host"},
-		"krill_set_volume":            {"app", "expected_revision", "action", "name", "mount_path", "owner"},
-		"krill_set_port":              {"app", "expected_revision", "action", "host_port", "protocol", "container_port"},
-		"krill_set_healthcheck":       {"app", "expected_revision", "command", "interval", "timeout", "retries", "start_period"},
-		"krill_set_resources":         {"app", "expected_revision", "memory_limit", "cpu_limit", "replicas", "restart_condition", "restart_max_attempts"},
-		"krill_batch_env":             {"app", "expected_revision", "edits"},
-		"krill_app_placement":         {"app"},
-		"krill_set_placement":         {"app", "expected_revision", "mode", "node_ids"},
-		"krill_app_link":              {"app"},
-		"krill_app_set_egress":        {"app", "destinations"},
 	}
 	seen := 0
 	for _, tl := range res.Tools {
@@ -678,7 +671,7 @@ func TestProvisionToolSchemasAreFlat(t *testing.T) {
 		}
 	}
 	if seen != len(want) {
-		t.Fatalf("found %d of %d provisioning tools", seen, len(want))
+		t.Fatalf("found %d of %d tools", seen, len(want))
 	}
 }
 

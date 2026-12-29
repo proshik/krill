@@ -10,31 +10,30 @@ needs_person: true
 touches:
   - tasks/KRL-080-buckets-links-api.md
   - internal/api/buckets*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/api/data_services.go
+  - internal/server/api_routes_data.go
+  - internal/server/api_handlers.go
+  - internal/server/api_handlers_test.go
   - internal/server/api_buckets*.go
+  - internal/database/queries/db_links.sql
+  - internal/database/gen/db_links.sql.go
   - internal/server/bucket_handlers.go
   - internal/server/env_pages.go
   - internal/dbservice/s3.go
   - internal/api/config.go
   - internal/database/queries/s3_buckets.sql
   - internal/database/gen/s3_buckets.sql.go
-  - internal/database/gen/querier.go
   - docs/guides/buckets.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_data.go
   - internal/mcpsrv/buckets*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_data.go
   - internal/krillcli/cli/buckets*.go
   - internal/krillcli/client/buckets*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_buckets*_test.go
   - docs/internals/databases.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/data.md
+  - docs/guides/agent-api/data.md
+  - skills/krill-deploy/references/data.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -65,7 +64,7 @@ S3 и назначать отдельные поля приложению.
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/data.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -84,6 +83,8 @@ S3 и назначать отдельные поля приложению.
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `POST E/buckets` (панель).
 
 `internal/server/bucket_handlers.go:83–142` — создание и импорт;
 `internal/server/bucket_handlers.go:230` и `internal/server/bucket_handlers.go:530–643` —

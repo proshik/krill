@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -15,7 +16,7 @@ import (
 )
 
 // Tool names. This is the entire security surface of the MCP adapter: an
-// agent can call exactly what is registered in toolRegistrations (below) and
+// agent can call exactly what is registered in stockTools and
 // nothing else.
 //
 // There is deliberately no tool for uploading an image, even though krill-cli
@@ -25,7 +26,7 @@ import (
 // inside a JSON-RPC string and be materialized in memory twice; and it would
 // be the first tool that puts caller-chosen code on the host, at an
 // autonomous agent's discretion. Deploying a tag that already exists in a
-// registry covers what an agent legitimately needs. Do not add a thirteenth
+// registry covers what an agent legitimately needs. Do not add an upload
 // tool to make the surface symmetrical with the CLI's.
 const (
 	toolWhoami           = "krill_whoami"
@@ -124,7 +125,7 @@ type linkDatabaseArgs struct {
 // a *mcp.Server. Keeping the name alongside its registration func (rather
 // than deriving names by inspecting the built *mcp.Server afterward — the
 // SDK exposes no such introspection) means ToolNames() and the actual
-// mcp.AddTool calls in registerTools always agree, by construction: there is
+// mcp.AddTool calls always agree, by construction: there is
 // no second, separately hand-maintained list that could drift out of sync
 // with what actually gets registered.
 type toolRegistration struct {
@@ -132,81 +133,31 @@ type toolRegistration struct {
 	register func(*mcp.Server, *api.Service)
 }
 
-var toolRegistrations = []toolRegistration{
-	{toolWhoami, registerWhoami},
-	{toolListApps, registerListApps},
-	{toolAppStatus, registerAppStatus},
-	{toolAppLogs, registerAppLogs},
-	{toolListEnv, registerListEnv},
-	{toolDeployments, registerDeployments},
-	{toolDeploymentStatus, registerDeploymentStatus},
-	{toolDeploy, registerDeploy},
-	{toolApplySettings, registerApplySettings},
-	{toolRollback, registerRollback},
-	{toolRebuild, registerRebuild},
-	{toolReload, registerReload},
-	{toolStop, registerStop},
-	{toolSetEnv, func(srv *mcp.Server, svc *api.Service) {
-		registerSetEnv(srv, svc, "The change is saved but NOT applied to the running container: call krill_deploy afterwards for it to take effect.")
-	}},
-	{toolCreateDatabase, registerCreateDatabase},
-	{toolCreateApp, registerCreateApp},
-	{toolAddDomain, registerAddDomain},
-	{toolLinkDatabase, registerLinkDatabase},
-	{toolAppConfig, registerAppConfig},
-	runtimeTool[volumeArgs]("krill_set_volume", "volumes", "Operator: add a named volume (mount_path, optional owner), set action owner (empty clears), or detach by name without destroying data. Backup schedules block detach."),
-	runtimeTool[portArgs]("krill_set_port", "ports", "Operator: add or remove a raw published host_port and protocol (tcp/udp). Include container_port only for add. Bypasses Traefik."),
-	runtimeTool[healthArgs]("krill_set_healthcheck", "healthcheck", "Operator: patch the container healthcheck. Omit command to preserve it, or send only an empty command to remove the override. Never put secrets in tool arguments."),
-	{toolSetResources, registerSetResources},
-	placementTool[appRefArgs]("krill_app_placement", "Operator in this organization: read saved placement, eligible Swarm IDs and the revision for krill_set_placement. Not live tasks or label verification.", false),
-	placementTool[placementArgs]("krill_set_placement", "Operator in this organization: send expected_revision from krill_app_placement, mode and complete node_ids (any: [], pin/global: eligible IDs; global runs once per eligible selected node). No deploy, but labels can immediately move or stop tasks. Inspect label_sync and re-read before retrying.", true),
-	runtimeTool[batchArgs]("krill_batch_env", "env-batch", "Write: atomically edit 1-128 distinct literal keys with value or remove:true. Use protected REST or CLI stdin for sensitive input, not a model transcript."),
-	{toolListBackups, registerListBackups},
-	{toolBackupNow, registerBackupNow},
-	{toolDomainStatus, registerDomainStatus},
-	{toolDomainSettings, registerDomainSettings},
-	{toolSetDomain, registerSetDomain},
-	{"krill_link_status", registerLinkStatus},
-	{toolLinkIngressStatus, registerLinkIngressStatus},
-	ingressTool("reserve", "Reserve one relay hostname for the named peer and its exact ID from ingress status."),
-	ingressTool("release", "Remove one relay reservation only for its expected peer ID; does not change DNS."),
-	ingressTool("operation", "Read an ingress operation by ID or current for the head. Does not prove live admission."),
-	ingressTool("prepare", "Check the configured prepared app without deploying. Use a new 32-character lowercase hex request_id and expected_head from operation current."),
-	ingressTool("start", "Start a timed gateway trial for the prepared operation. Can disconnect the API. Reconnect and read operation before confirming."),
-	ingressTool("confirm", "Confirm only the witnessed pending operation before its deadline. Requires explicit approval."),
-	ingressTool("return", "Close admission and restore the stock gateway. Start with attempt 1; never advance it automatically. May disconnect the API."),
-	{"krill_link_traffic", registerLinkTraffic},
-	{"krill_link_set_role", registerLinkSetRole},
-	{"krill_link_pairing_code", registerLinkPairingCode},
-	{"krill_link_pair", registerLinkPair},
-	{"krill_link_set_destinations", registerLinkSetDestinations},
-	{"krill_link_set_org_grants", registerLinkSetOrgGrants},
-	{"krill_link_remove_peer", registerLinkRemovePeer},
-	{"krill_link_unpair", registerLinkUnpair},
-	{"krill_app_link", registerAppLink},
-	{"krill_app_set_egress", registerAppSetEgress},
+func serviceTools() []toolRegistration {
+	return slices.Concat(
+		workspaceTools(),
+		diagnosticTools(),
+		lifecycleTools(),
+		provisionTools(),
+		runtimeTools(),
+		backupTools(),
+		domainTools(),
+		linkTools(),
+	)
 }
 
-// ToolNames returns the exact set of tool names this adapter registers.
-// Tests sort the result before comparing, so registration order stays free
-// to change without breaking the registry-drift check.
+func stockTools(backups *api.StateBackups, updates *api.Updates) []toolRegistration {
+	return slices.Concat(serviceTools(), stateBackupTools(backups), operationTools(updates))
+}
+
+// ToolNames returns the exact set of tool names on a stock server.
 func ToolNames() []string {
-	names := make([]string, len(toolRegistrations))
-	for i, t := range toolRegistrations {
-		names[i] = t.name
+	tools := stockTools(nil, nil)
+	names := make([]string, len(tools))
+	for i, tool := range tools {
+		names[i] = tool.name
 	}
-	for verb := range updateTools {
-		names = append(names, updatePrefix+verb)
-	}
-	return append(names, toolStateBackupOverview, toolStateBackupStatus, toolStateBackupRun)
-}
-
-// registerTools adds every tool in toolRegistrations to srv, bound to svc.
-// Called exactly once, from New.
-func registerTools(srv *mcp.Server, svc *api.Service) {
-	for _, t := range toolRegistrations {
-		t.register(srv, svc)
-	}
+	return names
 }
 
 // --- Identity + error mapping ------------------------------------------

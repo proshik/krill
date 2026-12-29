@@ -10,29 +10,23 @@ needs_person: true
 touches:
   - tasks/KRL-090-org-members-api.md
   - internal/api/members*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/server/api_routes_workspace.go
   - internal/server/api_members*.go
   - internal/server/org_handlers.go
   - internal/org/service.go
   - internal/api/identity.go
   - internal/database/queries/members.sql
   - internal/database/gen/members.sql.go
-  - internal/database/gen/querier.go
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_workspace.go
   - internal/mcpsrv/members*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_workspace.go
   - internal/krillcli/cli/members*.go
   - internal/krillcli/client/members*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_members*_test.go
   - docs/internals/security.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/workspace.md
+  - docs/guides/agent-api/workspace.md
+  - skills/krill-deploy/references/workspace.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -64,7 +58,7 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/workspace.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -83,6 +77,8 @@ created: "2026-12-28"
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `GET O/members` (панель).
 
 `internal/server/org_handlers.go:243–299` — участники и временный пароль;
 `internal/server/org_handlers.go:314–409` — проверки и последний владелец;

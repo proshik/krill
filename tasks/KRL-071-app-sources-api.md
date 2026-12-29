@@ -12,6 +12,7 @@ touches:
   - internal/api/sources*.go
   - internal/api/service.go
   - internal/server/server.go
+  - internal/server/api_routes_apps.go
   - internal/server/api_sources*.go
   - internal/server/api_handlers.go
   - internal/server/api_handlers_test.go
@@ -25,22 +26,17 @@ touches:
   - internal/hostshare/store.go
   - internal/database/queries/applications.sql
   - internal/database/gen/applications.sql.go
-  - internal/database/gen/querier.go
   - docs/guides/deployments.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_apps.go
   - internal/mcpsrv/sources*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_apps.go
   - internal/krillcli/cli/sources*.go
   - internal/krillcli/client/sources*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_sources*_test.go
   - docs/internals/deploy.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/apps.md
+  - docs/guides/agent-api/apps.md
+  - skills/krill-deploy/references/apps.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -71,7 +67,7 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/apps.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -90,6 +86,8 @@ KRL-092, аргументы — KRL-072; создание из образа уж
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `POST E/apps` (панель).
 
 `internal/server/app_handlers.go:31–119` и `internal/server/app_handlers.go:828–860` —
 формы; `internal/server/api_provision.go:255` — image; `internal/api/actions.go:38–117` —

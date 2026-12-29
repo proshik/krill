@@ -7,28 +7,25 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/proshik/krill/internal/testutil/apimatrix"
 )
 
 // Read only the CLI column. The server test validates whole rows and their gap owners.
 func TestCommandCoverage(t *testing.T) {
-	data, err := os.ReadFile("../../../docs/internals/agent-api-coverage.md")
+	docs, err := apimatrix.Read(os.DirFS("../../.."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]bool{}
-	for line := range strings.Lines(string(data)) {
-		if !strings.HasPrefix(line, "| ") || strings.HasPrefix(line, "| Action |") {
-			continue
-		}
-		cells := strings.Split(line, "|")
-		if len(cells) != 10 {
-			t.Fatalf("invalid action matrix row: %s", line)
-		}
-		if strings.TrimSpace(cells[5]) == "—" {
-			continue
-		}
-		for name := range strings.SplitSeq(strings.Trim(cells[5], " `"), "`, `") {
-			want[name] = true
+	for _, doc := range docs {
+		for _, row := range doc.Rows {
+			if row.Cells[5] == "—" {
+				continue
+			}
+			for name := range strings.SplitSeq(strings.Trim(row.Cells[5], "`"), "`, `") {
+				want[name] = true
+			}
 		}
 	}
 	root := newRoot()

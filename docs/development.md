@@ -336,3 +336,81 @@ the open topics; the task files hold the details.
 
   — that commit on `master`'s first-parent history is what makes the task `merged`. One such
   commit per task; a commit on the branch that mentions the id does not count.
+
+### Parallel API work
+
+Run at most three or four independent **visible working sessions**, each with its own task,
+branch and worktree from current `master`. Subagents and reviewers still run strictly one
+at a time. Check `taskmoor ready` and the card before each claim. Readiness is not approval:
+keep `needs_person`, the review budget and every decision in Goal and Limits. In particular,
+agree the minimum level for each operation and the effect on existing tokens with the owner
+**before** implementing KRL-079, KRL-087 or KRL-089. No claim grants access, authorizes a
+live test, or permits publication or deployment.
+
+**Where to extend.** Use the card's file family for methods on `*api.Service`, adapters,
+client types and tests. The stock registration points are `internal/server/api_routes_TOPIC.go`,
+`internal/mcpsrv/tools_TOPIC.go` and `internal/krillcli/cli/commands_TOPIC.go`. Add to a
+group, not to the three roots. Use these groups for existing operations and their neighbors:
+
+| Topic | Entry points and shared boundaries |
+|---|---|
+| `workspace` | Identity, discovery, projects and access. The creation help is shared with `provision`. |
+| `apps`, `domains` | App lifecycle and settings, domain tools and commands. REST app suffixes share `api_handlers.go` (`apiVerbs`, `SplitAppRef`, dispatch) and its tests. |
+| `provision` | CLI setup (`init`, creation help); the four server operations already exist. All four matrix rows belong here, not to data or domains. |
+| `data` | Database creation, bindings and bucket management. `configureStockData` wires typed data services; CLI config and env show the consumer side. |
+| `backups` | Tenant list/run and instance backup routes and commands. Keep instance tools in `mcpsrv/statebackup.go`, separate from tenant services. |
+| `monitoring`, `operations` | App status and history, sampler diagnostics; instance updates and controls. `configureStockDiagnostics` owns stock diagnostic inputs. Collector controls and notifications use operator registrations; app metrics use app dispatch. |
+| `link` | Instance and app Link, traffic and ingress. Add subcommands to `newLinkCmd`; do not widen installed ingress. |
+
+Neither registration order nor a shared Go package is a permission boundary. Preserve explicit
+fixed and return-only lists, request identity, pre-lookup checks, tenant chains, redaction and
+shutdown. Use existing typed fields where possible. A new dependency outside an existing
+group can require `service.go` and `Server.SetAPI`; reserve both before changing them.
+Keep query changes with their generated `*.sql.go` and run `make generate`. Schema changes,
+`models.go`, shared backends, catalogs and common feature notes are not independent by default.
+
+Add `*_test.go` in the owned family. For example, `krillcli_operator_test.go` in `internal/server`
+uses `buildCLI`, `linkREST` and `linkMCP` against the same router and disposable PostgreSQL.
+Use `krillcli_AREA*_test.go` for new cross-client cases, including denied access and actual
+effects. A numeric REST parameter such as `{backupID}` is probed with `1`; use the
+`{resourceID}` convention for new numeric IDs. Add explicit topic tests for required query
+parameters, alternative selectors and validation. `mcpsrv/link_schema_test.go` uses
+`checkToolSchemas`; `krillcli/client/operator_drift_test.go`
+uses `checkResponseTypes` for copied types. Check raw JSON on the wire instead. Production CLI
+code must not import `internal/api`. In the same branch update the [matrix and internals](internals/agent-api-coverage.md),
+the joint REST/MCP and CLI guide in `docs/guides/agent-api/` and the installed runbook in
+`skills/krill-deploy/references/`, all under the topic basename. Keep references inside the
+copied skill. Existing topics need no root, test-list or index edit.
+
+**Scheduling examples, not standing assignments.** KRL-101 (CLI provisioning), KRL-096
+(monitoring), KRL-100 (Link inventory) and KRL-079 (logical databases, after agreement) fit
+together. Another possible set is KRL-072, KRL-082, KRL-089 and KRL-100, subject to approvals.
+Serialize KRL-074/075 (domain settings and app dispatch), KRL-076/077 (instance handlers and
+queries), KRL-079/087 (`env_pages.go`) and KRL-100/102 (`link*.go` includes `link_inventory*.go`).
+KRL-096 also shares `cluster.md` with KRL-087/089. Taskmoor v0.2.0 compares literal prefixes
+up to the first wildcard, not just currently existing files. If another shared path is needed,
+stop before editing it. Agree the expanded `touches`, get the correction onto `master` through
+the integration owner, validate and recheck all active claims. Queue overlapping tasks; never
+use `--force`, narrow a glob around a real edit, or skip tests or docs to obtain a claim.
+
+For the KRL-071…102 planning snapshot only, run `python3 -I scripts/check-api-claims.py`
+with taskmoor v0.2.0. This opt-in check is not part of CI or `make test`. It reads local
+`master` in a temporary clone and substitutes the working cards as clone-local Git blobs
+because claim ignores worktree edits. A single dummy checkout supplies branch metadata for
+all claims; no worker runs. `--person` simulates the prerequisite for restricted fixtures
+only. It checks all 496 pairs via claim and list, verifies actual overlap refusals and holds
+four non-stale claims together. It is not a permanent requirement that these cards stay open.
+
+Use private test databases, temporary homes and random loopback ports. Limit local Go
+parallelism (e.g. `GOFLAGS=-p=2 make test`), coordinate CPU, Docker and review limits across
+sessions, and serialize expensive suites or shared fixtures. Reserve shared hosts, Swarm,
+ports and credentials with their owner first; never assume a worktree isolates them. Clean up
+only your resources. KRL-105 remains a separately approved, isolated live acceptance on
+released versions, not a consequence of local checks. Freeze its tested surface during the run.
+
+**Integration is serial.** The integration owner checks one candidate against the latest
+`master` including the previous task. Resolve coupled changes before proceeding. On the combined
+tree recheck routes, role denials, tool names, command paths and aliases, matrix, skill links,
+generated drift, the card's Checks, `make test` and `taskmoor validate`. Only then integrate
+with the authorized merge and trailer above. Verify the first-parent result and use that new
+base for the next candidate. Do not equate a merged task with a released binary.

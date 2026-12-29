@@ -10,29 +10,26 @@ needs_person: true
 touches:
   - tasks/KRL-086-state-backup-settings-api.md
   - internal/api/state_backup*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/server/api_routes_backups.go
   - internal/server/api_state_backup*.go
+  - internal/krillcli/cli/statebackup.go
+  - internal/krillcli/client/statebackup.go
   - internal/server/statebackup_handlers.go
   - internal/server/statebackup_api.go
   - internal/statebackup/settings.go
   - internal/statebackup/service.go
   - internal/api/statebackups.go
   - docs/guides/krill-backups.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/statebackup.go
   - internal/mcpsrv/state_backup*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_backups.go
   - internal/krillcli/cli/state_backup*.go
   - internal/krillcli/client/state_backup*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_state_backup*_test.go
   - docs/internals/operations.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/backups.md
+  - docs/guides/agent-api/backups.md
+  - skills/krill-deploy/references/backups.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -62,7 +59,7 @@ created: "2026-12-28"
       MCP-сессии; `write` и `provision` недостаточны.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/backups.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -81,6 +78,8 @@ created: "2026-12-28"
 разрешений активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `POST O/krill-backups` (панель).
 
 `internal/server/statebackup_handlers.go:72–121` и
 `internal/server/statebackup_handlers.go:158–212` — история и формы;

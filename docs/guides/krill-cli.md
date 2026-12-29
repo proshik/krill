@@ -4,7 +4,7 @@ Use `remote-deploy APP` to run the [server-side Deploy](#deploy-a-saved-source) 
 Use `deploy` (alias `up`) to build an image **on your machine**, push it to a registry and
 deploy it to an existing image app. Local delivery keeps the build off a small server.
 
-It deploys apps that already exist; projects, environments and apps are created in the web UI.
+Both deploy paths target an existing app. See [provisioning](agent-api/provision.md) for creation.
 
 ## Install
 
@@ -127,6 +127,18 @@ Apple-silicon laptop and deployed to an amd64 server loads fine and dies on star
 | `registry` (default) | `docker push`, then Krill pulls. Only changed layers cross the network — usually a few MB per deploy. Needs a registry account; for a private repository, Krill also needs [its own pull credentials](registries.md#private-registries). |
 | `upload` | **Planned, not implemented** — refused before anything is built. It would stream the image straight to Krill without a registry, at the cost of shipping the whole image on every deploy. |
 
+## Operations by topic
+
+- [Workspace and access](agent-api/workspace.md)
+- [App sources and releases](agent-api/apps.md)
+- [Provisioning](agent-api/provision.md)
+- [Application domains](agent-api/domains.md)
+- [Databases, buckets and bindings](agent-api/data.md)
+- [Tenant and instance backups](agent-api/backups.md)
+- [Instance operations](agent-api/operations.md)
+- [Monitoring and telemetry](agent-api/monitoring.md)
+- [Link and ingress](agent-api/link.md)
+
 ## Commands
 
 Use the [action matrix](../internals/agent-api-coverage.md) to match a panel action to its
@@ -150,8 +162,8 @@ already have happened. Stopping a global service removes it. Fixed ingress only
 supports a special REST Deploy for the selected image, not these CLI actions.
 
 Every command takes `-c/--context NAME` (which stored login to use) and `--json`. With `--json`,
-the read commands (`whoami`, `apps`, `status`, `config`, `domains`, `logs`, `deployments`,
-`deployment`, `env`, `backups`), `deployment ID --watch`, `remote-deploy`, `reload`,
+read commands such as `whoami`, `apps`, `status`, `config`, `domains`, `logs`, `deployments`,
+`deployment`, `env`, `backups`, plus `deployment ID --watch`, `remote-deploy`, `reload`,
 `rebuild` and `backups run` print only JSON on stdout; messages go to stderr.
 `deploy`, `stop` and `env set|rm` print progress or a confirmation line whatever
 `--json` says — read their exit code. An `APP` argument is a numeric id or a
@@ -169,7 +181,7 @@ server could misread, including app names like `logs`. The human-readable `apps`
 list points out paths that require a numeric ID on the connected server.
 On older servers use IDs for duplicate paths even if the server accepts a name.
 
-| Command | What it shows or does |
+| Common command | What it shows or does |
 |---------|-----------------------|
 | `whoami` | Organization, token level, the owner's live role, `can write`, and which installation answered — `instance` URL and version. App ids repeat across installations: check this before a write when you have several contexts. |
 | `status [APP]` | Status, replicas, node, image, domains, last deployment, and when Swarm answers: the newest tasks (state, node, exit code, error — what `docker service ps` shows), tasks that ended since the last deploy, container health and memory/CPU. While the last deployment runs, it says whether it is applied and Swarm is still converging. |
@@ -290,8 +302,8 @@ never automatically renew a revision or split a batch into single writes.
 A panel save in Advanced or Variables can cause this conflict. CLI saves also
 invalidate open forms: reload and review before saving again. `env set` and
 `env rm` edit the latest draft but cannot detect a concurrent edit of the same
-key. Use `env batch` for a conditional edit, even for one key. Only the panel
-can change classification; new CLI keys are secret.
+key. Use `env batch` for a conditional edit, even for one key. Literal edits do not change
+classification; new literal keys are secret.
 
 ### Exit codes
 
@@ -310,8 +322,8 @@ can change classification; new CLI keys are secret.
 - **Checks run before the build.** The token's level, the app's existence and source type, and
   whether `image.repository` matches what Krill pulls are verified first — a repository
   mismatch would otherwise produce a green deploy of the *old* image.
-- **`krill-cli` and MCP complement each other.** Provisioning, Link status, app egress and
-  instance Link configuration have no CLI command. Use REST or MCP on stock Krill.
+- **Check the server mode.** See [provisioning](agent-api/provision.md) and
+  [Link](agent-api/link.md) for client availability on stock Krill.
   Fixed ingress has a [reduced API](../internals/agent-api.md#agent-api-in-installed-fixed-ingress-krl-052);
   its special REST-only Deploy is not a CLI workflow. Return-only allows just ingress
   operation lookup and return. A disabled Agent API cannot be reached through the CLI.

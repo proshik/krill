@@ -12,28 +12,24 @@ touches:
   - internal/api/nodes*.go
   - internal/api/service.go
   - internal/server/server.go
+  - internal/server/api_routes_operations.go
   - internal/server/api_nodes*.go
   - internal/server/node_handlers.go
   - internal/cluster/join.go
   - internal/database/queries/node_labels.sql
   - internal/database/gen/node_labels.sql.go
-  - internal/database/gen/querier.go
   - internal/database/queries/cluster_nodes.sql
   - internal/database/gen/cluster_nodes.sql.go
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_operations.go
   - internal/mcpsrv/nodes*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_operations.go
   - internal/krillcli/cli/nodes*.go
   - internal/krillcli/client/nodes*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_nodes*_test.go
   - docs/internals/cluster.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/operations.md
+  - docs/guides/agent-api/operations.md
+  - skills/krill-deploy/references/operations.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -64,7 +60,7 @@ created: "2026-12-28"
       MCP-сессии; `write` и `provision` недостаточны.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/operations.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -82,6 +78,8 @@ firewall. Размещение приложения — KRL-070, проверк�
 разрешений активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `GET O/nodes` (панель).
 
 `internal/server/node_handlers.go:46–77` — снимок;
 `internal/server/node_handlers.go:280–350` — метка и SSH;

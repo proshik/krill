@@ -12,26 +12,23 @@ touches:
   - internal/api/firewall*.go
   - internal/api/service.go
   - internal/server/server.go
+  - internal/server/api_routes_operations.go
   - internal/server/api_firewall*.go
   - internal/server/firewall_handlers.go
   - internal/server/panel_handlers.go
   - internal/firewall/apply.go
   - internal/firewall/probe.go
   - docs/internals/security.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_operations.go
   - internal/mcpsrv/firewall*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_operations.go
   - internal/krillcli/cli/firewall*.go
   - internal/krillcli/client/firewall*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_firewall*_test.go
   - docs/internals/networking.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/operations.md
+  - docs/guides/agent-api/operations.md
+  - skills/krill-deploy/references/operations.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -61,7 +58,7 @@ created: "2026-12-28"
       MCP-сессии; `write` и `provision` недостаточны.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/operations.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -81,6 +78,8 @@ created: "2026-12-28"
 разрешений активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `GET O/firewall` (панель).
 
 `internal/server/firewall_handlers.go:261–295` — обзор и порядок;
 `internal/server/firewall_handlers.go:437–495` и

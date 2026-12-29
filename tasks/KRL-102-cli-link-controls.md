@@ -10,16 +10,14 @@ needs_person: true
 touches:
   - tasks/KRL-102-cli-link-controls.md
   - internal/krillcli/cli/link*.go
+  - internal/krillcli/cli/commands_link.go
   - internal/krillcli/client/link*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_link*_test.go
   - internal/server/api_link_test.go
-  - docs/guides/krill-cli.md
-  - docs/guides/agent-api.md
+  - docs/guides/agent-api/link.md
   - docs/guides/link.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/link.md
+  - skills/krill-deploy/references/link.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -49,7 +47,7 @@ created: "2026-12-28"
       немедленного эффекта; нет deploy. Нет grant или чужая org — 404.
 - [ ] WHEN CLI сопоставлен с REST и MCP THEN тесты фиксируют те же результаты и отказы,
       кроме намеренной защиты кода. Обновлены руководства, матрица, internals и
-      `skills/krill-deploy/SKILL.md` с правилами повтора и согласия.
+      `skills/krill-deploy/references/link.md` с правилами повтора и согласия.
 
 ## Checks
 
@@ -67,7 +65,7 @@ created: "2026-12-28"
 ## Context
 
 `internal/krillcli/cli/link.go:11–65` — только traffic и ingress;
-`internal/server/server.go:409–419` и `internal/server/api_handlers.go:236–239` — REST;
-`internal/mcpsrv/tools.go:176–194` — инструменты; `internal/api/link_operator.go:15–106`
-и `internal/api/link.go:257–304` — код, наборы и grant. `skills/krill-deploy/SKILL.md:185–229`
-описывает риск повтора. База `78e56cb`, проверено статически, не на паре установок.
+`internal/server/api_routes_link.go:5–16` и `internal/server/api_handlers.go:179–182` — REST;
+`internal/mcpsrv/tools_link.go:3–23` — инструменты; `internal/api/link_operator.go:15–106`
+и `internal/api/link.go:257–304` — код, наборы и grant. `skills/krill-deploy/references/link.md`
+описывает риск повтора. Проверено статически, не на паре установок.

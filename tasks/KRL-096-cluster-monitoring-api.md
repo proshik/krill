@@ -9,26 +9,24 @@ depends_on: []
 touches:
   - tasks/KRL-096-cluster-monitoring-api.md
   - internal/api/monitoring*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/api/diagnostics.go
+  - internal/server/api_routes_monitoring.go
   - internal/server/api_monitoring*.go
+  - internal/database/queries/metrics.sql
+  - internal/database/gen/metrics.sql.go
   - internal/server/monitoring_handlers.go
   - internal/metrics/cluster.go
   - internal/metrics/store.go
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_monitoring.go
   - internal/mcpsrv/monitoring*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_monitoring.go
   - internal/krillcli/cli/monitoring*.go
   - internal/krillcli/client/monitoring*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_monitoring*_test.go
   - docs/internals/cluster.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/monitoring.md
+  - docs/guides/agent-api/monitoring.md
+  - skills/krill-deploy/references/monitoring.md
 harness: any
 reviews: {spec: 0, code: 1}
 created: "2026-12-28"
@@ -53,7 +51,7 @@ status.
       MCP-сессии; `write` и `provision` недостаточны.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/monitoring.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -62,7 +60,7 @@ status.
   реальный кластер отдельно.
 - На локальном изолированном сервере с тестовой PostgreSQL сравнить REST, MCP и собранный
   krill-cli, включая потерю каждой роли, отключённый API и активный ingress.
-- `make test`, `taskmoor validate`.
+- После изменения SQL — `make generate`. `make test`, `taskmoor validate`.
 
 ## Limits / non-goals
 
@@ -72,6 +70,12 @@ scrape метрик приложений.
 разрешений активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `GET O/monitoring/data` (панель).
+
+Для сводки использовать группу `diagnostics` и `configureStockDiagnostics`: источник
+`selfComponentFn` отличает саму панель. Подписи по организации не фильтруют сырые ряды
+всего кластера.
 
 `internal/server/monitoring_handlers.go:75` и
 `internal/server/monitoring_handlers.go:268–321` — данные и интервалы;

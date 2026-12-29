@@ -12,7 +12,12 @@ touches:
   - internal/api/source_credentials*.go
   - internal/api/service.go
   - internal/server/server.go
+  - internal/server/api_routes_apps.go
+  - internal/server/api_handlers.go
+  - internal/server/api_handlers_test.go
   - internal/server/api_source_credentials*.go
+  - internal/database/queries/applications.sql
+  - internal/database/gen/applications.sql.go
   - internal/server/registry_handlers.go
   - internal/server/git_credential_handlers.go
   - internal/server/app_handlers.go
@@ -20,24 +25,19 @@ touches:
   - internal/api/config.go
   - internal/database/queries/registries.sql
   - internal/database/gen/registries.sql.go
-  - internal/database/gen/querier.go
   - internal/database/queries/git_credentials.sql
   - internal/database/gen/git_credentials.sql.go
   - docs/guides/registries.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_apps.go
   - internal/mcpsrv/source_credentials*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_apps.go
   - internal/krillcli/cli/source_credentials*.go
   - internal/krillcli/client/source_credentials*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_source_credentials*_test.go
   - docs/internals/deploy.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/apps.md
+  - docs/guides/agent-api/apps.md
+  - skills/krill-deploy/references/apps.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -68,7 +68,7 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/apps.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -87,6 +87,8 @@ created: "2026-12-28"
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `GET A/tags` (панель).
 
 `internal/server/registry_handlers.go:35–139` и
 `internal/server/git_credential_handlers.go:15–88` — хранение;

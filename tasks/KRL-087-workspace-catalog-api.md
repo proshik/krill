@@ -9,8 +9,7 @@ depends_on: []
 touches:
   - tasks/KRL-087-workspace-catalog-api.md
   - internal/api/workspace*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/server/api_routes_workspace.go
   - internal/server/api_workspace*.go
   - internal/server/project_handlers.go
   - internal/server/search_handlers.go
@@ -19,24 +18,20 @@ touches:
   - internal/org/service.go
   - internal/database/queries/projects.sql
   - internal/database/gen/projects.sql.go
-  - internal/database/gen/querier.go
   - internal/database/queries/environments.sql
   - internal/database/gen/environments.sql.go
   - docs/guides/environments.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_workspace.go
   - internal/mcpsrv/workspace*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_workspace.go
+  - internal/krillcli/cli/commands_provision.go
   - internal/krillcli/cli/workspace*.go
   - internal/krillcli/client/workspace*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_workspace*_test.go
   - docs/internals/cluster.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/workspace.md
+  - docs/guides/agent-api/workspace.md
+  - skills/krill-deploy/references/workspace.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -47,8 +42,8 @@ created: "2026-12-28"
 Дать точку входа из одного org-токена без знания ID приложений, в том числе для пустых
 проектов и окружений.
 
-До реализации зафиксировать с владельцем минимальный уровень каждой операции и последствия
-для ранее выданных токенов.
+До реализации явно согласовать и зафиксировать с владельцем минимальный уровень
+каждой операции и последствия для ранее выданных токенов.
 
 ## Acceptance
 
@@ -66,7 +61,7 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/workspace.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -84,6 +79,11 @@ created: "2026-12-28"
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `GET O/`, `POST O/projects` (панель).
+
+При добавлении создания проектов и окружений обновить также `provisionHelp`
+в `commands_provision.go` — это общий текст с KRL-101.
 
 `internal/server/org_handlers.go:122–219` — обзор;
 `internal/server/search_handlers.go:27–213` — поиск;

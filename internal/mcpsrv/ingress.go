@@ -33,7 +33,7 @@ func ingressTool(verb, description string) toolRegistration {
 
 func NewIngressReturn(svc *api.Service, timeout time.Duration) *Server {
 	return newServer(timeout, func(srv *mcp.Server) {
-		for _, tool := range toolRegistrations {
+		for _, tool := range serviceTools() {
 			if tool.name == ingressPrefix+"operation" || tool.name == ingressPrefix+"return" {
 				tool.register(srv, svc)
 			}

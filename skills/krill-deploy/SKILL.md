@@ -5,7 +5,21 @@ description: Use when updating or rolling back the Krill instance itself, shippi
 
 # Deploying and diagnosing apps on Krill
 
-For apps and databases, the operational tools **read and operate what already exists**; four more, for a token issued at **provision** level, **create** a logical database, an image app, a domain or a database link. There is no resource deletion or shell into a container. Krill Link also has a separate [runbook](#manage-krill-link). If a tool is missing on the connected instance, use the UI with the user rather than looking for a workaround.
+Check the installation's available tools and use the procedure for the intended action.
+If an operation is missing, stop and ask the user rather than working around a restriction.
+No container shell is available. The [four rules](#four-rules) apply to every client.
+
+- [Workspace and access](references/workspace.md)
+- [Sources and releases](references/apps.md)
+- [Provisioning](references/provision.md)
+- [Domain edits and recovery](references/domains.md)
+- [Database and bucket bindings](references/data.md)
+- [Backups](references/backups.md)
+- [Instance operations](references/operations.md)
+- [Status and monitoring](references/monitoring.md)
+- [Link sessions, pairing and egress](references/link.md)
+
+Common application and provisioning tools:
 
 | Tool | Level | What it does |
 |---|---|---|
@@ -45,14 +59,13 @@ Give MCP and CLI literal names. In REST escape each segment once (`.` → `%2E`,
 
 ## Choose the operation and client
 
-Check the [action matrix](../../docs/internals/agent-api-coverage.md) and the installation's
+Check the topic references above and the installation's
 actual tools. For example, changing replicas on the app's Advanced form corresponds to
 `PUT /api/v1/apps/{ref}/resources`, `krill_set_resources` or `krill-cli -c CONTEXT --json set-resources APP`
 with JSON stdin. The panel needs org admin/owner; all agent paths require a live operator
 and the config revision. Follow [Save runtime drafts](#save-runtime-drafts); do not deploy implicitly.
 
-- Provisioning, Link status, pairing, role, peer, grant, destination and app egress controls
-  have no CLI command. Link traffic and ingress do. For instance backup readiness use
+- For instance backup readiness use
   `GET /api/v1/state-backup`, `krill_state_backup_overview` or `krill-cli -c CONTEXT --json state-backup status`;
   add the UUID to check one run. Org backups are different.
 - In fixed ingress, single env edits remain drafts. Only the special **REST-only** Deploy
@@ -70,7 +83,7 @@ nothing else. Stock Deploy accepts only an optional string `tag`. These four
 accept `{}` or no body over REST. For Apply and Rollback send the exact integer
 IDs [below](#apply-saved-settings-or-roll-back), never rounded or quoted.
 Do not send nulls, extra fields, duplicates or trailing data. On `invalid`,
-check the [write format](../../docs/guides/agent-api.md#application-write-bodies)
+check the write format above and the tool schema
 without printing the request or retrying with guessed values.
 
 1. `krill_list_apps` — find the app, note its `source_type` and current `status`.
@@ -96,8 +109,8 @@ on the current image, use Apply settings when eligible and separately approved.
 
 Single edits use the latest locked text but have **no revision check**, even in
 fixed ingress. A later edit of the same key wins. In stock, prefer a conditional
-batch even for one key. Never use a single edit to bypass a conflict. Only the
-panel can classify keys; new agent keys are secret. Advanced and Variables saves
+batch even for one key. Never use a single edit to bypass a conflict. Literal edits do not
+classify keys; new literal keys are secret. Advanced and Variables saves
 invalidate prior config revisions, and agent saves invalidate open forms. Ask
 the editor to reload the page and review before reapplying changes.
 
@@ -139,16 +152,13 @@ Before setting a volume owner with `any`, do not infer a single-node cluster fro
 
 ## Change an existing app domain
 
-1. Check `krill_whoami` and the intended app. Read `krill_domain_settings` with `app` and the exact `host` from `krill_app_config`. Check `saved`, `primary_host` and `host_apps`. If the host is absent, stop: `krill_add_domain` creates a resource, it is not an edit.
-2. Confirm the change and its impact in production. `host_tls` affects **every app on this host**. `exposed` preserves paths and protection. `redirect_to_primary` redirects every path even if exposure is off. `setting: "primary"` with `value: true` moves the destination of all redirects; choose a non-redirecting, unshared host. Neither a shared host nor the primary can be made a redirect.
-3. Call `krill_set_domain` with the same `app`, `host`, one `setting`, boolean `value` and `expected_revision` copied from `revision`. Example: `{"app":"demo/stage/web","host":"old.example.test","setting":"redirect_to_primary","value":true,"expected_revision":"<revision>"}`. If the response is lost or a conflict occurs, reread and compare. Never automatically replace the revision, toggle a setting, change DNS or switch Link to get around a refusal.
-4. Report saved state separately from traffic. `changed` refers only to the database. Even `label_sync: requested` and CLI exit 0 leave `route: unverified`. Verify the actual host, path, query and redirect Location, and DNS/TLS via `krill_domain_status` when applicable. For `host_tls`, test each app's paths on the shared host.
-5. On `label_sync: failed`, warn immediately: the old route may still be public, or only some apps may have switched TLS. Read the same app and exact host again (preserve case). If the saved value still matches the approved intent and the scope is unchanged, repeat that same setting and value with the current revision. This reconciles labels for the app (all host owners for `host_tls`) without rewriting the setting. Check `label_sync` and traffic again. If the state or scope has changed, stop for a new decision.
-6. If recovery fails, give the operator the host and request ID when available. Find affected app IDs in `syncAppLabels` error logs. On each affected app's **Domains** tab, save the existing exposure and paths of a non-redirecting domain, or save the existing redirect state of a redirecting one. Do not flip HTTPS or redeploy; a domain-only difference does not enable Apply settings. Verify every affected route again.
+Use the [domain edit and recovery procedure](references/domains.md). Read the
+host revision first and verify actual traffic after saving.
 
 ## Set up a new app
 
-With a provision-level token: `krill_create_database` (if it needs one) → `krill_create_app` → `krill_link_database` for the connection variable → a [conditional batch](#save-runtime-drafts) for the literals the user supplied → `krill_add_domain` (or the app's own `domain`) → `krill_deploy`. Every create is idempotent: repeating one that already worked returns `created: false`, so a retry after a timeout is safe. A `conflict` means something with that name already exists **with other settings** — report it, do not pick another name on your own. Exposing a domain to the internet and turning on HTTPS are production changes: ask first (rule 4).
+Follow [provisioning](references/provision.md) for client availability, creation order,
+repeat semantics and exposure approval. Confirm a production deploy separately.
 
 ## When the image has to be built locally
 
@@ -172,7 +182,7 @@ Use the `krill-cli` command line when the krill MCP server is not connected, whe
 - **Before every write, run `krill-cli -c CONTEXT --json whoami`** and check `instance.url`, the organization (`org_name`, `org_id`) and `can_write` against what the user means — the same check as with several MCP servers above. Use a unique path or a numeric ID verified in this context, and name the app in every write (`--app` for `deploy`) rather than relying on `krill.yaml`. A missing `instance` means a Krill older than these commands: `config`, `domains`, `backups` and the log window and wait options exit `2` there.
 - **Never put a token on the command line** — not as an argument, not in a `KRILL_TOKEN=…` prefix you type. If a context is missing or its token is rejected (exit `6`), ask the user to run `krill-cli login --server URL --name NAME` themselves; it reads the token from stdin.
 
-| MCP tool | krill-cli (`-c CONTEXT --json` …) |
+| Common MCP action | krill-cli (`-c CONTEXT --json` …) |
 |---|---|
 | `krill_whoami` | `whoami` |
 | `krill_list_apps` | `apps` |
@@ -197,7 +207,8 @@ Use the `krill-cli` command line when the krill MCP server is not connected, whe
 | `krill_app_placement`, `krill_set_placement` | `placement APP`, `set-placement APP` — JSON stdin for writes; use the placement revision, check `label_sync.status` |
 | `krill_set_volume`, `krill_set_port`, `krill_set_healthcheck`, `krill_set_resources` | `set-volume APP`, `set-port APP`, `set-healthcheck APP`, `set-resources APP` — same stdin convention, no `app` in the body |
 | `krill_backup_now` | `backups run KIND ID [--wait]` — `--wait` follows this run and compares `last_run_at` with `started_at` for you |
-| `krill_create_*`, `krill_add_domain`, `krill_link_database` | none — provisioning is MCP or REST only |
+| `krill_create_database`, `krill_create_app`, `krill_add_domain`, `krill_link_database` | [Provisioning clients and repeats](references/provision.md) |
+| Link instance and app controls | [Link clients and safeguards](references/link.md) |
 
 Omit `--tag` to keep the saved source. Pass an explicit, nonempty `APP` to both
 commands. `remote-deploy APP --tag ""` and `reload ""` exit 2 before any request;
@@ -235,7 +246,7 @@ All five calls require an `operator` token and both live instance and org
 admin rights, even to read an old result. They are unavailable in installed
 Link ingress. Follow the CLI context and token rules above.
 
-| MCP tool | krill-cli (`-c CONTEXT --json` …) |
+| Common MCP action | krill-cli (`-c CONTEXT --json` …) |
 |---|---|
 | `krill_update_status` | `update status` |
 | `krill_update_check` | `update check` |
@@ -269,54 +280,13 @@ Link ingress. Follow the CLI context and token rules above.
    the original process reports `unknown` even with phase `restarting`. The
    binary may already have changed. `unknown` with `reason: revert_failed`
    means the automatic restore needs attention. In either case, keep the UUID,
-   stop submitting changes and refer the host operator to [recovery](../../docs/install.md#recover-a-stalled-update).
+   stop submitting changes and refer the host operator to [recovery](references/operations.md).
    Do not remove markers or swap again. Read that same ID after recovery.
 
 ## Manage Krill Link
 
-1. Check `krill_whoami` against the intended installation, then read
-   `krill_link_status` for the role, connection state, certificate
-   fingerprints and expiry, and error categories. Instance-wide Link calls
-   require an **operator** token and live organization and instance admin
-   rights; an ordinary provision token cannot act on the Link instance.
-2. Confirm instance-wide changes with the user before acting. Use
-   `krill_link_set_role` with `role` (`off`, `client`, `relay`) and, for a relay,
-   `link_host`. `krill_link_remove_peer` takes the relay peer's `name` and
-   closes its session. `krill_link_unpair` forgets only the local client pair.
-3. On the relay, `krill_link_pairing_code` takes `peer_name` and returns
-   `{code, expires_at}`. The intended client must be able to reach **`link_host:443`**,
-   the address embedded by the API. If it needs a different dial address, the relay
-   operator can set an address override in Settings → Link when issuing the code;
-   the certificate name and CA pin stay tied to the relay. On the client,
-   `krill_link_pair` takes `{code}`. Use a channel that keeps the credential out
-   of model transcripts, prompts, logs and chat, or let the operator pair directly.
-   Issuance is not idempotent: **never retry it automatically** after a timeout
-   or lost response. If redemption is uncertain, read status on both sides: check
-   the client's saved pair and the relay's peer and open-code metadata. A saved
-   pair, including `already_paired`, is not a reason to retry; that refusal does
-   not prove which code was used. For an unpaired client with a retryable failure,
-   retry only with the same still-live code in the same client process while it
-   retains the original pending key. If that key or code is gone and either side
-   has state left over, agree on the exact cleanup with the operator before
-   removing a peer, unpairing or issuing a replacement.
-4. To change an instance list, read its current value first and confirm the
-   complete desired set, including any removals. On a relay call
-   `krill_link_set_destinations` with `destinations` (an array of `host:port`
-   strings); on a client call `krill_link_set_org_grants` with `orgs` (an array
-   of numeric organization IDs). `[]` clears the whole list. Both replace
-   atomically; invalid input leaves the current set intact. The rollback gate
-   can refuse additions to `orgs` but never blocks revocation alone. Read
-   status back; narrowing a list affects new egress connections.
-5. In a granted client organization, use `krill_app_link` to read the saved
-   and offered destinations. **Get explicit production confirmation before
-   saving**, not just before deploying: a save can change routes for an app
-   already attached to Link egress. With write access, pass `app` and the
-   **complete** `destinations` array (such as `["api.example.test:443"]`) to
-   `krill_app_set_egress`; use `[]` to clear it. A 404 also covers a missing grant.
-6. `pending` compares the saved list with the last successful deployment that
-   recorded Link; it is not a reachability check. Only deploy if requested and,
-   for production, separately confirmed. After a deploy finishes, read
-   `krill_app_link` again and verify connectivity from app behavior.
+Follow [Link sessions, pairing and egress](references/link.md). Never put a pairing
+code in a model transcript. Confirm changes on the intended installation first.
 
 ## Diagnose Link ingress
 
@@ -345,7 +315,7 @@ route to bypass a refusal.
 - During a gateway return the API itself may be down, including if the stock
   gateway does not verify. Report a connection or proxy failure as unavailable,
   not as `returning`. Refer the client operator to local `krill ingress status`
-  and the [installed return procedure](../../docs/internals/networking.md#installed-fixed-application-ingress).
+  and the [installed return procedure](#manage-installed-link-ingress).
 
 The report does not send a webhook, check public DNS/TLS, expose keys or raw
 journals, or confirm, renew or change ingress. Do not turn it into permission
@@ -357,7 +327,7 @@ authorized end-to-end evidence.
 Use only on explicit operator instruction, with separate authorized contexts for
 relay and client. Verify the exact installation, host and peer first. Switching
 restarts the control plane. Require an independent, secure management path and
-local recovery access. Check the [installed prerequisites](../../docs/internals/networking.md#installed-fixed-application-ingress):
+local recovery access. Check the installed prerequisites:
 paired Linux/systemd client, enabled recovery unit, matching local helper,
 allowed organization and one settled, manually prepared app replica. Only the
 exact stock updater drop-in on `krill.service` is supported, none on recovery.
@@ -408,7 +378,7 @@ broaden access to work around a refusal.
    traffic. Return leaves DNS and relay reservations alone. Release the one
    relay host only when separately requested.
 
-See [REST paths, payloads and retry rules](../../docs/internals/agent-api.md#link-ingress-lifecycle-krl-057).
+See [REST paths and retry rules](references/link.md).
 
 ## Diagnose a failure
 

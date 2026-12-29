@@ -9,8 +9,7 @@ depends_on: []
 touches:
   - tasks/KRL-089-systems-topology-api.md
   - internal/api/systems*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/server/api_routes_workspace.go
   - internal/server/api_systems*.go
   - internal/server/system_handlers.go
   - internal/server/topology_handlers.go
@@ -18,22 +17,17 @@ touches:
   - internal/topology/graph.go
   - internal/database/queries/systems.sql
   - internal/database/gen/systems.sql.go
-  - internal/database/gen/querier.go
   - docs/guides/systems.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_workspace.go
   - internal/mcpsrv/systems*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_workspace.go
   - internal/krillcli/cli/systems*.go
   - internal/krillcli/client/systems*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_systems*_test.go
   - docs/internals/cluster.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/workspace.md
+  - docs/guides/agent-api/workspace.md
+  - skills/krill-deploy/references/workspace.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -44,8 +38,8 @@ created: "2026-12-28"
 Читать связи и размещение без графического интерфейса и изменять только группировку
 приложений.
 
-До реализации зафиксировать с владельцем минимальный уровень каждой операции и последствия
-для ранее выданных токенов.
+До реализации явно согласовать и зафиксировать с владельцем минимальный уровень
+каждой операции и последствия для ранее выданных токенов.
 
 ## Acceptance
 
@@ -63,7 +57,7 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/workspace.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -82,8 +76,10 @@ created: "2026-12-28"
 
 ## Context
 
+В матрице — `GET O/topology` (панель).
+
 `internal/server/system_handlers.go:19–26` и `internal/server/system_handlers.go:174–272` —
 сборка и членство; `internal/server/topology_handlers.go:42–64` и
-`internal/server/topology_handlers.go:259` — граф; `internal/server/server.go:555–558` —
+`internal/server/topology_handlers.go:259` — граф; `internal/server/server.go:529–531` —
 роль.
-База `78e56cb`: сверено по исходникам, живой сценарий не проверен.
+Сверено по исходникам при переносе регистраций, живой сценарий не проверен.

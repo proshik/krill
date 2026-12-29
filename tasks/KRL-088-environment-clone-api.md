@@ -12,7 +12,12 @@ touches:
   - internal/api/env_clone*.go
   - internal/api/service.go
   - internal/server/server.go
+  - internal/server/api_routes_workspace.go
+  - internal/server/api_handlers.go
+  - internal/server/api_handlers_test.go
   - internal/server/api_env_clone*.go
+  - internal/database/queries/environment_clones.sql
+  - internal/database/gen/environment_clones.sql.go
   - internal/server/environment_clone_handlers.go
   - internal/server/app_handlers.go
   - internal/envclone/service.go
@@ -20,20 +25,16 @@ touches:
   - internal/api/config.go
   - docs/internals/databases.md
   - docs/guides/environments.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_workspace.go
   - internal/mcpsrv/env_clone*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_workspace.go
   - internal/krillcli/cli/env_clone*.go
   - internal/krillcli/client/env_clone*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_env_clone*_test.go
   - docs/internals/security.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/workspace.md
+  - docs/guides/agent-api/workspace.md
+  - skills/krill-deploy/references/workspace.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -64,9 +65,11 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/workspace.md` отражают права, ограничения и способ проверки.
 
 ## Checks
+
+- После правок SQL — `make generate`.
 
 - На временном Postgres проверить запрет PUBLIC CONNECT, обрыв после создания роли и
   восстановление журнала, две классификации и неизменность источника. Проверить запрет чтения
@@ -83,6 +86,8 @@ KRL-060 меняет набор значений, не принимает реш
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `POST E/clone` (панель).
 
 `internal/server/environment_clone_handlers.go:14–31` — форма;
 `internal/envclone/service.go:97–122` и `internal/envclone/service.go:446` — резерв и

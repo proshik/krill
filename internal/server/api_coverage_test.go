@@ -28,9 +28,8 @@ import (
 	"github.com/proshik/krill/internal/org"
 	"github.com/proshik/krill/internal/panel"
 	"github.com/proshik/krill/internal/testutil"
+	"github.com/proshik/krill/internal/testutil/apimatrix"
 )
-
-const coverageFile = "../../docs/internals/agent-api-coverage.md"
 
 type surfaceAction struct {
 	panel, rest, tool, cli, level, modes string
@@ -38,17 +37,9 @@ type surfaceAction struct {
 
 func readActions(t *testing.T) []surfaceAction {
 	t.Helper()
-	raw, err := os.ReadFile(coverageFile)
+	docs, err := apimatrix.Read(os.DirFS("../.."))
 	if err != nil {
 		t.Fatal(err)
-	}
-	text := string(raw)
-	refs := map[string]string{}
-	for _, ref := range regexp.MustCompile(`(?m)^\[(KRL-\d{3,})\]: (\S+)$`).FindAllStringSubmatch(text, -1) {
-		if refs[ref[1]] != "" {
-			t.Fatalf("duplicate task definition: %s", ref[1])
-		}
-		refs[ref[1]] = ref[2]
 	}
 	// Merged taskmoor cards keep status: backlog. Also check Acceptance, even
 	// in a source archive or a shallow CI checkout without merge history.
@@ -60,51 +51,56 @@ func readActions(t *testing.T) []surfaceAction {
 		}
 		merged = strings.Fields(string(out))
 	}
-	for _, match := range regexp.MustCompile(`\[(KRL-\d{3,})\]`).FindAllStringSubmatch(text, -1) {
-		if refs[match[1]] == "" {
-			t.Fatalf("missing task reference: %s", match[1])
-		}
-	}
-	cards := map[string]surfaceCard{}
-	for id, path := range refs {
-		card, err := readCard(id, path)
-		if err != nil {
-			t.Fatalf("%s (%s): %v", id, path, err)
-		}
-		card.merged = slices.Contains(merged, id)
-		cards[id] = card
-	}
 	var rows []surfaceAction
-	for i, line := range strings.Split(text, "\n") {
-		if !strings.HasPrefix(line, "|") || strings.HasPrefix(line, "|---") || strings.HasPrefix(line, "| Action |") {
-			continue
-		}
-		c := strings.Split(line, "|")
-		if len(c) != 10 {
-			t.Fatalf("%s:%d: expected eight columns", coverageFile, i+1)
-		}
-		for j := 1; j <= 8; j++ {
-			c[j] = strings.TrimSpace(c[j])
-			if c[j] == "" {
-				t.Fatalf("%s:%d: empty column %d (use — for absent)", coverageFile, i+1, j)
+	seen := map[string]bool{}
+	for _, doc := range docs {
+		text, coverageFile := doc.Text, doc.Path
+		refs := map[string]string{}
+		for _, ref := range regexp.MustCompile(`(?m)^\[(KRL-\d{3,})\]: (\S+)$`).FindAllStringSubmatch(text, -1) {
+			if seen[ref[1]] {
+				t.Fatalf("duplicate task definition: %s", ref[1])
 			}
-			if c[j] == "—" {
-				c[j] = ""
-			} else if j >= 2 && j <= 5 && (!strings.HasPrefix(c[j], "`") || !strings.HasSuffix(c[j], "`")) {
-				t.Fatalf("%s:%d: expected a backtick-quoted entry, got %q", coverageFile, i+1, c[j])
+			seen[ref[1]] = true
+			refs[ref[1]] = ref[2]
+		}
+		for _, match := range regexp.MustCompile(`\[(KRL-\d{3,})\]`).FindAllStringSubmatch(text, -1) {
+			if refs[match[1]] == "" {
+				t.Fatalf("missing task reference: %s", match[1])
 			}
 		}
-		a := surfaceAction{strings.Trim(c[2], "`"), strings.Trim(c[3], "`"), strings.Trim(c[4], "`"), strings.Trim(c[5], "`"), c[6], c[7]}
-		local := a.cli != "" && a.rest == "" && a.panel == ""
-		if !slices.Contains([]string{"S", "SF", "SFR", "F", "local"}, a.modes) || (a.modes == "local") != local ||
-			a.rest != "" && !api.Level(a.level).Valid() || a.rest == "" && (a.level != "" || a.tool != "") ||
-			c[1] == "" || a.panel+a.rest+a.cli == "" {
-			t.Fatalf("%s:%d: invalid action %s", coverageFile, i+1, c[1])
+		cards := map[string]surfaceCard{}
+		for id, path := range refs {
+			card, err := readCard(coverageFile, id, path)
+			if err != nil {
+				t.Fatalf("%s (%s): %v", id, path, err)
+			}
+			card.merged = slices.Contains(merged, id)
+			cards[id] = card
 		}
-		if err := a.boundary(c[8], cards); err != nil {
-			t.Fatalf("%s:%d: %s: %v", coverageFile, i+1, c[1], err)
+		for _, row := range doc.Rows {
+			c := row.Cells
+			for j := 1; j <= 8; j++ {
+				if c[j] == "" {
+					t.Fatalf("%s:%d: empty column %d (use — for absent)", coverageFile, row.Line, j)
+				}
+				if c[j] == "—" {
+					c[j] = ""
+				} else if j >= 2 && j <= 5 && (!strings.HasPrefix(c[j], "`") || !strings.HasSuffix(c[j], "`")) {
+					t.Fatalf("%s:%d: expected a backtick-quoted entry, got %q", coverageFile, row.Line, c[j])
+				}
+			}
+			a := surfaceAction{strings.Trim(c[2], "`"), strings.Trim(c[3], "`"), strings.Trim(c[4], "`"), strings.Trim(c[5], "`"), c[6], c[7]}
+			local := a.cli != "" && a.rest == "" && a.panel == ""
+			if !slices.Contains([]string{"S", "SF", "SFR", "F", "local"}, a.modes) || (a.modes == "local") != local ||
+				a.rest != "" && !api.Level(a.level).Valid() || a.rest == "" && (a.level != "" || a.tool != "") ||
+				c[1] == "" || a.panel+a.rest+a.cli == "" {
+				t.Fatalf("%s:%d: invalid action %s", coverageFile, row.Line, c[1])
+			}
+			if err := a.boundary(coverageFile, c[8], cards); err != nil {
+				t.Fatalf("%s:%d: %s: %v", coverageFile, row.Line, c[1], err)
+			}
+			rows = append(rows, a)
 		}
-		rows = append(rows, a)
 	}
 	return rows
 }
@@ -113,14 +109,17 @@ type surfaceCard struct {
 	ID, Status          string
 	Touches             []string
 	outstanding, merged bool
+	context             string
 }
 
-func readCard(id, path string) (surfaceCard, error) {
+func readCard(source, id, href string) (surfaceCard, error) {
 	var card surfaceCard
-	if !strings.HasPrefix(path, "../../tasks/"+id+"-") || strings.Count(path, "/") != 3 || !strings.HasSuffix(path, ".md") {
-		return card, fmt.Errorf("wrong task path %q", path)
+	prefix := strings.Repeat("../", strings.Count(source, "/")) + "tasks/"
+	name, ok := strings.CutPrefix(href, prefix)
+	if !ok || !strings.HasPrefix(name, id+"-") || strings.ContainsAny(name, `/\`) || !strings.HasSuffix(name, ".md") {
+		return card, fmt.Errorf("wrong task path %q", href)
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile("../../tasks/" + name)
 	if err != nil {
 		return card, err
 	}
@@ -131,6 +130,7 @@ func readCard(id, path string) (surfaceCard, error) {
 	if card.ID != id {
 		return card, fmt.Errorf("links to %s instead of %s", card.ID, id)
 	}
+	_, card.context, _ = strings.Cut(body, "## Context\n")
 	_, acceptance, _ := strings.Cut(body, "## Acceptance\n")
 	acceptance, _, _ = strings.Cut(acceptance, "\n## ")
 	card.outstanding = strings.Contains("\n"+acceptance, "\n- [ ] ")
@@ -139,7 +139,7 @@ func readCard(id, path string) (surfaceCard, error) {
 
 var gapOwner = regexp.MustCompile(`^Gap \[(KRL-\d{3,})\] \(([a-z_]+)\)$`)
 
-func (a surfaceAction) boundary(note string, cards map[string]surfaceCard) error {
+func (a surfaceAction) boundary(fragment, note string, cards map[string]surfaceCard) error {
 	kind, reason, _ := strings.Cut(note, ": ")
 	if strings.TrimSpace(reason) == "" {
 		return fmt.Errorf("missing reason for %q", kind)
@@ -162,10 +162,18 @@ func (a surfaceAction) boundary(note string, cards map[string]surfaceCard) error
 		if !ok || card.Status != "backlog" || !card.outstanding || card.merged {
 			return fmt.Errorf("%s must name an open task with outstanding acceptance", id)
 		}
-		for _, path := range []string{"docs/internals/agent-api-coverage.md", "internal/krillcli/cli/" + area + "*.go"} {
+		for _, path := range []string{fragment, "internal/krillcli/cli/" + area + "*.go"} {
 			if !slices.Contains(card.Touches, path) {
 				return fmt.Errorf("%s does not own %s", id, path)
 			}
+		}
+		if a.rest == "" {
+			for route := range strings.SplitSeq(a.panel, "`, `") {
+				if strings.Contains(card.context, "`"+route+"`") {
+					return nil
+				}
+			}
+			return fmt.Errorf("%s: no matching panel route in Context for %s", id, a.panel)
 		}
 		// For gaps in an existing remote API, check the operation as well
 		// as the declared scope, so swapping the entire owner cell fails.
@@ -227,43 +235,68 @@ func TestSurfaceDriftExamples(t *testing.T) {
 	}
 	partial := surfaceAction{panel: "POST /example"}
 	for _, note := range []string{"Covered: no clients", "Gap [KRL-999] (missing): missing client", "Exception: "} {
-		if partial.boundary(note, nil) == nil {
+		if partial.boundary("", note, nil) == nil {
 			t.Errorf("accepted %q", note)
 		}
 	}
-	if _, err := readCard("KRL-999", "../../tasks/KRL-999-missing.md"); !errors.Is(err, os.ErrNotExist) {
+	const index = "docs/internals/agent-api-coverage.md"
+	if _, err := readCard(index, "KRL-999", "../../tasks/KRL-999-missing.md"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing task: %v", err)
 	}
-	if card, err := readCard("KRL-070", "../../tasks/KRL-070-app-placement-api.md"); err != nil || card.outstanding {
+	if _, err := readCard("docs/internals/agent-api/apps.md", "KRL-070", "../../../tasks/nonexistent/../KRL-070-app-placement-api.md"); err == nil {
+		t.Error("accepted a noncanonical card link")
+	}
+	if card, err := readCard(index, "KRL-070", "../../tasks/KRL-070-app-placement-api.md"); err != nil || card.outstanding {
 		t.Errorf("expected completed placement acceptance even without git: %v", err)
 	}
 }
 
 func TestSurfaceGapOwner(t *testing.T) {
+	const fragment = "docs/internals/agent-api/link.md"
 	egress := surfaceAction{rest: "PUT /apps/{ref}/egress", tool: "krill_app_set_egress", level: "write"}
 	cards := map[string]surfaceCard{}
 	for id, area := range map[string]string{"KRL-101": "provision", "KRL-102": "link"} {
 		cards[id] = surfaceCard{ID: id, Status: "backlog", outstanding: true, Touches: []string{
-			"docs/internals/agent-api-coverage.md", "internal/krillcli/cli/" + area + "*.go",
+			fragment, "internal/krillcli/cli/" + area + "*.go",
 		}}
 	}
 	const owner = "Gap [KRL-102] (link): no CLI"
-	if err := egress.boundary(owner, cards); err != nil {
+	if err := egress.boundary(fragment, owner, cards); err != nil {
 		t.Fatal(err)
 	}
 	for note, want := range map[string]string{
 		"Gap [KRL-101] (link): no CLI":      "KRL-101 does not own internal/krillcli/cli/link*.go",
 		"Gap [KRL-101] (provision): no CLI": "expected link owner for PUT /apps/{ref}/egress",
 	} {
-		if err := egress.boundary(note, cards); err == nil || !strings.Contains(err.Error(), want) {
+		if err := egress.boundary(fragment, note, cards); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: expected %s, got %v", note, want, err)
 		}
+	}
+	const other = "docs/internals/agent-api/data.md"
+	if err := egress.boundary(other, owner, cards); err == nil || !strings.Contains(err.Error(), "does not own "+other) {
+		t.Errorf("wrong fragment accepted: %v", err)
 	}
 	card := cards["KRL-102"]
 	card.merged = true
 	cards[card.ID] = card
-	if egress.boundary(owner, cards) == nil {
+	if egress.boundary(fragment, owner, cards) == nil {
 		t.Error("accepted merged owner with outstanding acceptance")
+	}
+}
+
+func TestPanelGapOwner(t *testing.T) {
+	const fragment = "docs/internals/agent-api/domains.md"
+	const route = "POST A/domains/{domainID}/basic-auth"
+	action := surfaceAction{panel: route}
+	cards := map[string]surfaceCard{
+		"KRL-074": {Status: "backlog", outstanding: true, Touches: []string{fragment, "internal/krillcli/cli/domain_paths*.go"}, context: "`POST A/domains/{domainID}/exposure`"},
+		"KRL-075": {Status: "backlog", outstanding: true, Touches: []string{fragment, "internal/krillcli/cli/domain_protection*.go"}, context: "`" + route + "`"},
+	}
+	if err := action.boundary(fragment, "Gap [KRL-075] (domain_protection): panel only", cards); err != nil {
+		t.Fatal(err)
+	}
+	if err := action.boundary(fragment, "Gap [KRL-074] (domain_paths): panel only", cards); err == nil || !strings.Contains(err.Error(), "panel route") {
+		t.Errorf("wrong owner in the same fragment: %v", err)
 	}
 }
 
@@ -514,7 +547,8 @@ func checkREST(t *testing.T, h http.Handler, rows []surfaceAction, mode string, 
 			all.mount(method, "/apps/{ref}/"+suffix)
 		}
 	}
-	params := strings.NewReplacer("{deployID}", "1", "{backupID}", "1", "{kind}", "database", "{project}", "proj", "{env}", "prod", "{id}", "current", "{name}", "peer")
+	numericID := regexp.MustCompile(`\{[a-zA-Z]+ID\}`)
+	params := strings.NewReplacer("{kind}", "database", "{project}", "proj", "{env}", "prod", "{id}", "current", "{name}", "peer")
 	tokens, uses := map[string]string{}, map[string]int{}
 	probe := func(route, level string, status int, code string) {
 		t.Helper()
@@ -526,6 +560,7 @@ func checkREST(t *testing.T, h http.Handler, rows []surfaceAction, mode string, 
 		if method == "GET" && strings.HasSuffix(path, "/domain-settings") {
 			path += "?host=example.test"
 		}
+		path = numericID.ReplaceAllString(path, "1")
 		r := httptest.NewRequest(method, "/api/v1"+params.Replace(path), strings.NewReader(`{}`))
 		if level != "" {
 			r.Header.Set("Authorization", "Bearer "+tokens[level])

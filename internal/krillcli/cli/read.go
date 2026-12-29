@@ -41,7 +41,7 @@ func newAppsCmd() *cobra.Command {
 				return printJSON(apps)
 			}
 			if len(apps) == 0 {
-				fmt.Println("No applications. Create one in the Krill web UI.")
+				fmt.Println(noAppsHint)
 				return nil
 			}
 			fmt.Printf("%-6s %-38s %-11s %-9s %s\n", "ID", "PATH", "SOURCE", "STATUS", "IMAGE")
