@@ -2,11 +2,17 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/proshik/krill/internal/api"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/topology"
 )
@@ -170,6 +176,40 @@ func systemName(r *http.Request) string {
 	return strings.TrimSpace(r.FormValue("name"))
 }
 
+func (s *Server) panelGrouping(w http.ResponseWriter, r *http.Request, orgID, projectID, envID, systemID int64, change func(context.Context, *db.Queries) error) bool {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	err := s.draftTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		if err := api.LockGrouping(ctx, q, orgID, projectID, envID); err != nil {
+			return err
+		}
+		if systemID != 0 {
+			group, err := q.GetSystem(ctx, systemID)
+			if err != nil {
+				return err
+			}
+			if group.EnvironmentID != envID {
+				return pgx.ErrNoRows
+			}
+		}
+		return change(ctx, q)
+	})
+	var pg *pgconn.PgError
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, pgx.ErrNoRows):
+		http.NotFound(w, r)
+	case errors.As(err, &pg) && pg.Code == "23505":
+		s.flashErrT(w, r, "flash.err.system_exists")
+	default:
+		logFrom(r).Error("system change failed", "error_type", fmt.Sprintf("%T", err), "environment_id", envID, "system_id", systemID)
+		s.flashErrT(w, r, "flash.err.internal")
+	}
+	return false
+}
+
 // createSystem adds an empty system to the environment. Admin-only.
 func (s *Server) createSystem(w http.ResponseWriter, r *http.Request) {
 	o, p, e, ok := s.systemEnv(w, r)
@@ -181,10 +221,12 @@ func (s *Server) createSystem(w http.ResponseWriter, r *http.Request) {
 		s.flashErrT(w, r, "flash.err.system_name")
 		return
 	}
-	sy, err := s.q.CreateSystem(r.Context(), db.CreateSystemParams{EnvironmentID: e.ID, Name: name})
-	if err != nil {
-		logFrom(r).Info("createSystem: insert refused", "err", err, "environment_id", e.ID)
-		s.flashErrT(w, r, "flash.err.system_exists")
+	var sy db.System
+	if !s.panelGrouping(w, r, o.ID, p.ID, e.ID, 0, func(ctx context.Context, q *db.Queries) error {
+		var err error
+		sy, err = q.CreateSystem(ctx, db.CreateSystemParams{EnvironmentID: e.ID, Name: name})
+		return err
+	}) {
 		return
 	}
 	logFrom(r).Info("system created", "system_id", sy.ID, "environment_id", e.ID)
@@ -207,9 +249,9 @@ func (s *Server) renameSystem(w http.ResponseWriter, r *http.Request) {
 		s.flashErrT(w, r, "flash.err.system_name")
 		return
 	}
-	if err := s.q.RenameSystem(r.Context(), db.RenameSystemParams{ID: sy.ID, Name: name}); err != nil {
-		logFrom(r).Info("renameSystem: refused", "err", err, "system_id", sy.ID)
-		s.flashErrT(w, r, "flash.err.system_exists")
+	if !s.panelGrouping(w, r, o.ID, p.ID, e.ID, sy.ID, func(ctx context.Context, q *db.Queries) error {
+		return q.RenameSystem(ctx, db.RenameSystemParams{ID: sy.ID, Name: name})
+	}) {
 		return
 	}
 	logFrom(r).Info("system renamed", "system_id", sy.ID)
@@ -227,9 +269,9 @@ func (s *Server) deleteSystem(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.q.DeleteSystem(r.Context(), sy.ID); err != nil {
-		logFrom(r).Error("deleteSystem: delete failed", "err", err, "system_id", sy.ID)
-		s.flashErrT(w, r, "flash.err.internal")
+	if !s.panelGrouping(w, r, o.ID, p.ID, e.ID, sy.ID, func(ctx context.Context, q *db.Queries) error {
+		return q.DeleteSystem(ctx, sy.ID)
+	}) {
 		return
 	}
 	logFrom(r).Info("system deleted", "system_id", sy.ID, "environment_id", e.ID)
@@ -253,18 +295,19 @@ func (s *Server) addSystemApp(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	app, err := s.q.GetApplication(r.Context(), appID)
-	if err != nil || app.EnvironmentID != e.ID {
-		logFrom(r).Info("addSystemApp: app not in environment", "app_id", appID, "environment_id", e.ID)
-		http.NotFound(w, r)
+	if !s.panelGrouping(w, r, o.ID, p.ID, e.ID, sy.ID, func(ctx context.Context, q *db.Queries) error {
+		app, err := q.GetApplication(ctx, appID)
+		if err != nil {
+			return err
+		}
+		if app.EnvironmentID != e.ID {
+			return pgx.ErrNoRows
+		}
+		return q.SetAppSystem(ctx, db.SetAppSystemParams{ApplicationID: appID, SystemID: sy.ID})
+	}) {
 		return
 	}
-	if err := s.q.SetAppSystem(r.Context(), db.SetAppSystemParams{ApplicationID: app.ID, SystemID: sy.ID}); err != nil {
-		logFrom(r).Error("addSystemApp: save failed", "err", err, "app_id", app.ID, "system_id", sy.ID)
-		s.flashErrT(w, r, "flash.err.internal")
-		return
-	}
-	logFrom(r).Info("app added to system", "app_id", app.ID, "system_id", sy.ID)
+	logFrom(r).Info("app added to system", "app_id", appID, "system_id", sy.ID)
 	http.Redirect(w, r, envURL(o.ID, p.ID, e.ID), http.StatusSeeOther)
 }
 
@@ -283,23 +326,25 @@ func (s *Server) removeSystemApp(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	members, err := s.q.ListSystemMembersByEnvironment(r.Context(), e.ID)
-	if err != nil {
-		logFrom(r).Error("removeSystemApp: list members", "err", err)
-		s.flashErrT(w, r, "flash.err.internal")
-		return
-	}
-	member := false
-	for _, m := range members {
-		member = member || (m.ApplicationID == appID && m.SystemID == sy.ID)
-	}
-	if !member {
-		http.NotFound(w, r)
-		return
-	}
-	if err := s.q.RemoveAppFromSystem(r.Context(), appID); err != nil {
-		logFrom(r).Error("removeSystemApp: delete failed", "err", err, "app_id", appID)
-		s.flashErrT(w, r, "flash.err.internal")
+	if !s.panelGrouping(w, r, o.ID, p.ID, e.ID, sy.ID, func(ctx context.Context, q *db.Queries) error {
+		app, err := q.GetApplication(ctx, appID)
+		if err != nil {
+			return err
+		}
+		if app.EnvironmentID != e.ID {
+			return pgx.ErrNoRows
+		}
+		members, err := q.ListSystemMembersByEnvironment(ctx, e.ID)
+		if err != nil {
+			return err
+		}
+		for _, m := range members {
+			if m.ApplicationID == appID && m.SystemID == sy.ID {
+				return q.RemoveSystemMembership(ctx, db.RemoveSystemMembershipParams{ApplicationID: appID, SystemID: sy.ID})
+			}
+		}
+		return pgx.ErrNoRows
+	}) {
 		return
 	}
 	logFrom(r).Info("app removed from system", "app_id", appID, "system_id", sy.ID)

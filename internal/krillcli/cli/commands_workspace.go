@@ -9,6 +9,7 @@ func addWorkspaceCommands(root *cobra.Command) {
 		newAppsCmd(),
 		newWhoamiCmd(),
 	)
+	addSystemsCommands(root)
 }
 
 func addVersionCommands(root *cobra.Command) {
