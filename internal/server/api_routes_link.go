@@ -4,6 +4,7 @@ import "github.com/go-chi/chi/v5"
 
 func (s *Server) mountStockLink(r chi.Router) {
 	r.Get("/link", linkRead(s.apiSvc.LinkStatus))
+	r.Get("/link/inventory", linkRead(s.apiSvc.LinkInventory))
 	r.Get("/link/ingress", linkRead(s.apiSvc.LinkIngressStatus))
 	s.mountIngressCommands(r, "reserve", "release", "prepare", "start", "confirm", "return")
 	r.Get("/link/traffic", s.apiLinkTraffic)

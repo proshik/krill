@@ -15,7 +15,7 @@ not login, status or Deploy. See the [runbook](../agent-api.md#link-ingress-life
 | Action | Panel | REST | MCP | CLI | Access | Modes | Boundary |
 |---|---|---|---|---|---|---|---|
 | Role, peers, certificates, code metadata, client, destinations, grants | `GET O/link` | `GET /link` | `krill_link_status` | — | operator | S | Gap [KRL-102] (link): no CLI; codes are not recoverable. |
-| Session version, latency, uptime, service rows, effective destinations and grant candidates | `GET O/link` | — | — | — | — | S | Gap [KRL-100] (link_inventory): status and traffic are not session inventory. Private dial addresses excluded. |
+| Session version, latency, uptime, service rows, effective destinations and grant candidates | `GET O/link` | `GET /link/inventory` | `krill_link_inventory` | `link inventory` | operator | S | Covered: local session IDs, policy only, no dial addresses, service paths or counters. |
 | Change role and relay host | `POST O/link/role` | `PUT /link/role` | `krill_link_set_role` | — | operator | S | Gap [KRL-102] (link): CLI missing; may interrupt connections. |
 | Issue pairing code | `POST O/link/codes` | `POST /link/pairing-codes` | `krill_link_pairing_code` | — | operator | S | Gap [KRL-102] (link): protected CLI transfer. Never auto-retry or send the secret through a model. |
 | Pair client | `POST O/link/pair` | `POST /link/pair` | `krill_link_pair` | — | operator | S | Gap [KRL-102] (link): protected CLI transfer; API fixes link_host:443. |
@@ -35,5 +35,13 @@ not login, status or Deploy. See the [runbook](../agent-api.md#link-ingress-life
 | Confirm trial | — | `POST /link/ingress/confirm` | `krill_link_ingress_confirm` | `link ingress confirm` | operator | SF | Exception: no panel lifecycle; witness and deadline required. |
 | Return | — | `POST /link/ingress/return` | `krill_link_ingress_return` | `link ingress return` | operator | SFR | Exception: no panel lifecycle; no automatic next attempt. Release does not prove readiness. |
 
-[KRL-100]: ../../../tasks/KRL-100-link-session-inventory-api.md
+## Session inventory (KRL-100)
+
+`Service.LinkInventory` runs `requireLinkOperator` before Link or the rollback check.
+Only stock registers this read. `linkRead` sets `no-store`; MCP uses the carrying request's
+identity and returns JSON text. The CLI uses the same REST operation, not a sequence of
+status and traffic reads. A failed snapshot gives `unavailable`, not an empty inventory.
+Log only the failure category, not the database diagnostic.
+See [snapshot boundaries](../networking.md#session-inventory-krl-100).
+
 [KRL-102]: ../../../tasks/KRL-102-cli-link-controls.md

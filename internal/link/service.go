@@ -62,7 +62,7 @@ type Service struct {
 	// opMu serializes the operator's changes — role, pairing, forgetting and lists —
 	// so that a pairing that answers late cannot undo a role change or a
 	// Forget made meanwhile.
-	opMu        sync.Mutex
+	opMu        sync.RWMutex
 	mu          sync.Mutex // role transitions
 	role        atomic.Value
 	listener    *GatewayListener

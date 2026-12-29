@@ -1,6 +1,6 @@
 # Link sessions, pairing and egress
 
-Stock CLI supports `link traffic PEER` and `link ingress` commands, not status of
+Stock CLI supports `link inventory`, `link traffic PEER` and `link ingress`, not status of
 the Link instance, pairing, role, peer, destination, grant or app egress controls.
 Use a protected operator channel for credentials; never request a code through a model.
 
@@ -47,6 +47,22 @@ Use a protected operator channel for credentials; never request a code through a
    recorded Link; it is not a reachability check. Only deploy if requested and,
    for production, separately confirmed. After a deploy finishes, read
    `krill_app_link` again and verify connectivity from app behavior.
+
+For session diagnostics on stock Krill use `krill_link_inventory` with `{}`,
+`GET /api/v1/link/inventory` or `krill-cli --json link inventory`. Never ask for
+keys, connection addresses or a pairing code. Check `operator` and both live
+roles (org admin/owner and instance admin) even in an existing MCP session.
+A refusal is not a reason to try `provision` or switch ingress modes.
+
+- Check `requirements`, then `client.state` or the exact relay `peer_id` and
+  name. Only a connected session has `session_id` and `since`. Compare the ID
+  only on the same installation; restart the comparison after reconnect. Missing
+  version, latency, offers or manifest means unknown, not zero.
+- On the client compare saved services in the token's granted org with the
+  current `offered` list and `allowed` flags. `grant_candidates` gives owner
+  membership IDs, **not** the full `org_grants` to preserve. Verify revocation
+  on the client. The relay manifest can lag or be truncated; service IDs are
+  peer-local, never references to relay apps. Check application behavior separately.
 
 For relay traffic compare `krill_link_traffic` snapshots only for the same peer,
 filters and counter set. Neither a byte delta nor an open session proves delivery.
