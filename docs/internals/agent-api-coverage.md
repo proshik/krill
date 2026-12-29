@@ -83,10 +83,10 @@ precondition, so they cannot detect stale intent for the same key.
 | List tags; manage and bind registry or Git credentials | `GET A/tags`, `POST A/registry`, `POST A/git-credential`, `GET O/registries`, `POST O/registries`, `POST O/registries/{regID}/delete`, `GET O/git-credentials`, `POST O/git-credentials`, `POST O/git-credentials/{gcID}/delete` | — | — | — | — | S | Gap [KRL-092] (source_credentials): config shows registry name only. Never retrieve credentials. |
 | Save build arguments and secrets | `POST A/build` | — | — | — | — | S | Gap [KRL-072] (build_inputs): names only in config; local build flags do not persist. |
 | Auto-deploy settings and secret regeneration | `GET A/`, `POST A/autodeploy/enable`, `POST A/autodeploy/disable`, `POST A/autodeploy/regenerate` | — | — | — | — | S | Gap [KRL-073] (autodeploy): not incoming hook delivery or secret export. |
-| Deploy saved source or change image tag | `POST A/deploy` | `POST /apps/{ref}/deploy` | `krill_deploy` | `deploy=up` | write | S | Gap [KRL-103] (remote_deploy): CLI only calls this as part of local image delivery with a project and `docker` on `PATH`, even with both skip flags. Admission is not convergence. |
+| Deploy saved source or change image tag | `POST A/deploy` | `POST /apps/{ref}/deploy` | `krill_deploy` | `remote-deploy`, `deploy=up` | write | S | Covered: remote-deploy queues the saved source (cached Dockerfile or image, optional bare image tag); deploy/up is local image delivery. Admission is not convergence. |
 | Fixed image Deploy | — | `POST /apps/{ref}/deploy` | — | — | write | F | Exception: REST-only selected app, preloaded native tag, running environment preserved; no general deploy or dedicated CLI flow. |
 | Rebuild Dockerfile without cache | `POST A/rebuild` | `POST /apps/{ref}/rebuild` | `krill_rebuild` | `rebuild` | write | S | Exception: API refuses images. The panel hides the image button but a direct Rebuild POST re-pulls. |
-| Reload | `POST A/reload` | `POST /apps/{ref}/reload` | `krill_reload` | `reload` | write | S | Gap [KRL-103] (remote_deploy): missing or zero desired (including global) queues a deploy; CLI loses action and deployment ID. |
+| Reload | `POST A/reload` | `POST /apps/{ref}/reload` | `krill_reload` | `reload` | write | S | Covered: restart/ok without an ID or, for missing or zero desired (including global), deploy/running with the accepted deployment ID. |
 | Stop | `POST A/stop` | `POST /apps/{ref}/stop` | `krill_stop` | `stop` | write | S | Covered: cancels unapplied work, scales to zero or removes a global service. Failure can follow successful scale. |
 | Apply saved settings | `POST A/apply-settings` | `POST /apps/{ref}/apply-settings` | `krill_apply_settings` | `apply-settings` | write | S | Covered: pinned image, expected latest deployment ID. |
 | Roll back release | `POST A/deployments/{deployID}/rollback` | `POST /apps/{ref}/rollback` | `krill_rollback` | `rollback` | write | S | Covered: selected snapshot and expected latest ID; no data or route restore. |
@@ -270,5 +270,4 @@ provisioning, [KRL-015] real registry delivery and [KRL-012] database migration.
 [KRL-100]: ../../tasks/KRL-100-link-session-inventory-api.md
 [KRL-101]: ../../tasks/KRL-101-cli-provision.md
 [KRL-102]: ../../tasks/KRL-102-cli-link-controls.md
-[KRL-103]: ../../tasks/KRL-103-cli-remote-deploy.md
 [KRL-105]: ../../tasks/KRL-105-browser-free-acceptance.md

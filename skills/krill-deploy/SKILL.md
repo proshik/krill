@@ -57,7 +57,7 @@ and the config revision. Follow [Save runtime drafts](#save-runtime-drafts); do 
   add the UUID to check one run. Org backups are different.
 - In fixed ingress, single env edits remain drafts. Only the special **REST-only** Deploy
   can change the selected image tag; it preserves the running environment. Do not substitute
-  `krill_deploy` or local delivery. Reload, Rebuild and Stop are locked there.
+  `krill_deploy`, `remote-deploy` or local delivery. Reload, Rebuild and Stop are locked there.
   In return-only recovery, even whoami and login are absent:
   only operation lookup and return remain. Follow the [ingress procedure](#manage-installed-link-ingress)
   with an independently verified installation. With the API off, neither transport works.
@@ -167,7 +167,7 @@ Two things this branch does not change. **Rule 4 still applies** — building an
 
 Use the `krill-cli` command line when the krill MCP server is not connected, when more than one Krill installation is in play, or when the user names a particular one. `krill-cli` keeps one stored login (context) per installation, so it reaches any of them from the shell; `krill-cli context` lists them. On this path:
 
-- **Always pass `-c CONTEXT` and `--json`**, on every call: without `-c` the CLI acts on the stored current context (or the one `krill.yaml` pins), which may be another installation, and the human output is not a contract. With `--json` the read commands, `deployment --watch`, `rebuild`, `apply-settings`, `rollback`, `set-domain` and `backups run` print only JSON on stdout; `deploy`, `stop`, `reload` and `env set|rm` print a progress or confirmation line instead — rely on their exit code.
+- **Always pass `-c CONTEXT` and `--json`**, on every call: without `-c` the CLI acts on the stored current context (or the one `krill.yaml` pins), which may be another installation, and the human output is not a contract. With `--json` the read commands, `deployment --watch`, `remote-deploy`, `reload`, `rebuild`, `apply-settings`, `rollback`, `set-domain` and `backups run` print only JSON on stdout; `deploy`, `stop` and `env set|rm` print a progress or confirmation line instead — rely on their exit code.
 - **Leave `KRILL_TOKEN` and `KRILL_SERVER` out of the environment** (`env -u KRILL_TOKEN -u KRILL_SERVER krill-cli …` when they are set): `KRILL_SERVER` overrides the server of the context `-c` names — the stored token would go there — and `KRILL_TOKEN` replaces its credential, possibly with another organization's.
 - **Before every write, run `krill-cli -c CONTEXT --json whoami`** and check `instance.url`, the organization (`org_name`, `org_id`) and `can_write` against what the user means — the same check as with several MCP servers above. Use a unique path or a numeric ID verified in this context, and name the app in every write (`--app` for `deploy`) rather than relying on `krill.yaml`. A missing `instance` means a Krill older than these commands: `config`, `domains`, `backups` and the log window and wait options exit `2` there.
 - **Never put a token on the command line** — not as an argument, not in a `KRILL_TOKEN=…` prefix you type. If a context is missing or its token is rejected (exit `6`), ask the user to run `krill-cli login --server URL --name NAME` themselves; it reads the token from stdin.
@@ -186,11 +186,11 @@ Use the `krill-cli` command line when the krill MCP server is not connected, whe
 | `krill_domain_status` | `domains APP` |
 | `krill_domain_settings` | `domain-settings APP HOST` |
 | `krill_set_domain` | `set-domain APP HOST SETTING true\|false --expected-revision REV` — check `label_sync` even on exit 0 |
-| `krill_deploy` | `image` apps only: `deploy --app APP` builds locally (see above); an existing tag without a build: `deploy --app APP --skip-build --skip-push --tag TAG`, in the app's repository. Always pass `--app`: without it the app comes from `krill.yaml`, which may name another app on that installation. A normal (cached) build of a `dockerfile` app has no CLI command — use MCP or REST |
+| `krill_deploy` | `remote-deploy APP [--tag TAG]` queues the saved image or a cached Dockerfile build. Pass a bare tag only for an image app. No project, local Git, Docker or push. For local changes use `deploy --app APP` (alias `up`) in the app's repository instead. |
 | `krill_rebuild` | `rebuild APP [--watch]` — the **no-cache** build, `dockerfile` apps only |
 | `krill_apply_settings` | `apply-settings APP --expected-latest-deployment-id ID` |
 | `krill_rollback` | `rollback APP DEPLOYMENT_ID --expected-latest-deployment-id ID` — `DEPLOYMENT_ID` is the historical target; follow the new ID with `deployment ID --watch` |
-| `krill_reload` | `reload APP` can deploy a stopped app but does not report the action or ID. If an exact receipt matters, submit via MCP or REST instead. After CLI use, inspect history and status; the newest deployment alone does not identify your request. Never resubmit just to obtain an ID. |
+| `krill_reload` | `reload APP` returns `restart`/`ok` with no ID for a restart request, or `deploy`/`running` with a `deployment_id` for a missing service or zero desired tasks. Confirm permission for a full deploy before calling. |
 | `krill_stop` | `stop APP` |
 | `krill_set_env` | legacy single edit; `env rm KEY APP` for removal. For values use `env batch` in stock; in fixed use Variables or the [single-key procedure](#fixed-single-key). |
 | `krill_batch_env` | `env batch APP` — REST body on protected stdin, including `expected_revision` |
@@ -199,11 +199,25 @@ Use the `krill-cli` command line when the krill MCP server is not connected, whe
 | `krill_backup_now` | `backups run KIND ID [--wait]` — `--wait` follows this run and compares `last_run_at` with `started_at` for you |
 | `krill_create_*`, `krill_add_domain`, `krill_link_database` | none — provisioning is MCP or REST only |
 
+Omit `--tag` to keep the saved source. Pass an explicit, nonempty `APP` to both
+commands. `remote-deploy APP --tag ""` and `reload ""` exit 2 before any request;
+`reload` without an argument uses the project target instead.
+
+For `remote-deploy` and `reload`, exit 0 confirms a request, not readiness. Follow the
+returned `deployment_id` with `deployment ID --watch` in the same context. `settling`
+is still running. For a restart, check `status APP` directly. After a lost or invalid
+reply or HTTP 500 (exit 4), inspect `deployments APP` and `status APP` in the same
+context; the newest ID may belong to someone else. Never resubmit to recover an ID.
+On `503 unavailable` respect `Retry-After` and recheck before deciding. A proxy's
+HTML 503 after submission leaves the outcome unknown (exit 4), not a safe retry.
+The stock-only `GET /backups` check before `remote-deploy` is not a lock.
+Avoid ingress transitions and proxies that split the two requests.
+
 Read the exit code, not the prose:
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `0` | command succeeded; `apply-settings` and `rollback` only queued a deployment | follow the returned deployment ID for either release action |
+| `0` | `remote-deploy`, deploying `reload`, `apply-settings` and `rollback` only queued a deployment | follow the returned ID and verify the app separately |
 | `1` | the deployment or this backup run failed (or an unexpected error) | read the log tail it printed and stop — rule 2 |
 | `2` | arguments, a missing app, or a Krill too old for the command (the message says "Update Krill") | fix the call; for "too old", tell the user and fall back to what the old server has — do not guess the answer |
 | `3` | write conflict: work in flight, a changed domain or deployment, or a refused action | inspect the conflict and current state; do not resend with a fresh revision or ID |

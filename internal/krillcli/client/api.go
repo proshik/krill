@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -236,9 +238,151 @@ func (c *Client) Rebuild(ctx context.Context, ref string) (Accepted, error) {
 	return out, err
 }
 
-// Reload restarts the running tasks in place.
-func (c *Client) Reload(ctx context.Context, ref string) error {
-	return c.doApp(ctx, http.MethodPost, ref, "reload", nil, map[string]string{}, nil)
+var ErrSubmissionUnknown = errors.New("outcome unknown; use the same context and server to check `krill-cli deployments APP` and `krill-cli status APP` before considering another request")
+
+// RemoteDeploy submits once, unlike local image delivery which can wait and retry.
+func (c *Client) RemoteDeploy(ctx context.Context, ref, tag string) (Accepted, error) {
+	path, err := c.appPath(ctx, ref, "deploy")
+	if err != nil {
+		return Accepted{}, err
+	}
+	if err := c.requireStock(ctx); err != nil {
+		return Accepted{}, err
+	}
+	body := map[string]string{}
+	if tag != "" {
+		body["tag"] = tag
+	}
+	var out Accepted
+	if err := c.lifecycleRequest(ctx, path, body, &out); err != nil {
+		return Accepted{}, err
+	}
+	if out.Status != "running" || out.DeploymentID <= 0 {
+		return Accepted{}, ErrSubmissionUnknown
+	}
+	return out, nil
+}
+
+// Fixed ingress gives the same POST and receipt a different meaning. The
+// backups read is stock-only, needs no operator grant and resolves no target.
+// It cannot fence a gateway switch between the two requests.
+func (c *Client) requireStock(ctx context.Context) error {
+	var backups []BackupInfo
+	err := c.lifecycleRequest(ctx, "/api/v1/backups", nil, &backups)
+	if ae, ok := errors.AsType[*APIError](err); ok {
+		return fmt.Errorf("cannot verify stock Krill (check fixed ingress and routing); deploy not sent: %w", ae)
+	}
+	unverified := &UsageError{Err: errors.New("cannot verify stock Krill; deploy not sent")}
+	if err != nil || backups == nil {
+		return unverified
+	}
+	for _, b := range backups {
+		if b.ID <= 0 || b.Kind == "" {
+			return unverified
+		}
+	}
+	return nil
+}
+
+func (c *Client) Reload(ctx context.Context, ref string) (ReloadResult, error) {
+	path, err := c.appPath(ctx, ref, "reload")
+	if err != nil {
+		return ReloadResult{}, err
+	}
+	// A restart must omit deployment_id, not send a zero placeholder.
+	var out struct {
+		Action       string `json:"action"`
+		Status       string `json:"status"`
+		DeploymentID *int64 `json:"deployment_id"`
+	}
+	if err := c.lifecycleRequest(ctx, path, map[string]string{}, &out); err != nil {
+		return ReloadResult{}, err
+	}
+	result := ReloadResult{Action: out.Action, Status: out.Status}
+	switch {
+	case out.Action == "restart" && out.Status == "ok" && out.DeploymentID == nil:
+		return result, nil
+	case out.Action == "deploy" && out.Status == "running" && out.DeploymentID != nil && *out.DeploymentID > 0:
+		result.DeploymentID = *out.DeploymentID
+		return result, nil
+	default:
+		return ReloadResult{}, ErrSubmissionUnknown
+	}
+}
+
+func (c *Client) lifecycleRequest(ctx context.Context, path string, body map[string]string, out any) error {
+	method, limit := http.MethodGet, 4<<20
+	var reader io.Reader
+	if body != nil {
+		method, limit = http.MethodPost, maxErrBody
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := c.newRequest(ctx, method, path, reader)
+	if err != nil {
+		return &UsageError{Err: errors.New("invalid request URL")}
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		req.Header.Set("Cache-Control", "no-cache")
+	}
+	res, err := c.hc.Do(req)
+	if err != nil {
+		return ErrSubmissionUnknown
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		e := lifecycleError(res)
+		// A proxy can return its own 503 after a restart has reached Swarm.
+		unavailable := e.HTTPStatus == http.StatusServiceUnavailable && e.Code == "unavailable"
+		if body != nil && (e.HTTPStatus < 400 || e.HTTPStatus >= 500 && !unavailable) {
+			return fmt.Errorf("%s: %w", e.Message, ErrSubmissionUnknown)
+		}
+		return e
+	}
+	// Decode only after EOF: a valid JSON prefix can still be a cut response.
+	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
+	if err != nil || len(data) > limit {
+		return ErrSubmissionUnknown
+	}
+	if body == nil {
+		return json.Unmarshal(data, out)
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	if !receiptObject(data, false) || d.Decode(out) != nil {
+		return ErrSubmissionUnknown
+	}
+	return nil
+}
+
+func lifecycleError(res *http.Response) *APIError {
+	// Even an apparent JSON error envelope can come from a proxy.
+	e := parseAPIError(res)
+	switch e.Code {
+	case "invalid", "unauthorized", "forbidden", "not_found", "conflict", "ingress_gateway_locked", "rate_limited", "internal", "unavailable":
+	default:
+		e.Code = "http_" + strconv.Itoa(e.HTTPStatus)
+	}
+	e.RequestID = ""
+	e.Message = fmt.Sprintf("HTTP %d %s", e.HTTPStatus, http.StatusText(e.HTTPStatus))
+	if e.HTTPStatus == 400 {
+		e.Message += "; check the numeric application id or exact path and use a bare tag only for image apps"
+	}
+	if values := res.Header.Values("Retry-After"); !e.retryAfterSet && len(values) == 1 {
+		if at, err := http.ParseTime(values[0]); err == nil {
+			e.RetryAfter = max(0, at.Sub(time.Now().Truncate(time.Second)))
+			e.retryAfterSet = true
+		}
+	}
+	if e.retryAfterSet {
+		e.Message += fmt.Sprintf(" (Retry-After: %d)", e.RetryAfter/time.Second)
+	}
+	return e
 }
 
 // Stop scales the application to zero replicas. Deploy brings it back.

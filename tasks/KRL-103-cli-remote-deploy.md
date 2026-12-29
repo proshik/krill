@@ -35,16 +35,16 @@ created: "2026-12-28"
 
 ## Acceptance
 
-- [ ] WHEN явно выбрано приложение вне проекта без Docker и Git THEN отдельный режим CLI
+- [x] WHEN явно выбрано приложение вне проекта без Docker и Git THEN отдельный режим CLI
       запускает сохранённый источник, включая Dockerfile с кешем или image без смены тега.
       Необязательный tag только для image, без вычисления из Git, push или смены репозитория.
-- [ ] WHEN сервер отвечает на Reload THEN CLI различает `action:restart` и `action:deploy`,
+- [x] WHEN сервер отвечает на Reload THEN CLI различает `action:restart` и `action:deploy`,
       сохраняет ID последнего и не заявляет, что приложение уже запущено. Результаты
       доступны в JSON; принятое задание можно проследить до итога, включая settling.
-- [ ] WHEN недостаточны уровень write и живая роль admin/owner, цель чужая, очередь занята
+- [x] WHEN недостаточны уровень write и живая роль admin/owner, цель чужая, очередь занята
       или ответ потерян THEN CLI различает отказ в доступе, 404, 409, 503 с Retry-After и
       неизвестный исход; не повторяет неоднозначный POST и не обходит ограничения ingress.
-- [ ] WHEN сравниваются обычные Deploy и Reload через REST, MCP и CLI THEN совпадают
+- [x] WHEN сравниваются обычные Deploy и Reload через REST, MCP и CLI THEN совпадают
       эффекты, идентификаторы соответствуют своим попыткам; тесты, руководства, матрица,
       internals и `skills/krill-deploy/SKILL.md` различают два режима доставки.
 
@@ -68,3 +68,13 @@ created: "2026-12-28"
 — серверные варианты. `internal/krillcli/client/api.go:224–225` отбрасывает ответ,
 `internal/krillcli/cli/write.go:34–56` печатает один исход. База `78e56cb`; живой прогон
 не выполнялся.
+
+## Verification notes
+
+The stock-only backups read is a preflight check, not an atomic mode fence.
+The Deploy and Reload submissions and the stock probe report `Retry-After` on
+503. One earlier compatibility check is outside this task: for a path such as
+`' Team/prod/web'`, `SupportsExactRefs` (`internal/krillcli/client/compat.go:38`)
+discards `Retry-After` if `whoami` itself returns 503. Verified for both commands:
+no POST is sent. Keep the shared KRL-106 check rather than bypassing it or
+duplicating its routing logic here.
