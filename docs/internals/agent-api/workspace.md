@@ -14,8 +14,12 @@ Authentication is per request. `whoami` is scoped to the bearer and reports live
 | Issue temporary password or transfer ownership | `POST O/members`, `POST O/members/{mID}/role` | — | — | — | — | S | Exception: human account bootstrap and privilege transfer. |
 | List and revoke own tokens | `GET O/api-tokens`, `POST O/api-tokens/{tokenID}/delete` | — | — | — | — | S | Gap [KRL-091] (token_controls): removing a CLI context does not revoke. |
 | Mint token | `POST O/api-tokens` | — | — | — | — | S | Exception: no bearer minting its successor. |
-| Dashboard, search, project and environment catalog, counts | `GET O/`, `GET O/search`, `GET P`, `GET E`, `GET E/statuses` | — | — | — | — | SF | Gap [KRL-087] (workspace): app paths omit empty environments. |
-| Project creation and rename, environment creation and settings | `POST O/projects`, `POST P/rename`, `POST P/environments`, `GET E/settings` | — | — | — | — | S | Gap [KRL-087] (workspace): workspace management. |
+| Fixed panel dashboard, search and resource navigation | `GET O/`, `GET O/search`, `GET P`, `GET E`, `GET E/statuses` | — | — | — | — | F | Exception: restricted cookie panel is not the stock workspace API. |
+| Workspace catalog, stored statuses and counts | `GET O/`, `GET P`, `GET E`, `GET E/statuses` | `GET /workspace` | `krill_workspace` | `workspace` | read | S | Covered: project filter and empty parents, no live placement or settings. |
+| Search workspace resource names | `GET O/search` | `GET /workspace/search` | `krill_workspace_search` | `workspace-search` | read | S | Covered: literal names, no panel actions or links. |
+| Create project | `POST O/projects` | `POST /projects` | `krill_create_project` | `create-project` | operator | S | Covered: optional description, exact repeat reuses ID. |
+| Create environment | `POST P/environments` | `POST /projects/{projectID}/environments` | `krill_create_environment` | `create-environment` | operator | S | Covered: stable parent ID and project revision. |
+| Rename project | `POST P/rename` | `POST /projects/{projectID}/rename` | `krill_rename_project` | `rename-project` | operator | S | Covered: expected revision; retains slug, ID and description. |
 | Clone environment, inspect missing settings and classify env keys | `POST E/clone`, `GET E/settings`, `POST A/env` | — | — | — | — | S | Gap [KRL-088] (env_clone): literal edits do not set clone policy. |
 | Delete project, environment or app | `POST P/delete`, `POST E/delete`, `POST A/delete` | — | — | — | — | S | Exception: cascading teardown can destroy services, data, keys and schedules. |
 | Environment schema | `GET E` | `GET /environments/{environmentID}/schema` | `krill_environment_schema` | `environment-schema` | read | S | Covered: tenant dependencies and placement, without addresses or data values. |
@@ -28,8 +32,33 @@ Authentication is per request. `whoami` is scoped to the bearer and reports live
 | Move app between systems | `POST E/systems/{systemID}/apps` | `POST /systems/move` | `krill_move_system_app` | `move-system-app` | operator | S | Covered: explicit source and destination. |
 | Delete system | `POST E/systems/{systemID}/delete` | `POST /systems/delete` | `krill_delete_system` | `delete-system` | operator | S | Covered: confirmation and revision; does not delete apps or resources. |
 
-[KRL-087]: ../../../tasks/KRL-087-workspace-catalog-api.md
-[KRL-088]: ../../../tasks/KRL-088-environment-clone-api.md
+## Workspace catalog (KRL-087)
+
+The token supplies the org; all four recognized levels read with live membership.
+Only `operator` with both live org admin/owner and instance admin may perform the
+three workspace writes. Existing and new tokens have identical access without
+reissue. No changes to cookie RBAC, token issuance, or the KRL-079 and KRL-089 gates.
+The environment Settings page remains panel-only; the KRL-088 row tracks cloning
+and classification, not workspace metadata. Fixed and return-only do not mount
+these operations; the stock gateway writer fence covers all three writes.
+
+`WorkspaceCatalog` and `WorkspaceSearch` each read a tenant-constrained statement
+snapshot. A missing supplied project is distinct from an existing empty project.
+Count and search a logical database or bucket only if both its environment and
+its database server are in the org. Search by visible name only, not technical
+names or descriptions. `database_server` is an org database instance, not a node.
+
+Project metadata revisions include the row version and ID/name, not child state.
+API writes take the gateway fence, live grant, org row and then project row as
+needed. Panel project creation and rename take the same org row lock in the write
+statement. `FOR NO KEY UPDATE` remains compatible with FK checks in environment
+and clone writes. A concurrent insert can win the slug constraint; read its row
+in a new statement in `READ COMMITTED` before deciding replay versus conflict.
+Only IDs select write targets, and parent revision is checked after waiting.
+Descriptions are saved but not returned or logged. Write input is capped at 64 KiB;
+receipts have a separate 1 MiB bound because they include current path segments.
+If a legacy name would exceed it, the transaction refuses the write before commit.
+See the [workspace guide](../../guides/agent-api/workspace.md#discover-and-change-the-workspace).
 
 ## Systems and topology
 
@@ -48,5 +77,7 @@ without a matching in-scope logical database does not fall back to a server edge
 Only already visible application and resource IDs, the target type and `detected` are
 returned for dependencies. `actual.known` is independent of `desired`. See
 [cluster internals](../cluster.md#systems) and the [workspace guide](../../guides/agent-api/workspace.md#systems-and-topology).
+
+[KRL-088]: ../../../tasks/KRL-088-environment-clone-api.md
 [KRL-090]: ../../../tasks/KRL-090-org-members-api.md
 [KRL-091]: ../../../tasks/KRL-091-own-token-controls-api.md

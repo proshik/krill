@@ -8,6 +8,11 @@ func addWorkspaceCommands(root *cobra.Command) {
 		newContextCmd(),
 		newAppsCmd(),
 		newWhoamiCmd(),
+		workspaceReadCommand(false),
+		workspaceReadCommand(true),
+		workspaceWriteCommand("create-project NAME", "Create a project in the token's organization", "project"),
+		workspaceWriteCommand("create-environment PROJECT_ID NAME", "Create an empty environment", "environment"),
+		workspaceWriteCommand("rename-project PROJECT_ID NAME", "Rename a project without changing its slug", "rename"),
 	)
 	addSystemsCommands(root)
 }

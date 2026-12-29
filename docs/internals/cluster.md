@@ -78,6 +78,10 @@ See [workspace access and modes](agent-api/workspace.md#systems-and-topology).
 
 Projects shows operators a read-only cluster table with one link to Nodes. A stale sample or missing capacity shows a dash instead of the affected percentage; a measured zero stays `0%`. On Monitoring, changing range cancels the previous fetch. Keep the node buttons when the list is unchanged so a poll does not steal focus. On history restore, remount from the pressed range and node buttons, not a serialized mounted flag.
 
+The [stock workspace catalog](agent-api/workspace.md#workspace-catalog-krl-087) is
+separate from the Projects panel and the organization topology: it reports stored
+app status counts, never nodes, live observations or placement, even for an operator.
+
 The [operator API](agent-api/monitoring.md) reads the same samples, not the panel cache.
 `metrics.Freshness` and `metrics.BucketCount` are shared with the panel. For a node or service
 group, sum the latest fresh value per `(node, component)` for the snapshot and sum **per-component
