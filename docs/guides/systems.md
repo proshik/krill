@@ -23,3 +23,5 @@ environment values. Apps in no system are in the group **not in a system**.
 A system owns nothing. Removing one makes its apps ungrouped; no app, deployment, link,
 database, bucket or server changes. Members of the organization see the systems; owners and
 admins manage them. Cloning an environment does not copy its systems.
+
+To inspect or manage groups without the panel, see [systems and topology in the Agent API](agent-api/workspace.md#systems-and-topology). Unlike adding from the panel, the API requires a separate explicit move from another system. It uses the environment's grouping revision and requires confirmation before deleting a group.

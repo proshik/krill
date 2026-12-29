@@ -51,6 +51,29 @@ The environment canvas uses 320px cards, a 136px row step, 800px two-column fram
 
 Search links to the canvas group by `#system-<ID>`. When history restores the same URL without that fragment, refit the tall canvas after removing the old selection. Empty systems still have groups. With no cards, `canvasFor` omits node filters from both the page and `CanvasRefresh`; sending counts without their `cn-*` targets breaks a full OOB refresh. Both renders retain clone notices, but only editors can follow them to environment settings.
 
+### Stock systems API (KRL-089)
+
+`AgentSystems` returns a single snapshot of groups (including empty groups),
+application IDs and membership. The revision is a digest of that canonical view,
+not a Swarm state or a credential. `ChangeSystems` checks the live token and both
+roles after the gateway wait, locks the project and environment before application
+rows, checks expiry after waits, and compares the revision before writing. Panel
+writes keep cookie/RBAC and their existing behavior, but take the same database
+locks; removal addresses the actual `(application_id, system_id)` pair. Group
+deletion uses only the membership cascade. Application inserts and deletion serialize
+with the environment and application row locks respectively.
+
+`AgentTopology` builds separate arrays in a single tenant-scoped SQL snapshot.
+The Go projection builds modeled and detected edges before returning an allowlisted
+DTO; the API does not serialize the panel graph with its domain or hostname labels.
+DSN detection matches connection URI host, port and database path, not substrings
+or query values. PostgreSQL URIs without an exact in-scope database produce no
+server fallback. Only selected services are observed. Actual uses current `running`
+tasks, regardless of their desired state; a timeout, unavailable source or truncated
+history leaves `actual.known` false. Desired constraints are separate. A server pin
+retains an opaque `desired.target` even if live resolution to `desired.nodes` fails.
+See [workspace access and modes](agent-api/workspace.md#systems-and-topology).
+
 ## Monitoring
 
 Projects shows operators a read-only cluster table with one link to Nodes. A stale sample or missing capacity shows a dash instead of the affected percentage; a measured zero stays `0%`. On Monitoring, changing range cancels the previous fetch. Keep the node buttons when the list is unchanged so a poll does not steal focus. On history restore, remount from the pressed range and node buttons, not a serialized mounted flag.

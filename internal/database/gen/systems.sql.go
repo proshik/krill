@@ -9,6 +9,101 @@ import (
 	"context"
 )
 
+const agentSystems = `-- name: AgentSystems :one
+WITH scope AS (
+    SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id
+    WHERE e.id = $1 AND p.organization_id = $2
+), apps AS (
+    SELECT a.id FROM applications a JOIN scope e ON e.id = a.environment_id
+), groups AS (
+    SELECT s.id, s.name, coalesce(jsonb_agg(a.id ORDER BY a.id) FILTER (WHERE a.id IS NOT NULL), '[]') AS app_ids
+    FROM systems s JOIN scope e ON e.id = s.environment_id
+    LEFT JOIN system_members m ON m.system_id = s.id LEFT JOIN apps a ON a.id = m.application_id
+    GROUP BY s.id, s.name
+)
+SELECT jsonb_build_object(
+    'environment_id', scope.id,
+    'groups', coalesce((SELECT jsonb_agg(to_jsonb(groups) ORDER BY id) FROM groups), '[]'),
+    'application_ids', coalesce((SELECT jsonb_agg(id ORDER BY id) FROM apps), '[]')
+)::jsonb AS snapshot FROM scope
+`
+
+type AgentSystemsParams struct {
+	EnvironmentID int64 `json:"environment_id"`
+	OrgID         int64 `json:"org_id"`
+}
+
+func (q *Queries) AgentSystems(ctx context.Context, arg AgentSystemsParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, agentSystems, arg.EnvironmentID, arg.OrgID)
+	var snapshot []byte
+	err := row.Scan(&snapshot)
+	return snapshot, err
+}
+
+const agentTopology = `-- name: AgentTopology :one
+WITH scope_projects AS (
+    SELECT p.id, p.name FROM projects p WHERE p.organization_id = $3
+    AND ($2::bigint = 0 OR p.id = $2)
+), scope_envs AS (
+    SELECT e.id, e.name, e.project_id FROM environments e JOIN scope_projects p ON p.id = e.project_id
+    WHERE $1::bigint = 0 OR e.id = $1
+), apps AS (
+    SELECT a.id, a.environment_id, a.name, a.env_text, a.placement_mode, a.placement_nodes
+    FROM applications a JOIN scope_envs e ON e.id = a.environment_id
+), servers AS (
+    SELECT d.id, d.name, d.app_name, d.engine, d.node_hostname FROM db_instances d WHERE d.organization_id = $3
+), databases AS (
+    SELECT l.id, l.name, l.db_name, l.environment_id, l.instance_id FROM logical_databases l
+    JOIN scope_envs e ON e.id = l.environment_id JOIN servers s ON s.id = l.instance_id
+), buckets AS (
+    SELECT b.id, b.name, b.environment_id, b.instance_id FROM s3_buckets b
+    JOIN scope_envs e ON e.id = b.environment_id JOIN servers s ON s.id = b.instance_id
+), groups AS (
+    SELECT s.id, s.name, s.environment_id,
+           coalesce(jsonb_agg(a.id ORDER BY a.id) FILTER (WHERE a.id IS NOT NULL), '[]') AS app_ids
+    FROM systems s JOIN scope_envs e ON e.id = s.environment_id
+    LEFT JOIN system_members m ON m.system_id = s.id
+    LEFT JOIN apps a ON a.id = m.application_id AND a.environment_id = s.environment_id
+    GROUP BY s.id, s.name, s.environment_id
+), db_links AS (
+    SELECT l.application_id, l.logical_database_id, l.instance_id
+    FROM app_db_links l JOIN apps a ON a.id = l.application_id
+    LEFT JOIN databases d ON d.id = l.logical_database_id
+    LEFT JOIN servers s ON s.id = l.instance_id
+    WHERE d.id IS NOT NULL OR (l.logical_database_id IS NULL AND s.id IS NOT NULL)
+), bucket_links AS (
+    SELECT l.application_id, l.bucket_id FROM app_bucket_links l
+    JOIN apps a ON a.id = l.application_id JOIN buckets b ON b.id = l.bucket_id
+)
+SELECT jsonb_build_object(
+    'projects', coalesce((SELECT jsonb_agg(to_jsonb(p) ORDER BY p.id) FROM scope_projects p
+                         WHERE $1 = 0 OR EXISTS (SELECT 1 FROM scope_envs e WHERE e.project_id = p.id)), '[]'),
+    'environments', coalesce((SELECT jsonb_agg(to_jsonb(e) ORDER BY e.id) FROM scope_envs e), '[]'),
+    'applications', coalesce((SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id) FROM apps a), '[]'),
+    'groups', coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY g.id) FROM groups g), '[]'),
+    'servers', coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM servers s), '[]'),
+    'databases', coalesce((SELECT jsonb_agg(to_jsonb(d) ORDER BY d.id) FROM databases d), '[]'),
+    'buckets', coalesce((SELECT jsonb_agg(to_jsonb(b) ORDER BY b.id) FROM buckets b), '[]'),
+    'db_links', coalesce((SELECT jsonb_agg(to_jsonb(l) ORDER BY l.application_id, l.logical_database_id, l.instance_id) FROM db_links l), '[]'),
+    'bucket_links', coalesce((SELECT jsonb_agg(to_jsonb(l) ORDER BY l.application_id, l.bucket_id) FROM bucket_links l), '[]')
+)::jsonb AS snapshot
+WHERE ($2 = 0 OR EXISTS (SELECT 1 FROM scope_projects))
+  AND ($1 = 0 OR EXISTS (SELECT 1 FROM scope_envs))
+`
+
+type AgentTopologyParams struct {
+	EnvironmentFilter interface{} `json:"environment_filter"`
+	ProjectFilter     interface{} `json:"project_filter"`
+	OrgID             int64       `json:"org_id"`
+}
+
+func (q *Queries) AgentTopology(ctx context.Context, arg AgentTopologyParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, agentTopology, arg.EnvironmentFilter, arg.ProjectFilter, arg.OrgID)
+	var snapshot []byte
+	err := row.Scan(&snapshot)
+	return snapshot, err
+}
+
 const countResourcesByInstance = `-- name: CountResourcesByInstance :one
 SELECT (SELECT count(*) FROM logical_databases ld WHERE ld.instance_id = $1)
      + (SELECT count(*) FROM s3_buckets b WHERE b.instance_id = $1) AS total
@@ -124,12 +219,84 @@ func (q *Queries) ListSystemsByEnvironment(ctx context.Context, environmentID in
 	return items, nil
 }
 
+const lockSystemApplications = `-- name: LockSystemApplications :many
+SELECT id FROM applications WHERE environment_id = $1 ORDER BY id FOR SHARE
+`
+
+func (q *Queries) LockSystemApplications(ctx context.Context, environmentID int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, lockSystemApplications, environmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockSystemEnvironment = `-- name: LockSystemEnvironment :one
+SELECT id FROM environments WHERE id = $1 AND project_id = $2 FOR UPDATE
+`
+
+type LockSystemEnvironmentParams struct {
+	EnvironmentID int64 `json:"environment_id"`
+	ProjectID     int64 `json:"project_id"`
+}
+
+func (q *Queries) LockSystemEnvironment(ctx context.Context, arg LockSystemEnvironmentParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockSystemEnvironment, arg.EnvironmentID, arg.ProjectID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockSystemProject = `-- name: LockSystemProject :one
+SELECT p.id FROM projects p JOIN environments e ON e.project_id = p.id
+WHERE p.organization_id = $1 AND e.id = $2
+FOR SHARE OF p
+`
+
+type LockSystemProjectParams struct {
+	OrgID         int64 `json:"org_id"`
+	EnvironmentID int64 `json:"environment_id"`
+}
+
+func (q *Queries) LockSystemProject(ctx context.Context, arg LockSystemProjectParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockSystemProject, arg.OrgID, arg.EnvironmentID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const removeAppFromSystem = `-- name: RemoveAppFromSystem :exec
 DELETE FROM system_members WHERE application_id = $1
 `
 
 func (q *Queries) RemoveAppFromSystem(ctx context.Context, applicationID int64) error {
 	_, err := q.db.Exec(ctx, removeAppFromSystem, applicationID)
+	return err
+}
+
+const removeSystemMembership = `-- name: RemoveSystemMembership :exec
+DELETE FROM system_members WHERE application_id = $1 AND system_id = $2
+`
+
+type RemoveSystemMembershipParams struct {
+	ApplicationID int64 `json:"application_id"`
+	SystemID      int64 `json:"system_id"`
+}
+
+func (q *Queries) RemoveSystemMembership(ctx context.Context, arg RemoveSystemMembershipParams) error {
+	_, err := q.db.Exec(ctx, removeSystemMembership, arg.ApplicationID, arg.SystemID)
 	return err
 }
 
