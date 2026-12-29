@@ -30,6 +30,21 @@ touches:
   - docs/internals/agent-api/backups.md
   - docs/guides/agent-api/backups.md
   - skills/krill-deploy/references/backups.md
+  - internal/statebackup/store.go
+  - internal/statebackup/operations.go
+  - internal/statebackup/settings_*.go
+  - internal/statebackup/service_test.go
+  - internal/database/queries/state_backup.sql
+  - internal/database/gen/state_backup.sql.go
+  - internal/backup/s3*.go
+  - internal/selfupdate/updater.go
+  - internal/selfupdate/updater_test.go
+  - cmd/krill/main.go
+  - cmd/krill/statebackup*.go
+  - internal/server/statebackup_handlers_test.go
+  - internal/server/statebackup_api_test.go
+  - internal/krillcli/client/client_drift_test.go
+  - docs/internals/agent-api.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"

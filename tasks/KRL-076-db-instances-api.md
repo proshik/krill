@@ -28,6 +28,17 @@ touches:
   - docs/internals/agent-api/data.md
   - docs/guides/agent-api/data.md
   - skills/krill-deploy/references/data.md
+  - internal/dbservice/instance*_test.go
+  - internal/dbservice/instance_api*.go
+  - internal/dbservice/migrate.go
+  - internal/dbservice/drivers/driver.go
+  - internal/docker/db_instance*.go
+  - internal/docker/client.go
+  - internal/docker/engine.go
+  - internal/database/migrations/000071_db_instance_operations.*.sql
+  - internal/database/gen/models.go
+  - internal/server/db_instance_handlers_test.go
+  - docs/internals/code-map.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"

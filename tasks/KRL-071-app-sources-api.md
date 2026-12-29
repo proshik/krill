@@ -37,6 +37,13 @@ touches:
   - docs/internals/agent-api/apps.md
   - docs/guides/agent-api/apps.md
   - skills/krill-deploy/references/apps.md
+  - internal/server/webhook_handlers.go
+  - internal/server/webhook_handlers_test.go
+  - internal/server/deploy_handlers_test.go
+  - internal/deploy/app_lifecycle*.go
+  - internal/deploy/source*.go
+  - internal/builder/git*.go
+  - internal/builder/builder*.go
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
