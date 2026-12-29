@@ -3,12 +3,13 @@ package cli
 import "github.com/spf13/cobra"
 
 func addProvisionCommands(root *cobra.Command) {
-	root.AddCommand(newInitCmd())
+	root.AddCommand(newInitCmd(), newCreateDatabaseCmd(), newCreateAppCmd(), newAddDomainCmd(), newLinkDatabaseCmd())
 }
 
 const (
-	provisionHelp = `Applications, projects and environments are created in the Krill web UI;
-this tool only deploys ones that already exist.`
-	noAppsHint   = "No applications. Create one in the Krill web UI."
-	initNeedsApp = "this organization has no applications yet — create one in the Krill web UI first"
+	provisionHelp = `On stock Krill, use create-database, create-app, add-domain and link-database
+with provision access in an existing project/environment. No local project or
+deploy is involved. Confirm public access and HTTPS first.`
+	noAppsHint   = "No applications. Use krill-cli create-app with provision access or the Krill web UI."
+	initNeedsApp = "this organization has no applications yet — use krill-cli create-app with provision access or the Krill web UI first"
 )

@@ -31,6 +31,11 @@ type provisionFixture struct {
 func seedProvision(t *testing.T) provisionFixture {
 	t.Helper()
 	h, q, orgSvc, _ := newDeployServer(t)
+	return seedProvisionOn(t, h, q, orgSvc)
+}
+
+func seedProvisionOn(t *testing.T, h http.Handler, q *db.Queries, orgSvc *org.Service) provisionFixture {
+	t.Helper()
 	ctx := context.Background()
 	owner := mkUser(t, q, "prov-owner@k.local")
 	o, err := orgSvc.CreateOrg(ctx, owner, "ProvOrg")
