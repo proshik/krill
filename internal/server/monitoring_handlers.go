@@ -146,10 +146,7 @@ func (s *Server) monitoringData(w http.ResponseWriter, r *http.Request) {
 
 	// "Latest" only counts components that reported recently, so containers that
 	// died don't linger in the snapshot for the whole retention window.
-	freshness := 3 * s.cfg.MetricsInterval
-	if freshness < 2*time.Minute {
-		freshness = 2 * time.Minute
-	}
+	freshness := metrics.Freshness(s.cfg.MetricsInterval)
 	latest, _ := s.metrics.Latest(r.Context(), now.Add(-freshness))
 	hrefs := s.metricHrefs(r, o.ID)
 	rows := make([]monRow, 0, len(latest))
@@ -247,22 +244,8 @@ func monCacheKey(orgID int64, rngParam, locale string) string {
 	return strconv.FormatInt(orgID, 10) + ":" + parseRange(rngParam).String() + ":" + locale
 }
 
-// monBucketCount picks how many time buckets to render for a range so each
-// bucket spans at least ~2 sample intervals. With finer buckets, samples would
-// land in non-adjacent buckets (nil gaps between them) and the line — drawn only
-// between consecutive non-null points, with points hidden — would be invisible.
-// Capped at 240 buckets for chart resolution and floored at 12 for tiny ranges.
 func monBucketCount(rng, interval time.Duration) int {
-	n := 240
-	if interval > 0 {
-		if m := int(rng / (2 * interval)); m < n {
-			n = m
-		}
-	}
-	if n < 12 {
-		n = 12
-	}
-	return n
+	return metrics.BucketCount(rng, interval)
 }
 
 func parseRange(s string) time.Duration {
@@ -368,10 +351,7 @@ func (s *Server) nodeSummaries(ctx context.Context) []monNode {
 	if s.metrics == nil {
 		return nil
 	}
-	freshness := 3 * s.cfg.MetricsInterval
-	if freshness < 2*time.Minute {
-		freshness = 2 * time.Minute
-	}
+	freshness := metrics.Freshness(s.cfg.MetricsInterval)
 	now := time.Now()
 	latest, err := s.metrics.Latest(ctx, now.Add(-freshness))
 	if err != nil {

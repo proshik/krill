@@ -8,6 +8,7 @@ import (
 type diagnostics struct {
 	instanceURL     func(context.Context) string
 	metricsInterval time.Duration
+	selfComponentFn func() string
 	gateway         Gateway
 }
 
@@ -18,6 +19,8 @@ func (s *Service) SetInstanceURL(fn func(context.Context) string) { s.instanceUR
 // SetMetricsInterval tells AppStatus how often the monitoring sampler
 // records, so it can tell a current usage sample from a stale one.
 func (s *Service) SetMetricsInterval(d time.Duration) { s.metricsInterval = d }
+
+func (s *Service) SetSelfComponentFn(fn func() string) { s.selfComponentFn = fn }
 
 // SetGateway wires what DomainStatus knows about Krill's own gateway.
 func (s *Service) SetGateway(g Gateway) { s.gateway = g }

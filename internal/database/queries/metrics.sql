@@ -20,6 +20,33 @@ FROM metric_samples
 WHERE ts >= $1
 ORDER BY node, component, ts DESC;
 
+-- name: MonitoringInventory :one
+-- Use the sampler's database clock and only the keys needed for classification.
+SELECT now()::timestamptz AS as_of,
+       ARRAY(SELECT name FROM cluster_nodes)::text[] AS workers,
+       ARRAY(SELECT id FROM applications)::bigint[] AS app_ids,
+       ARRAY(SELECT app_name FROM db_instances)::text[] AS db_keys;
+
+-- name: MonitoringLatest :many
+SELECT DISTINCT ON (node, component) node, component, ts, cpu_pct, mem_bytes
+FROM metric_samples
+WHERE ts >= @fresh_since AND ts < @as_of
+ORDER BY node, component, ts DESC, id DESC
+LIMIT @row_limit;
+
+-- name: MonitoringBuckets :many
+-- Average each component before summing: their sample counts may differ.
+SELECT node, component,
+       floor(extract(epoch FROM (ts - sqlc.arg(start_at)::timestamptz)) * sqlc.arg(buckets)::int
+             / extract(epoch FROM (sqlc.arg(as_of)::timestamptz - sqlc.arg(start_at)::timestamptz)))::int AS bucket,
+       max(ts)::timestamptz AS last_sample_at,
+       avg(cpu_pct)::float8 AS cpu_pct, avg(mem_bytes)::float8 AS mem_bytes
+FROM metric_samples
+WHERE ts >= sqlc.arg(start_at) AND ts < sqlc.arg(as_of)
+GROUP BY node, component, bucket
+ORDER BY node, component, bucket
+LIMIT sqlc.arg(row_limit);
+
 -- name: PruneMetricSamples :exec
 DELETE FROM metric_samples WHERE ts < $1;
 
