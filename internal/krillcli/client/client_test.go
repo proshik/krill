@@ -25,6 +25,19 @@ func newTestClient(t *testing.T, h http.HandlerFunc) (*client.Client, *httptest.
 	return c, srv
 }
 
+func TestReloadRefusalMetadata(t *testing.T) {
+	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", time.Now().Add(time.Minute).UTC().Format(http.TimeFormat))
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"code":"unavailable","message":"canary","request_id":"canary"}`))
+	})
+	_, err := c.Reload(t.Context(), "17")
+	ae, ok := errors.AsType[*client.APIError](err)
+	if !ok || ae.HTTPStatus != 503 || ae.Code != "unavailable" || ae.RetryAfter <= 0 || ae.RetryAfter > time.Minute || strings.Contains(err.Error(), "canary") {
+		t.Fatalf("unsafe or incomplete refusal: %v", err)
+	}
+}
+
 func TestDraftErrorMetadata(t *testing.T) {
 	const requestID = "host.example.test/abcdEF1234-000789"
 	for _, tc := range []struct {

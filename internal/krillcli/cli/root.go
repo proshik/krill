@@ -77,6 +77,9 @@ func classify(err error) error {
 	if errors.As(err, &f) {
 		return err
 	}
+	if errors.Is(err, client.ErrSubmissionUnknown) {
+		return &deployflow.Failure{Code: deployflow.ExitTimeout, Err: err}
+	}
 	// A server too old for the operation, or a reference refused before
 	// anything was sent: both are something to fix in the setup or the
 	// invocation, and nothing was attempted.
@@ -128,10 +131,10 @@ func usageArgs(v cobra.PositionalArgs) cobra.PositionalArgs {
 func newRoot() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "krill-cli",
-		Short: "Build locally and deploy to Krill",
-		Long: `krill-cli builds a container image on this machine and deploys it to Krill.
+		Short: "Deploy a saved source or build locally and deploy to Krill",
+		Long: `Use remote-deploy APP to queue the saved source on stock Krill without a local build.
 
-The image reaches the server one of two ways, chosen by "delivery" in krill.yaml:
+For local image delivery, deploy (alias up) uses "delivery" in krill.yaml:
 
   registry  (default)  docker push, then Krill pulls. Only the layers that
                        changed cross the network, so this is much faster on
@@ -158,6 +161,7 @@ this tool only deploys ones that already exist.`,
 
 	root.AddCommand(
 		newDeployCmd(),
+		newRemoteDeployCmd(),
 		newInitCmd(),
 		newLoginCmd(),
 		newContextCmd(),

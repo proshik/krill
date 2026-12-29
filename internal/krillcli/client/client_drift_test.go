@@ -39,6 +39,7 @@ func TestResponseTypesMatchTheServer(t *testing.T) {
 		{"Deployment", client.Deployment{}, api.DeploymentSummary{}},
 		{"DeploymentDetail", client.DeploymentDetail{}, api.DeploymentDetail{}},
 		{"Accepted", client.Accepted{}, api.DeployAccepted{}},
+		{"ReloadResult", client.ReloadResult{}, api.ReloadResult{}},
 		{"LogWaitResult", client.LogWaitResult{}, api.LogWaitResult{}},
 		{"AppConfig", client.AppConfig{}, api.AppConfig{}},
 		{"RuntimeSaved", client.RuntimeSaved{}, api.RuntimeSaved{}},

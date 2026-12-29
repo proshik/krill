@@ -109,9 +109,18 @@ curl -sS -H "Authorization: Bearer $KRILL_TOKEN" \
 installation: `krill-cli -c prod --json status acme/production/bot`, `… logs --wait-for
 listening`, `… deployment $ID --watch` (it waits with `?wait=`), `… config`, `… domains`,
 `… backups`, `… backups run database 3 --wait`. The token stays in its config file, out of the
-command line. It has no provisioning commands or general remote Deploy: even with both
-skip flags, CLI deploy is a local image workflow. When Reload must return the exact action
-and deployment ID, submit via REST or MCP rather than inferring it from CLI history.
+command line. It has no provisioning commands. On stock Krill, use
+[`remote-deploy APP [--tag TAG]`](krill-cli.md#deploy-a-saved-source) for `krill_deploy`:
+the saved image or cached Dockerfile build, with a bare tag override only for images.
+Unlike the REST body, the CLI requires a nonempty value if `--tag` is present.
+Omit the flag to keep the saved source. `reload ""` is invalid; only `reload`
+without an argument uses the project target.
+`deploy`/`up` remains local image delivery even with both skip flags. `--json reload APP`
+returns the same action and status as `krill_reload`. Follow only an accepted
+`deployment_id` with `deployment ID --watch`; `restart` has none. Neither receipt
+proves readiness. If the reply is lost, inspect history and status without resubmitting.
+Fixed ingress uses the same Deploy URL for a different REST-only operation. The CLI
+checks the stock-only backups read first; this cannot exclude a concurrent mode change.
 
 | Route | Level | Notes |
 |-------|-------|-------|

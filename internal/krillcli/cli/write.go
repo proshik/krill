@@ -34,14 +34,16 @@ func newStopCmd() *cobra.Command {
 func newReloadCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "reload [APP]",
-		Short: "Restart the running tasks in place",
-		Long: `Restart the running tasks in place: same image, no build, no pull.
-
-Reload does NOT pick up environment changes. Variables are baked into the
-service definition when a deployment is created, so a variable set with
-` + "`krill-cli env set`" + ` takes effect on the next deploy, not on a reload.`,
+		Short: "Request a restart or queue a deploy if the service is missing or wants no tasks",
+		Long: `Restart the current service spec without applying saved changes.
+If the service is missing or has zero desired tasks, Krill queues a full deploy
+of the saved source and settings instead. Neither result confirms readiness.
+Omit APP to use krill.yaml's app. An explicitly empty APP is invalid.`,
 		Args: usageArgs(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 && args[0] == "" {
+				return usageErr(fmt.Errorf("APP must not be empty; omit APP to use krill.yaml's app"))
+			}
 			s, err := connect(false)
 			if err != nil {
 				return err
@@ -50,10 +52,18 @@ service definition when a deployment is created, so a variable set with
 			if err != nil {
 				return err
 			}
-			if err := s.api.Reload(cmd.Context(), ref); err != nil {
+			res, err := s.api.Reload(cmd.Context(), ref)
+			if err != nil {
 				return err
 			}
-			fmt.Printf("Reloaded %s.\n", ref)
+			if g.asJSON {
+				return printJSON(res)
+			}
+			if res.Action == "restart" {
+				fmt.Println("Restart requested for the current service spec. Check status in the same context and on the same server for readiness.")
+			} else {
+				printQueuedDeploy(res.DeploymentID)
+			}
 			return nil
 		},
 	}

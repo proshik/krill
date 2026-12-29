@@ -151,6 +151,12 @@ type Accepted struct {
 	Status       string `json:"status"`
 }
 
+type ReloadResult struct {
+	Action       string `json:"action"`
+	Status       string `json:"status"`
+	DeploymentID int64  `json:"deployment_id,omitempty"`
+}
+
 // LogWaitResult answers a logs call that waited for a line (wait_for).
 type LogWaitResult struct {
 	Found bool `json:"found"`

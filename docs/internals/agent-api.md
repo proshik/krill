@@ -130,6 +130,34 @@ can follow successful scale; check both live status and deployment history.
 selected-image REST Deploy before stock admission. No fixed MCP Deploy or
 fixed Reload, Rebuild or Stop. Return-only mounts no app operations.
 
+### CLI submission (KRL-103)
+
+`Client.RemoteDeploy` and `Client.Reload` use `appPath` and send one POST without
+local delivery, retry or waiting for admission. `remote-deploy` requires its own
+argument, never `session.appRef`'s project fallback. Only an omitted `APP` on
+`reload` uses the project default. Reject explicit `reload ""` and empty `--tag`
+values on `remote-deploy` before any request (exit 2). This CLI distinction does
+not change the stock API's treatment of an empty tag. Keep `Client.Deploy` for the
+local `deploy`/`up` flow, which has different preflight and retry rules. `rebuild`
+requests a no-cache build, not an ordinary Dockerfile Deploy.
+
+Fixed and stock Deploy share the POST and receipt shape. `requireStock` requires
+HTTP 200 and a complete JSON array from `GET /api/v1/backups` (up to 4 MiB,
+nonempty kind and positive ID per entry). This stock-only org read needs no
+operator permission, target lookup or live DNS probe. It costs one rate-limit
+slot and depends on the backups route and store. Reject an unavailable or
+unrecognized read before sending. This is not a lock: a switching installation,
+stale cache or proxy splitting requests across modes defeats the check. Revisit
+it before widening the fixed allowlist.
+
+Read the entire bounded receipt (8 KiB), rejecting duplicates, trailing data,
+unknown fields and inconsistent status, action or ID. `ErrSubmissionUnknown`
+means exit 4, not a failed deployment. After a POST, only HTTP 503 with the
+API code `unavailable` identifies a refusal among 5xx responses. A proxy's
+HTML 503 is inconclusive even with `Retry-After`. Never print proxy bodies or locations.
+Return the typed receipt in JSON; use `deployment ID --watch` separately for
+that exact attempt, including background settling. See the [CLI guide](../guides/krill-cli.md#deploy-a-saved-source).
+
 ## Conditional application settings (KRL-108)
 
 `readSettings` checks the section capability before reading a PUT with

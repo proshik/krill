@@ -1,8 +1,8 @@
-# krill-cli — build locally, deploy to Krill
+# krill-cli — deploy a saved source or build locally
 
-`krill-cli` builds a container image **on your machine** and deploys it to an existing Krill
-app. It is for when building in CI isn't an option — free build minutes run out — and a
-2 vCPU / 2 GB server is not where you want to run `docker build` either.
+Use `remote-deploy APP` to run the [server-side Deploy](#deploy-a-saved-source) from any directory.
+Use `deploy` (alias `up`) to build an image **on your machine**, push it to a registry and
+deploy it to an existing image app. Local delivery keeps the build off a small server.
 
 It deploys apps that already exist; projects, environments and apps are created in the web UI.
 
@@ -23,7 +23,56 @@ or build it with Go:
 go install github.com/proshik/krill/cmd/krill-cli@latest
 ```
 
+## Deploy a saved source
+
+On stock Krill, use a write-capable token whose owner is still an org admin or owner.
+Check `whoami` in the intended context. Pass an explicit ID or exact path; the project
+can select a context but cannot fill in the target. No local Git, Docker, `krill.yaml`,
+tag calculation or push is required.
+
+```sh
+krill-cli -c prod --json remote-deploy acme/production/bot
+# {"deployment_id":418,"status":"running"}
+krill-cli -c prod --json deployment 418 --watch
+krill-cli -c prod --json status acme/production/bot
+```
+
+`remote-deploy APP` uses the saved image and tag or builds the saved Dockerfile with
+layer cache. `remote-deploy APP --tag v2` changes **only** an image app's tag on
+admission. A repository, full image reference or tag on a Dockerfile app is invalid.
+Use `rebuild APP` for a Dockerfile build **without** cache.
+
+Omit `--tag` to keep the saved source. Omit `APP` on `reload` to use the app in
+`krill.yaml`. An empty shell variable is **not** an omission: `remote-deploy APP --tag ""`,
+`remote-deploy APP --tag=` and `reload ""` exit 2 without any HTTP request.
+
+`reload [APP]` returns one of two receipts. If the service exists and wants tasks,
+`{"action":"restart","status":"ok"}` requests a restart of its current spec. No new
+settings are applied and there is no deployment ID. A missing service or zero desired
+tasks (including global mode with no eligible node) triggers a **full deploy** instead:
+`{"action":"deploy","status":"running","deployment_id":419}`. A failed state read
+does not fall back to Deploy.
+
+Exit 0 confirms the request, not readiness. Follow the returned ID as above;
+`settling: true` is still running. Check replicas and health separately. Neither
+submission retries: 401/403 means insufficient access (exit 6), 404 a missing or
+foreign app or route (2), 409 a conflict (3), and Krill's `503 unavailable` a
+temporary refusal (1; respect `Retry-After`). Other 5xx responses (including a
+proxy's HTML 503), redirects and lost, incomplete or inconsistent replies after
+submission mean **unknown** (4). A restart may have
+reached Swarm even on HTTP 500. Inspect `deployments APP` and `status APP` on the
+same server and in the same context before considering another write. The newest
+ID might belong to someone else.
+
+Fixed ingress has a different REST-only Deploy at the same URL. `remote-deploy`
+first checks `GET /api/v1/backups`, an org read available only on stock Krill.
+A blocked route, unavailable store or unreadable list prevents submission. This
+check is not atomic: do not use it during an ingress transition or through a
+proxy that caches or routes the two requests to different installations.
+
 ## Deploy
+
+For local image delivery:
 
 ```sh
 krill-cli login --server https://krill.example.com   # reads the API token from stdin
@@ -95,21 +144,18 @@ Other command groups include [release actions](../internals/agent-api.md#apply-s
 `login`, `context`, `init`, `version` and shell completion manage local state or output.
 `deploy` (alias `up`) still requires a project and `docker` on `PATH` even with
 `--skip-build --skip-push --allow-missing-image`.
-For plain remote Deploy use stock REST or MCP. **Reload can deploy** when the service
-is missing or wants zero tasks, including global mode with no eligible node. This
-CLI does not report which action ran or its ID. For an exact receipt use REST or MCP at
-submission time. Do not attribute another caller's newest deployment to your command.
+Use [remote-deploy](#deploy-a-saved-source) instead to run the server's saved source.
 If Stop fails, check `status` and `deployments`: cancellation or scale-down may
 already have happened. Stopping a global service removes it. Fixed ingress only
 supports a special REST Deploy for the selected image, not these CLI actions.
 
 Every command takes `-c/--context NAME` (which stored login to use) and `--json`. With `--json`,
 the read commands (`whoami`, `apps`, `status`, `config`, `domains`, `logs`, `deployments`,
-`deployment`, `env`, `backups`), `deployment ID --watch`, `rebuild` and `backups run` print only
-the server's answer on stdout, as JSON, and messages go to stderr. `deploy`, `stop`, `reload`
-and `env set|rm` print progress or a confirmation line whatever `--json` says — read their exit
-code. An `APP` argument is a numeric id or a `project/environment/app` path and defaults to
-`krill.yaml`'s `app`.
+`deployment`, `env`, `backups`), `deployment ID --watch`, `remote-deploy`, `reload`,
+`rebuild` and `backups run` print only JSON on stdout; messages go to stderr.
+`deploy`, `stop` and `env set|rm` print progress or a confirmation line whatever
+`--json` says — read their exit code. An `APP` argument is a numeric id or a
+`project/environment/app` path. Only optional `[APP]` arguments default to `krill.yaml`'s `app`.
 
 Pass the exact name, not a URL: `krill-cli status 'Team A/prod/logs'` shows the app
 named `logs`. The CLI escapes each segment, including `.` and `..`, and treats `%2F`
@@ -251,11 +297,11 @@ can change classification; new CLI keys are secret.
 
 | Code | Meaning |
 |------|---------|
-| `0` | ok; for `logs --wait-for`, the line was seen; for `backups run --wait`, this run succeeded |
-| `1` | the deployment failed; `backups run --wait`: this run failed or recorded nothing; also an unexpected error |
-| `2` | configuration or arguments — a bad flag, a missing or ill-formed app, a contradictory filter, or a Krill too old for the command. Nothing was attempted |
-| `3` | runtime draft conflict, another deploy was in flight (`--no-wait-for-lock`), or a backup of that one is already running |
-| `4` | stopped waiting and the outcome is unknown: a watch timed out (or lost the server); `logs --wait-for` did not see the line (timeout, the log ended, or a broken live read — no proof it never came); `backups run --wait` timed out or a later run overwrote the result |
+| `0` | accepted (not ready) for `remote-deploy` and `reload`; for `logs --wait-for`, the line was seen; for `backups run --wait`, this run succeeded |
+| `1` | Krill's `503 unavailable` on submission, a failed deployment or an unexpected error; `backups run --wait`: this run failed or recorded nothing |
+| `2` | configuration, arguments, missing app or route, or an unsupported command |
+| `3` | runtime draft conflict, deploy already in flight (`remote-deploy`, deploying `reload`, or local `deploy --no-wait-for-lock`), or a backup of that one is already running |
+| `4` | unknown submission or wait outcome: lost receipt, watch timeout or lost contact; `logs --wait-for` did not see the line (no proof it never came); `backups run --wait` timed out or a later run overwrote the result |
 | `5` | deployed but not running |
 | `6` | authentication — the token was rejected or lacks the level |
 

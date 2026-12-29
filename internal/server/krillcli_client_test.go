@@ -12,15 +12,19 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/proshik/krill/internal/api"
+	"github.com/proshik/krill/internal/builder"
+	"github.com/proshik/krill/internal/config"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/krillcli/client"
 	"github.com/proshik/krill/internal/org"
+	"github.com/proshik/krill/internal/panel"
 	"github.com/proshik/krill/internal/secret"
 	"github.com/proshik/krill/internal/selfupdate"
 	"github.com/proshik/krill/internal/server"
@@ -117,7 +121,7 @@ func TestKrillCLISurface(t *testing.T) {
 		cmd.Dir = dir
 		cmd.Stdin = strings.NewReader(stdin)
 		cmd.Env = []string{"HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "KRILL_TOKEN=" + token, "KRILL_SERVER=" + url}
-		if args[0] == "deploy" {
+		if args[0] == "deploy" || args[0] == "up" {
 			cmd.Env = append(cmd.Env, "PATH="+dir)
 		}
 		var stdout, stderr bytes.Buffer
@@ -185,6 +189,31 @@ func TestKrillCLISurface(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
+		for _, cmd := range []string{"deploy", "up"} {
+			if out := run(t, f.URL, f.write, "", 0, cmd, "--dry-run", "--skip-build", "--skip-push", "--tag", "preview"); !bytes.Contains(out, []byte("Dry run")) {
+				t.Fatalf("%s did not preview local delivery", cmd)
+			}
+		}
+		t.Run("explicit empty arguments", func(t *testing.T) {
+			for _, args := range [][]string{
+				{"remote-deploy"}, {"remote-deploy", ""},
+				{"remote-deploy", id, "--tag", ""}, {"remote-deploy", id, "--tag="},
+				{"remote-deploy", id, "--tag=", "--tag=v2"}, {"reload", ""},
+			} {
+				t.Run(strings.Join(args, " "), func(t *testing.T) {
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+						http.Error(w, "unexpected request", http.StatusBadRequest)
+					}))
+					defer srv.Close()
+					run(t, srv.URL, f.write, "", 2, args...)
+				})
+			}
+		})
+		var restart client.ReloadResult
+		if json.Unmarshal(run(t, f.URL, f.write, "", 0, "reload"), &restart) != nil || restart != (client.ReloadResult{Action: "restart", Status: "ok"}) {
+			t.Fatal("reload without APP did not use the project target")
+		}
 		run(t, f.URL, f.write, "", 0, "deploy", "--tag", "v2", "--skip-build", "--skip-push", "--allow-missing-image", "--no-watch")
 		rows, err := f.q.ListDeploymentSummariesByApplication(ctx, f.id)
 		if err != nil || len(rows) != 1 {
@@ -207,8 +236,8 @@ func TestKrillCLISurface(t *testing.T) {
 		}
 		waitDeployment(t, f.q, rolled.DeploymentID, "done")
 		checkEnv("")
-		if err := c.Reload(ctx, id); err != nil {
-			t.Fatal(err)
+		if res, err := c.Reload(ctx, id); err != nil || res != (client.ReloadResult{Action: "restart", Status: "ok"}) {
+			t.Fatalf("restart: %+v, %v", res, err)
 		}
 		if err := c.Stop(ctx, id); err != nil {
 			t.Fatal(err)
@@ -237,6 +266,153 @@ func TestKrillCLISurface(t *testing.T) {
 			t.Fatal("missing rebuild receipt")
 		}
 		waitDeployment(t, f.q, rebuilt.DeploymentID, "done")
+	})
+
+	t.Run("stock deploy and restart receipts", func(t *testing.T) {
+		eng := &reloadEngine{state: docker.ServiceState{Found: true, Desired: 1}}
+		b := lifecycleBuilder{requests: make(chan builder.BuildRequest, 3)}
+		f := lifecycleServer(t, eng, b, true)
+		ctx := t.Context()
+		f.dep.Start(ctx)
+		e := &linkEnv{h: f.Config.Handler}
+		call := linkMCP(t, e, f.write)
+		const ref = "Proj/production/web"
+		id := i64(f.id)
+		var previous int64
+		for _, op := range []string{"reload", "tag", "image", "dockerfile"} {
+			verb, body, extra := "deploy", `{}`, ""
+			args := []string{"remote-deploy", ref}
+			switch op {
+			case "reload":
+				verb, args = "reload", []string{"reload", ref}
+			case "tag":
+				body, extra = `{"tag":"v2"}`, `,"tag":"v2"`
+				args = []string{"remote-deploy", id, "--tag", "v2"}
+			case "dockerfile":
+				if _, err := f.pool.Exec(ctx, `UPDATE applications SET source_type='dockerfile', git_url='https://example.test/app.git' WHERE id=$1`, f.id); err != nil {
+					t.Fatal(err)
+				}
+				run(t, f.URL, f.write, "", 2, "remote-deploy", id, "--tag", "wrong")
+			}
+			for _, via := range []string{"CLI", "REST", "MCP"} {
+				var receipt []byte
+				switch via {
+				case "CLI":
+					receipt = run(t, f.URL, f.write, "", 0, args...)
+				case "REST":
+					w := linkREST(e, f.write, "POST", "/apps/"+id+"/"+verb, body)
+					if w.Code != 200 {
+						t.Fatal(w.Code)
+					}
+					receipt = w.Body.Bytes()
+				case "MCP":
+					text, failed := call("krill_"+verb, `{"app":"`+ref+`"`+extra+`}`)
+					if failed {
+						t.Fatalf("MCP %s failed", op)
+					}
+					receipt = []byte(text)
+				}
+				if op == "reload" {
+					var out map[string]string
+					if json.Unmarshal(receipt, &out) != nil || len(out) != 2 || out["action"] != "restart" || out["status"] != "ok" {
+						t.Fatalf("%s: expected restart without ID", via)
+					}
+					continue
+				}
+				var out api.DeployAccepted
+				d := latestDeployment(t, f.q, f.id)
+				if json.Unmarshal(receipt, &out) != nil || out.Status != "running" || out.DeploymentID != d.ID || d.ID <= previous || d.Trigger != "api" {
+					t.Fatalf("%s %s: wrong attempt %+v", via, op, out)
+				}
+				previous = d.ID
+				d = waitDeployment(t, f.q, d.ID, "done")
+				if op == "dockerfile" {
+					select {
+					case req := <-b.requests:
+						if req.DeployID != d.ID || req.NoCache || req.GitURL != "https://example.test/app.git" {
+							t.Fatalf("%s: wrong build", via)
+						}
+					default:
+						t.Fatalf("%s: no build", via)
+					}
+				} else if d.ImageTag != "nginx:v2" {
+					t.Fatalf("%s %s: wrong image %s", via, op, d.ImageTag)
+				}
+			}
+		}
+		if rows, err := f.q.ListDeploymentSummariesByApplication(ctx, f.id); err != nil || len(rows) != 9 || eng.restarts.Load() != 3 {
+			t.Fatal("expected three restarts and nine deployments", err)
+		}
+		var final client.DeploymentDetail
+		if json.Unmarshal(run(t, f.URL, f.write, "", 0, "deployment", i64(previous), "--watch"), &final) != nil || final.ID != previous || final.Status != "done" {
+			t.Fatal("watch did not return the accepted attempt")
+		}
+	})
+
+	t.Run("refusals and lost submission", func(t *testing.T) {
+		f := lifecycleServer(t, stoppedEngine{}, noopBuilder{}, true)
+		id := i64(f.id)
+		ctx := t.Context()
+		read := issueAPIToken(t, f.q, f.uid, f.orgID, api.LevelRead)
+		other, err := org.NewService(f.q).CreateOrg(ctx, f.uid, "Other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		foreign := issueAPIToken(t, f.q, f.uid, other.ID, api.LevelWrite)
+		run(t, f.URL, read, "", 6, "remote-deploy", id)
+		run(t, f.URL, foreign, "", 2, "remote-deploy", id)
+		run(t, f.URL, f.write, "", 2, "remote-deploy", id, "--tag", "other:v2")
+		var posts atomic.Int32
+		lost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			f.Config.Handler.ServeHTTP(w, r)
+			if r.Method == "POST" {
+				posts.Add(1)
+				panic(http.ErrAbortHandler) // Drop the buffered receipt after admission.
+			}
+		}))
+		defer lost.Close()
+		run(t, lost.URL, f.write, "", 4, "remote-deploy", id, "--tag", "next")
+		run(t, f.URL, f.write, "", 3, "remote-deploy", id, "--tag", "wrong")
+		run(t, f.URL, f.write, "", 3, "reload", id)
+		member, err := f.q.GetMembership(ctx, db.GetMembershipParams{OrganizationID: f.orgID, UserID: f.uid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: member.ID, Role: "member"}); err != nil {
+			t.Fatal(err)
+		}
+		run(t, f.URL, f.write, "", 6, "remote-deploy", id)
+		run(t, f.URL, f.write, "", 6, "reload", id)
+		if a, err := f.q.GetApplication(ctx, f.id); err != nil || a.Tag != "next" || posts.Load() != 1 {
+			t.Fatal("wrong tag or replayed submission", err)
+		}
+		if rows, err := f.q.ListDeploymentSummariesByApplication(ctx, f.id); err != nil || len(rows) != 1 {
+			t.Fatal("expected one accepted attempt", err)
+		}
+	})
+
+	t.Run("no fixed or return-only deploy", func(t *testing.T) {
+		f := runtimeServer(t)
+		cfg := config.Config{AgentAPIEnabled: true}
+		svc := api.NewService(f.q, installedIngressLogFixture{}, nil)
+		svc.SetIngressDeploy(func(context.Context, db.Application, string) (int64, error) {
+			t.Error("invoked special fixed deploy")
+			return 73, nil
+		})
+		for _, h := range []http.Handler{
+			server.InstalledIngressHTTP(f.pool, nil, &server.ClientIngressBackends{Config: cfg}, panel.Tokens{}, svc),
+			server.IngressReturnHTTP(f.pool, cfg, api.NewService(f.q, nil, nil)),
+		} {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/deploy") {
+					t.Error("sent stock Deploy outside stock mode")
+				}
+				h.ServeHTTP(w, r)
+			}))
+			t.Cleanup(ts.Close)
+			run(t, ts.URL, f.write, "", 2, "remote-deploy", i64(f.id), "--tag", "next")
+			run(t, ts.URL, f.write, "", 2, "reload", i64(f.id))
+		}
 	})
 
 	t.Run("literal application references", func(t *testing.T) {
@@ -588,18 +764,15 @@ func TestKrillCLISurface(t *testing.T) {
 				receipt = []byte(text)
 			case "CLI":
 				run(t, f.URL, foreign, "", 2, "reload", i64(f.id))
-				run(t, f.URL, f.write, "", 0, "reload", ref)
+				receipt = run(t, f.URL, f.write, "", 0, "reload", ref)
 			}
 			rows, err := f.q.ListDeploymentSummariesByApplication(t.Context(), f.id)
 			if err != nil || len(rows) != 1 || rows[0].Trigger != "api" {
 				t.Fatalf("expected exactly one API deployment: %v", err)
 			}
-			// KRL-103: CLI discards the receipt today. Check the effect, not that loss.
-			if adapter != "CLI" {
-				var out api.ReloadResult
-				if json.Unmarshal(receipt, &out) != nil || out.Action != "deploy" || out.Status != "running" || out.DeploymentID != rows[0].ID {
-					t.Fatal("reload receipt did not identify the queued deployment")
-				}
+			var out api.ReloadResult
+			if json.Unmarshal(receipt, &out) != nil || out.Action != "deploy" || out.Status != "running" || out.DeploymentID != rows[0].ID {
+				t.Fatal("reload receipt did not identify the queued deployment")
 			}
 			var history []client.Deployment
 			if json.Unmarshal(run(t, f.URL, f.write, "", 0, "deployments", ref), &history) != nil || len(history) != 1 || history[0].ID != rows[0].ID {
