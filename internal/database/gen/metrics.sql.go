@@ -230,6 +230,143 @@ func (q *Queries) MetricSamplesSinceForComponents(ctx context.Context, arg Metri
 	return items, nil
 }
 
+const monitoringBuckets = `-- name: MonitoringBuckets :many
+SELECT node, component,
+       floor(extract(epoch FROM (ts - $1::timestamptz)) * $2::int
+             / extract(epoch FROM ($3::timestamptz - $1::timestamptz)))::int AS bucket,
+       max(ts)::timestamptz AS last_sample_at,
+       avg(cpu_pct)::float8 AS cpu_pct, avg(mem_bytes)::float8 AS mem_bytes
+FROM metric_samples
+WHERE ts >= $1 AND ts < $3
+GROUP BY node, component, bucket
+ORDER BY node, component, bucket
+LIMIT $4
+`
+
+type MonitoringBucketsParams struct {
+	StartAt  time.Time `json:"start_at"`
+	Buckets  int32     `json:"buckets"`
+	AsOf     time.Time `json:"as_of"`
+	RowLimit int32     `json:"row_limit"`
+}
+
+type MonitoringBucketsRow struct {
+	Node         string    `json:"node"`
+	Component    string    `json:"component"`
+	Bucket       int32     `json:"bucket"`
+	LastSampleAt time.Time `json:"last_sample_at"`
+	CpuPct       float64   `json:"cpu_pct"`
+	MemBytes     float64   `json:"mem_bytes"`
+}
+
+// Average each component before summing: their sample counts may differ.
+func (q *Queries) MonitoringBuckets(ctx context.Context, arg MonitoringBucketsParams) ([]MonitoringBucketsRow, error) {
+	rows, err := q.db.Query(ctx, monitoringBuckets,
+		arg.StartAt,
+		arg.Buckets,
+		arg.AsOf,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MonitoringBucketsRow
+	for rows.Next() {
+		var i MonitoringBucketsRow
+		if err := rows.Scan(
+			&i.Node,
+			&i.Component,
+			&i.Bucket,
+			&i.LastSampleAt,
+			&i.CpuPct,
+			&i.MemBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const monitoringInventory = `-- name: MonitoringInventory :one
+SELECT now()::timestamptz AS as_of,
+       ARRAY(SELECT name FROM cluster_nodes)::text[] AS workers,
+       ARRAY(SELECT id FROM applications)::bigint[] AS app_ids,
+       ARRAY(SELECT app_name FROM db_instances)::text[] AS db_keys
+`
+
+type MonitoringInventoryRow struct {
+	AsOf    time.Time `json:"as_of"`
+	Workers []string  `json:"workers"`
+	AppIds  []int64   `json:"app_ids"`
+	DbKeys  []string  `json:"db_keys"`
+}
+
+// Use the sampler's database clock and only the keys needed for classification.
+func (q *Queries) MonitoringInventory(ctx context.Context) (MonitoringInventoryRow, error) {
+	row := q.db.QueryRow(ctx, monitoringInventory)
+	var i MonitoringInventoryRow
+	err := row.Scan(
+		&i.AsOf,
+		&i.Workers,
+		&i.AppIds,
+		&i.DbKeys,
+	)
+	return i, err
+}
+
+const monitoringLatest = `-- name: MonitoringLatest :many
+SELECT DISTINCT ON (node, component) node, component, ts, cpu_pct, mem_bytes
+FROM metric_samples
+WHERE ts >= $1 AND ts < $2
+ORDER BY node, component, ts DESC, id DESC
+LIMIT $3
+`
+
+type MonitoringLatestParams struct {
+	FreshSince time.Time `json:"fresh_since"`
+	AsOf       time.Time `json:"as_of"`
+	RowLimit   int32     `json:"row_limit"`
+}
+
+type MonitoringLatestRow struct {
+	Node      string    `json:"node"`
+	Component string    `json:"component"`
+	Ts        time.Time `json:"ts"`
+	CpuPct    float32   `json:"cpu_pct"`
+	MemBytes  int64     `json:"mem_bytes"`
+}
+
+func (q *Queries) MonitoringLatest(ctx context.Context, arg MonitoringLatestParams) ([]MonitoringLatestRow, error) {
+	rows, err := q.db.Query(ctx, monitoringLatest, arg.FreshSince, arg.AsOf, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MonitoringLatestRow
+	for rows.Next() {
+		var i MonitoringLatestRow
+		if err := rows.Scan(
+			&i.Node,
+			&i.Component,
+			&i.Ts,
+			&i.CpuPct,
+			&i.MemBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pruneMetricSamples = `-- name: PruneMetricSamples :exec
 DELETE FROM metric_samples WHERE ts < $1
 `

@@ -9,6 +9,19 @@ import (
 	"github.com/proshik/krill/internal/docker"
 )
 
+func Freshness(interval time.Duration) time.Duration {
+	return max(2*time.Minute, 3*interval)
+}
+
+// BucketCount keeps adjacent chart points about two samples apart, so gaps
+// between sparse samples do not hide the entire line.
+func BucketCount(span, interval time.Duration) int {
+	if interval <= 0 {
+		return 240
+	}
+	return min(240, max(12, int(span/interval/2)))
+}
+
 // NodeStatsSource collects stats + capacity from one node's docker daemon.
 type NodeStatsSource interface {
 	ListContainerStats(ctx context.Context) ([]docker.ContainerStat, error)
