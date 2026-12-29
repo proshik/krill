@@ -8,6 +8,52 @@ and current role. `can_write` alone does not establish provision or operator acc
 not empty projects or environments. Removing a local context does not revoke its bearer.
 Use Settings → API tokens to revoke it and check that the next request fails.
 
+## Discover and change the workspace
+
+These operations work on stock Krill only. Any of the four token levels can read
+with live `member`, `admin` or `owner` membership in the token's organization.
+Writes require an `operator` token whose owner is **both** a current org admin or
+owner and an instance admin. This applies to existing tokens without reissue;
+`write` and `provision` do not gain any workspace writes.
+
+| REST under `/api/v1` | MCP | CLI |
+| --- | --- | --- |
+| `GET /workspace` | `krill_workspace` | `workspace` |
+| `GET /workspace/search?q=NAME` | `krill_workspace_search` | `workspace-search QUERY` |
+| `POST /projects` | `krill_create_project` | `create-project NAME [--description-file FILE]` |
+| `POST /projects/PROJECT_ID/environments` | `krill_create_environment` | `create-environment PROJECT_ID NAME --expected-revision REV` |
+| `POST /projects/PROJECT_ID/rename` | `krill_rename_project` | `rename-project PROJECT_ID NAME --expected-revision REV` |
+
+Reads can be filtered by `project_id` (CLI `--project-id ID`, once, positive
+base-10 integer). A missing or foreign project is 404; empty projects and
+empty environments are represented. `status_source: stored` means app counts
+reflect saved statuses, not current Swarm health. Search uses `q` in REST and MCP,
+case-insensitively by literal name; escape normally for the transport, not as a
+SQL pattern. An empty query returns no matches. Up to 32 matches per kind are
+returned: project, environment, app, system, logical database, bucket, and org
+database server. Under a project filter, database servers must host a visible
+logical database or bucket in that project. Those resource matches include the
+backing `server_id`. Results have typed IDs and paths of name segments, not panel
+URLs. Environment settings, clone internals and node metadata are not returned.
+
+Send a flat JSON object with `name`, plus optional `description` for project
+creation. For the other two writes send `name` and `expected_revision` from the
+project in `workspace`; MCP adds `project_id`, while REST takes it from the path.
+With the CLI use `--description-file -` to read the description from stdin. Do
+not put secrets in names or descriptions. Creating an empty environment does not
+clone, create applications or deploy anything.
+
+Creation uses the panel's slug rules. Repeating a create with the same payload
+and current parent returns the same ID with `created:false`; a different payload
+or occupied name returns 409. Rename changes display name only and returns
+`changed`, retaining ID, slug and description. Path segments can change; pin
+writes to a numeric project ID and its current revision. A stale revision yields
+409, even when the old name is available again. Read the catalog and verify
+identity and intent before making another change. A lost or ambiguous write
+receipt makes the CLI exit `4`; it never retries or follows a redirect. The
+restricted runtimes do not expose these reads or writes. Return to stock before
+attempting them; never fall back to another org or to panel automation.
+
 ## Systems and topology
 
 Use `GET /api/v1/environments/ENV_ID/schema` (`krill_environment_schema`,

@@ -32,6 +32,24 @@ func (q *Queries) CreateEnvironment(ctx context.Context, arg CreateEnvironmentPa
 	return i, err
 }
 
+const createWorkspaceEnvironment = `-- name: CreateWorkspaceEnvironment :one
+INSERT INTO environments (project_id, name, slug) VALUES ($1, $2, $3)
+ON CONFLICT (project_id, slug) DO NOTHING RETURNING id
+`
+
+type CreateWorkspaceEnvironmentParams struct {
+	ProjectID int64  `json:"project_id"`
+	Name      string `json:"name"`
+	Slug      string `json:"slug"`
+}
+
+func (q *Queries) CreateWorkspaceEnvironment(ctx context.Context, arg CreateWorkspaceEnvironmentParams) (int64, error) {
+	row := q.db.QueryRow(ctx, createWorkspaceEnvironment, arg.ProjectID, arg.Name, arg.Slug)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const deleteEnvironment = `-- name: DeleteEnvironment :exec
 DELETE FROM environments WHERE id = $1
 `
@@ -118,4 +136,25 @@ func (q *Queries) ListEnvironmentsByProjectIDs(ctx context.Context, dollar_1 []i
 		return nil, err
 	}
 	return items, nil
+}
+
+const workspaceEnvironmentBySlug = `-- name: WorkspaceEnvironmentBySlug :one
+SELECT id, name FROM environments WHERE project_id = $1 AND slug = $2 FOR SHARE
+`
+
+type WorkspaceEnvironmentBySlugParams struct {
+	ProjectID int64  `json:"project_id"`
+	Slug      string `json:"slug"`
+}
+
+type WorkspaceEnvironmentBySlugRow struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+func (q *Queries) WorkspaceEnvironmentBySlug(ctx context.Context, arg WorkspaceEnvironmentBySlugParams) (WorkspaceEnvironmentBySlugRow, error) {
+	row := q.db.QueryRow(ctx, workspaceEnvironmentBySlug, arg.ProjectID, arg.Slug)
+	var i WorkspaceEnvironmentBySlugRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
 }

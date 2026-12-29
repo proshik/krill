@@ -96,11 +96,19 @@ func (s *Service) CreateProject(ctx context.Context, orgID int64, name, descript
 // it is the stable internal key (not shown in URLs, which use the id), and
 // regenerating it could collide with a sibling project's slug.
 func (s *Service) RenameProject(ctx context.Context, projID int64, name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return ErrEmptyName
+	name, err := ProjectDisplayName(name)
+	if err != nil {
+		return err
 	}
 	return s.q.UpdateProjectName(ctx, db.UpdateProjectNameParams{ID: projID, Name: name})
+}
+
+func ProjectDisplayName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", ErrEmptyName
+	}
+	return name, nil
 }
 
 // CreateEnvironment creates an environment in the project.

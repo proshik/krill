@@ -1,5 +1,9 @@
 # Clone an environment
 
+For discovery or creating an empty environment without cloning, see the
+[workspace catalog and creation guide](agent-api/workspace.md#discover-and-change-the-workspace).
+The catalog is not the environment's Settings page and exposes no clone controls.
+
 An organization admin or owner opens the source environment's **Settings** page
 and uses its **Clone environment** section. Enter a new name: the suggested name is `staging`
 for `production`, or `<source>-copy` otherwise. An existing name produces an

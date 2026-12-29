@@ -22,23 +22,26 @@ func (q *Queries) CountEnvironments(ctx context.Context, projectID int64) (int64
 }
 
 const createProject = `-- name: CreateProject :one
+WITH owner_org AS MATERIALIZED (
+    SELECT o.id FROM organizations o WHERE o.id = $4 FOR NO KEY UPDATE
+)
 INSERT INTO projects (organization_id, name, slug, description)
-VALUES ($1, $2, $3, $4) RETURNING id, organization_id, name, slug, description, created_at
+SELECT id, $1::text, $2::text, $3::text FROM owner_org RETURNING id, organization_id, name, slug, description, created_at
 `
 
 type CreateProjectParams struct {
-	OrganizationID int64  `json:"organization_id"`
 	Name           string `json:"name"`
 	Slug           string `json:"slug"`
 	Description    string `json:"description"`
+	OrganizationID int64  `json:"organization_id"`
 }
 
 func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (Project, error) {
 	row := q.db.QueryRow(ctx, createProject,
-		arg.OrganizationID,
 		arg.Name,
 		arg.Slug,
 		arg.Description,
+		arg.OrganizationID,
 	)
 	var i Project
 	err := row.Scan(
@@ -50,6 +53,30 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (P
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const createWorkspaceProject = `-- name: CreateWorkspaceProject :one
+INSERT INTO projects (organization_id, name, slug, description)
+VALUES ($1, $2, $3, $4) ON CONFLICT (organization_id, slug) DO NOTHING RETURNING id
+`
+
+type CreateWorkspaceProjectParams struct {
+	OrganizationID int64  `json:"organization_id"`
+	Name           string `json:"name"`
+	Slug           string `json:"slug"`
+	Description    string `json:"description"`
+}
+
+func (q *Queries) CreateWorkspaceProject(ctx context.Context, arg CreateWorkspaceProjectParams) (int64, error) {
+	row := q.db.QueryRow(ctx, createWorkspaceProject,
+		arg.OrganizationID,
+		arg.Name,
+		arg.Slug,
+		arg.Description,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const deleteProject = `-- name: DeleteProject :exec
@@ -164,8 +191,52 @@ func (q *Queries) ListProjectsWithCounts(ctx context.Context, organizationID int
 	return items, nil
 }
 
+const lockWorkspaceOrganization = `-- name: LockWorkspaceOrganization :one
+SELECT id FROM organizations WHERE id = $1 FOR NO KEY UPDATE
+`
+
+func (q *Queries) LockWorkspaceOrganization(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockWorkspaceOrganization, id)
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockWorkspaceProject = `-- name: LockWorkspaceProject :one
+SELECT p.id, p.name, p.slug, p.xmin::text AS row_version
+FROM projects p WHERE p.organization_id = $1 AND p.id = $2 FOR NO KEY UPDATE
+`
+
+type LockWorkspaceProjectParams struct {
+	OrgID     int64 `json:"org_id"`
+	ProjectID int64 `json:"project_id"`
+}
+
+type LockWorkspaceProjectRow struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Slug       string `json:"slug"`
+	RowVersion string `json:"row_version"`
+}
+
+func (q *Queries) LockWorkspaceProject(ctx context.Context, arg LockWorkspaceProjectParams) (LockWorkspaceProjectRow, error) {
+	row := q.db.QueryRow(ctx, lockWorkspaceProject, arg.OrgID, arg.ProjectID)
+	var i LockWorkspaceProjectRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Slug,
+		&i.RowVersion,
+	)
+	return i, err
+}
+
 const updateProjectName = `-- name: UpdateProjectName :exec
-UPDATE projects SET name = $2 WHERE id = $1
+WITH owner_org AS MATERIALIZED (
+    SELECT o.id FROM organizations o JOIN projects p ON p.organization_id = o.id
+    WHERE p.id = $1 FOR NO KEY UPDATE OF o
+)
+UPDATE projects p SET name = $2 FROM owner_org o
+WHERE p.id = $1 AND p.organization_id = o.id
 `
 
 type UpdateProjectNameParams struct {
@@ -176,4 +247,137 @@ type UpdateProjectNameParams struct {
 func (q *Queries) UpdateProjectName(ctx context.Context, arg UpdateProjectNameParams) error {
 	_, err := q.db.Exec(ctx, updateProjectName, arg.ID, arg.Name)
 	return err
+}
+
+const workspaceCatalog = `-- name: WorkspaceCatalog :one
+WITH selected AS MATERIALIZED (
+    SELECT p.id, p.name, p.slug, p.xmin::text AS row_version
+    FROM projects p WHERE p.organization_id = $2
+      AND ($1::bigint = 0 OR p.id = $1)
+), envs AS (
+    SELECT e.id, e.project_id, e.name, e.slug,
+        jsonb_build_object('running', a.running, 'idle', a.idle, 'deploying', a.deploying,
+                           'error', a.failed, 'unknown', a.total-a.running-a.idle-a.deploying-a.failed) AS app_statuses,
+        a.total AS applications,
+        (SELECT count(*) FROM systems s WHERE s.environment_id = e.id) AS systems,
+        (SELECT count(*) FROM logical_databases d JOIN db_instances i ON i.id = d.instance_id
+         WHERE d.environment_id = e.id AND i.organization_id = $2) AS databases,
+        (SELECT count(*) FROM s3_buckets b JOIN db_instances i ON i.id = b.instance_id
+         WHERE b.environment_id = e.id AND i.organization_id = $2) AS buckets
+    FROM environments e JOIN selected p ON p.id = e.project_id
+    CROSS JOIN LATERAL (
+        SELECT count(*) AS total, count(*) FILTER (WHERE status = 'running') AS running,
+               count(*) FILTER (WHERE status = 'idle') AS idle, count(*) FILTER (WHERE status = 'deploying') AS deploying,
+               count(*) FILTER (WHERE status = 'error') AS failed
+        FROM applications WHERE environment_id = e.id
+    ) a
+)
+SELECT (SELECT COALESCE(jsonb_agg(to_jsonb(p) || jsonb_build_object('environments',
+          (SELECT COALESCE(jsonb_agg(to_jsonb(e) ORDER BY e.id), '[]'::jsonb) FROM envs e WHERE e.project_id = p.id))
+          ORDER BY p.id), '[]'::jsonb) FROM selected p)::jsonb AS catalog
+WHERE $1::bigint = 0 OR EXISTS (SELECT 1 FROM selected)
+`
+
+type WorkspaceCatalogParams struct {
+	ProjectID int64 `json:"project_id"`
+	OrgID     int64 `json:"org_id"`
+}
+
+func (q *Queries) WorkspaceCatalog(ctx context.Context, arg WorkspaceCatalogParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, workspaceCatalog, arg.ProjectID, arg.OrgID)
+	var catalog []byte
+	err := row.Scan(&catalog)
+	return catalog, err
+}
+
+const workspaceProjectBySlug = `-- name: WorkspaceProjectBySlug :one
+SELECT id, name, description FROM projects WHERE organization_id = $1 AND slug = $2
+`
+
+type WorkspaceProjectBySlugParams struct {
+	OrganizationID int64  `json:"organization_id"`
+	Slug           string `json:"slug"`
+}
+
+type WorkspaceProjectBySlugRow struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+func (q *Queries) WorkspaceProjectBySlug(ctx context.Context, arg WorkspaceProjectBySlugParams) (WorkspaceProjectBySlugRow, error) {
+	row := q.db.QueryRow(ctx, workspaceProjectBySlug, arg.OrganizationID, arg.Slug)
+	var i WorkspaceProjectBySlugRow
+	err := row.Scan(&i.ID, &i.Name, &i.Description)
+	return i, err
+}
+
+const workspaceProjectNameTaken = `-- name: WorkspaceProjectNameTaken :one
+SELECT EXISTS (SELECT 1 FROM projects
+               WHERE organization_id = $1 AND name = $2 AND id <> $3)
+`
+
+type WorkspaceProjectNameTakenParams struct {
+	OrgID    int64  `json:"org_id"`
+	Name     string `json:"name"`
+	ExceptID int64  `json:"except_id"`
+}
+
+func (q *Queries) WorkspaceProjectNameTaken(ctx context.Context, arg WorkspaceProjectNameTakenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, workspaceProjectNameTaken, arg.OrgID, arg.Name, arg.ExceptID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const workspaceSearch = `-- name: WorkspaceSearch :one
+WITH selected AS MATERIALIZED (
+    SELECT p.id, p.name FROM projects p WHERE p.organization_id = $2
+      AND ($1::bigint = 0 OR p.id = $1)
+), envs AS MATERIALIZED (
+    SELECT e.id, e.project_id, e.name, p.name AS project_name
+    FROM environments e JOIN selected p ON p.id = e.project_id
+), servers AS MATERIALIZED (
+    SELECT id, name FROM db_instances WHERE organization_id = $2
+), databases AS (
+    SELECT d.id, d.name, d.instance_id, e.project_id, e.id AS environment_id,
+           ARRAY[e.project_name, e.name, d.name] AS path FROM logical_databases d
+    JOIN envs e ON e.id = d.environment_id JOIN servers i ON i.id = d.instance_id
+), buckets AS (
+    SELECT b.id, b.name, b.instance_id, e.project_id, e.id AS environment_id,
+           ARRAY[e.project_name, e.name, b.name] AS path FROM s3_buckets b
+    JOIN envs e ON e.id = b.environment_id JOIN servers i ON i.id = b.instance_id
+), candidates (kind, id, name, project_id, environment_id, server_id, path) AS (
+    SELECT 'project', id, name, id, 0::bigint, 0::bigint, ARRAY[name] FROM selected
+    UNION ALL SELECT 'environment', id, name, project_id, id, 0::bigint, ARRAY[project_name, name] FROM envs
+    UNION ALL SELECT 'app', a.id, a.name, e.project_id, e.id, 0::bigint, ARRAY[e.project_name, e.name, a.name]
+        FROM applications a JOIN envs e ON e.id = a.environment_id
+    UNION ALL SELECT 'system', s.id, s.name, e.project_id, e.id, 0::bigint, ARRAY[e.project_name, e.name, s.name]
+        FROM systems s JOIN envs e ON e.id = s.environment_id
+    UNION ALL SELECT 'logical_database', id, name, project_id, environment_id, instance_id, path FROM databases
+    UNION ALL SELECT 'bucket', id, name, project_id, environment_id, instance_id, path FROM buckets
+    UNION ALL SELECT 'database_server', i.id, i.name, 0::bigint, 0::bigint, 0::bigint, ARRAY[i.name]
+        FROM servers i WHERE $1::bigint = 0
+          OR EXISTS (SELECT 1 FROM databases d WHERE d.instance_id = i.id)
+          OR EXISTS (SELECT 1 FROM buckets b WHERE b.instance_id = i.id)
+), matches AS (
+    SELECT c.kind, c.id, c.name, c.project_id, c.environment_id, c.server_id, c.path, row_number() OVER (PARTITION BY kind ORDER BY lower(name), id) AS rank
+    FROM candidates c WHERE $3::text <> '' AND name ILIKE $3
+)
+SELECT (SELECT COALESCE(jsonb_agg(to_jsonb(m) - 'rank' ORDER BY m.kind, m.rank), '[]'::jsonb)
+        FROM matches m WHERE m.rank <= 32)::jsonb AS matches
+WHERE $1::bigint = 0 OR EXISTS (SELECT 1 FROM selected)
+`
+
+type WorkspaceSearchParams struct {
+	ProjectID int64  `json:"project_id"`
+	OrgID     int64  `json:"org_id"`
+	Pattern   string `json:"pattern"`
+}
+
+func (q *Queries) WorkspaceSearch(ctx context.Context, arg WorkspaceSearchParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, workspaceSearch, arg.ProjectID, arg.OrgID, arg.Pattern)
+	var matches []byte
+	err := row.Scan(&matches)
+	return matches, err
 }
