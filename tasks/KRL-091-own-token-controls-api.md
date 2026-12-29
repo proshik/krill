@@ -10,8 +10,7 @@ needs_person: true
 touches:
   - tasks/KRL-091-own-token-controls-api.md
   - internal/api/token_controls*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/server/api_routes_workspace.go
   - internal/server/api_token_controls*.go
   - internal/server/api_token_handlers.go
   - internal/server/api_middleware.go
@@ -19,21 +18,16 @@ touches:
   - internal/api/token.go
   - internal/database/queries/api_tokens.sql
   - internal/database/gen/api_tokens.sql.go
-  - internal/database/gen/querier.go
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_workspace.go
   - internal/mcpsrv/token_controls*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_workspace.go
   - internal/krillcli/cli/token_controls*.go
   - internal/krillcli/client/token_controls*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_token_controls*_test.go
   - docs/internals/security.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/workspace.md
+  - docs/guides/agent-api/workspace.md
+  - skills/krill-deploy/references/workspace.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -64,7 +58,7 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/workspace.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -84,8 +78,10 @@ created: "2026-12-28"
 
 ## Context
 
+В матрице — `GET O/api-tokens` (панель).
+
 `internal/server/api_token_handlers.go:74–96` и
 `internal/server/api_token_handlers.go:173–195` — личные токены;
-`internal/server/server.go:493–494` и `internal/server/server.go:566` — разные права;
+`internal/server/server.go:466–467` и `internal/server/server.go:539` — разные права;
 `internal/api/apps.go:19–26` — whoami.
-База `78e56cb`: сверено по исходникам, живой сценарий не проверен.
+Сверено по исходникам при переносе регистраций, живой сценарий не проверен.

@@ -9,17 +9,9 @@ import (
 
 const updatePrefix = "krill_update_"
 
-var updateTools = map[string]string{
-	"status":    "Show Krill instance versions, updater phase and install/rollback blockers. Latest is cached.",
-	"check":     "Refresh the instance release check (once per minute). installer_required blocks a binary-only install.",
-	"install":   "Install exactly expected_tag, the checked latest release, and restart Krill. Use a fresh UUID id; retry only with the same id and tag. Admission is not success: reconnect and read krill_update_operation.",
-	"rollback":  "Roll back the Krill instance to exactly expected_tag, the previous release, and restart. Use a fresh UUID id; retry only with the same id and tag. Reconnect and read krill_update_operation.",
-	"operation": "Read an instance update or rollback by UUID id. Only confirmed proves startup for that operation. Unknown or an older server without this tool is inconclusive.",
-}
-
-func registerUpdateTools(srv *mcp.Server, svc *api.Updates) {
-	for verb, description := range updateTools {
-		name := updatePrefix + verb
+func updateTool(svc *api.Updates, verb, description string) toolRegistration {
+	name := updatePrefix + verb
+	return toolRegistration{name, func(srv *mcp.Server, _ *api.Service) {
 		fields := api.UpdateFields(verb)
 		props := map[string]any{}
 		for _, field := range fields {
@@ -32,5 +24,5 @@ func registerUpdateTools(srv *mcp.Server, svc *api.Updates) {
 				return out, err
 			}), nil
 		})
-	}
+	}}
 }

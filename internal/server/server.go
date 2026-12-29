@@ -281,15 +281,12 @@ func (s *Server) SetAPI(a *api.Authenticator, svc *api.Service) {
 	s.apiSvc = svc
 	s.apiLimiter = newTokenLimiter(apiTokenRateLimit, apiTokenRateWindow)
 	if svc != nil {
-		svc.SetProvisioner(envProvisioner{apiProvisioner{s: s}})
-		svc.SetInstanceURL(s.baseURL)
+		s.configureStockData(svc)
+		s.configureStockDiagnostics(svc)
 		// A wait (a deployment, a log line) ends when Krill starts shutting
 		// down: StopStreams runs on http.Server.RegisterOnShutdown.
 		svc.SetStopping(s.streams())
-		svc.SetMetricsInterval(s.cfg.MetricsInterval)
 		svc.SetResourceDefaults(s.cfg.DefaultMemoryLimit, s.cfg.DefaultCPULimit)
-		svc.SetBackups(apiBackups{s: s})
-		svc.SetGateway(apiGateway{s: s})
 		svc.SetDomainSettings(s.domainSettings)
 		svc.SetLink(s.link, s.egressGate)
 		s.mcpHandler = mcpsrv.New(svc, &s.stateBackupAPI, &s.updateAPI, s.cfg.MCPSessionTimeout).Handler()
@@ -409,42 +406,14 @@ func (s *Server) Router() http.Handler {
 	if s.apiAuth != nil {
 		r.Route("/api/v1", func(r chi.Router) {
 			r.Use(s.RequireAPIToken)
-			r.Get("/whoami", s.apiWhoami)
-			r.Get("/link", linkRead(s.apiSvc.LinkStatus))
-			r.Get("/link/ingress", linkRead(s.apiSvc.LinkIngressStatus))
-			s.mountIngressCommands(r, "reserve", "release", "prepare", "start", "confirm", "return")
-			r.Get("/link/traffic", s.apiLinkTraffic)
-			r.Put("/link/role", linkMutation(s.apiSvc.SetLinkRole))
-			r.Post("/link/pairing-codes", linkWrite(s.apiSvc.IssueLinkPairingCode))
-			r.Post("/link/pair", linkMutation(s.apiSvc.PairLink))
-			r.Put("/link/destinations", linkMutation(s.apiSvc.SetLinkDestinations))
-			r.Put("/link/org-grants", linkMutation(s.apiSvc.SetLinkOrgGrants))
-			r.Post("/link/peers/{name}/remove", s.apiRemoveLinkPeer)
-			r.Post("/link/unpair", s.apiUnpairLink)
-			r.Get("/deployments/{deployID}", s.apiDeploymentStatus)
-			r.Get("/backups", s.apiListBackups)
-			r.Post("/backups/{kind}/{backupID}/run", s.apiBackupNow)
-			r.Get("/updates", s.updateHandler("status"))
-			r.Get("/updates/operations/{id}", s.updateHandler("operation"))
-			for _, verb := range []string{"check", "install", "rollback"} {
-				r.Post("/updates/"+verb, s.updateHandler(verb))
-			}
-			r.Get("/state-backup", linkRead(s.stateBackupAPI.Overview))
-			r.Get("/state-backup/runs/{id}", s.apiStateBackupStatus)
-			r.Post("/state-backup/runs", s.apiStateBackupStart)
-			// Provisioning (provision-level tokens only): create, never delete.
-			r.Post("/environments/{project}/{env}/databases", s.apiCreateDatabase)
-			r.Post("/environments/{project}/{env}/apps", s.apiCreateApp)
-			r.Route("/apps", func(r chi.Router) {
-				r.Get("/", s.apiListApps)
-				// Everything below takes an app reference that may itself
-				// contain slashes (project/environment/app), so the
-				// remainder of the path is split by the trailing verb
-				// (see SplitAppRef) rather than by a chi path param.
-				r.Get("/*", s.apiAppRouter)
-				r.Post("/*", s.apiAppRouter)
-				r.Put("/*", s.apiAppRouter)
-			})
+			s.mountStockWorkspace(r)
+			s.mountStockLink(r)
+			s.mountStockDiagnostics(r)
+			s.mountStockBackups(r)
+			s.mountStockOperations(r)
+			s.mountStockStateBackups(r)
+			s.mountStockDatabases(r)
+			s.mountStockApps(r)
 		})
 
 		// MCP adapter: the same operations over streamable HTTP, behind

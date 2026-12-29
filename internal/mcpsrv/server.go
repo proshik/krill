@@ -54,16 +54,16 @@ type Server struct {
 }
 
 // New builds the MCP server over svc and registers every tool in the
-// registry (see tools.go, toolRegistrations). svc must not be nil.
+// registry (see tools.go, stockTools). svc must not be nil.
 //
 // sessionTimeout bounds how long an idle session is kept before the handler
 // closes it (see the SessionTimeout comment in New's options literal below);
 // 0 means "never close an idle session", the SDK's zero-value behavior.
 func New(svc *api.Service, stateBackups *api.StateBackups, updates *api.Updates, sessionTimeout time.Duration) *Server {
 	return newServer(sessionTimeout, func(srv *mcp.Server) {
-		registerTools(srv, svc)
-		registerStateBackupTools(srv, stateBackups)
-		registerUpdateTools(srv, updates)
+		for _, tool := range stockTools(stateBackups, updates) {
+			tool.register(srv, svc)
+		}
 	})
 }
 
@@ -78,7 +78,7 @@ func NewInstalledIngress(svc *api.Service, sessionTimeout time.Duration) *Server
 		return false
 	}
 	return newServer(sessionTimeout, func(srv *mcp.Server) {
-		for _, tool := range toolRegistrations {
+		for _, tool := range serviceTools() {
 			if tool.name == toolSetEnv {
 				registerSetEnv(srv, svc, "The change is only a draft. Fixed-ingress Deploy preserves the running environment; apply the draft in stock Krill after a verified return.")
 			} else if allowed(tool.name) {

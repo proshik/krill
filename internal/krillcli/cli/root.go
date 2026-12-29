@@ -147,8 +147,7 @@ For local image delivery, deploy (alias up) uses "delivery" in krill.yaml:
                        rather than only the changed layers. Setting it today
                        is refused before anything is built.
 
-Applications, projects and environments are created in the Krill web UI;
-this tool only deploys ones that already exist.`,
+` + provisionHelp,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -159,40 +158,20 @@ this tool only deploys ones that already exist.`,
 	root.PersistentFlags().StringVar(&g.server, "server", "", "override the context's server URL")
 	root.PersistentFlags().BoolVar(&g.asJSON, "json", false, "print machine-readable JSON where supported")
 
-	root.AddCommand(
-		newDeployCmd(),
-		newRemoteDeployCmd(),
-		newInitCmd(),
-		newLoginCmd(),
-		newContextCmd(),
-		newAppsCmd(),
-		newWhoamiCmd(),
-		newStatusCmd(),
-		newConfigCmd(),
-		newRuntimeCmd("set-volume", "volumes", "Add, set owner or detach a named volume (operator)"),
-		newRuntimeCmd("set-port", "ports", "Add or remove a published port (operator)"),
-		newRuntimeCmd("set-healthcheck", "healthcheck", "Patch the container healthcheck (operator)"),
-		newResourcesCmd(),
-		newPlacementCmd(false),
-		newPlacementCmd(true),
-		newDomainsCmd(),
-		newDomainSettingsCmd(),
-		newSetDomainCmd(),
-		newLogsCmd(),
-		newDeploymentsCmd(),
-		newDeploymentCmd(),
-		newEnvCmd(),
-		newBackupsCmd(),
-		newStateBackupCmd(),
-		newUpdateCmd(),
-		newLinkCmd(),
-		newStopCmd(),
-		newReloadCmd(),
-		newRebuildCmd(),
-		newApplySettingsCmd(),
-		newRollbackCmd(),
-		newVersionCmd(),
-	)
+	addDeployCommands(root)
+	addProvisionCommands(root)
+	addWorkspaceCommands(root)
+	addStatusCommands(root)
+	addConfigCommands(root)
+	addRuntimeCommands(root)
+	addDomainCommands(root)
+	addHistoryCommands(root)
+	addEnvCommands(root)
+	addBackupCommands(root)
+	addOperatorCommands(root)
+	addLinkCommands(root)
+	addLifecycleCommands(root)
+	addVersionCommands(root)
 	return root
 }
 

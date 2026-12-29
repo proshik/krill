@@ -1,0 +1,25 @@
+# Tenant backups and instance state
+
+[Matrix key and mode definitions](../agent-api-coverage.md) · [REST, MCP and CLI guide](../../guides/agent-api/backups.md)
+
+`api.Backups` covers tenant schedules. `api.StateBackups` has a separate operator gate and request IDs. Do not infer restore privileges from either read or a successful run.
+
+| Action | Panel | REST | MCP | CLI | Access | Modes | Boundary |
+|---|---|---|---|---|---|---|---|
+| S3 destinations | `GET O/destinations`, `POST O/destinations`, `POST O/destinations/{destID}/delete` | — | — | — | — | S | Gap [KRL-082] (destinations): backups show referenced names only. |
+| List backups and results | `GET E/databases/{dbID}`, `GET A/`, `GET E/buckets/{bucketID}` | `GET /backups` | `krill_list_backups` | `backups` | read | S | Covered: database, volume and bucket schedules and last results, not objects. |
+| Run configured backup | `POST E/databases/{dbID}/backups/{backupID}/run`, `POST A/volumes/backups/{vbID}/run`, `POST E/buckets/{bucketID}/backups/{bbID}/run` | `POST /backups/{kind}/{backupID}/run` | `krill_backup_now` | `backups run` | write | S | Covered: retention applies; compare started_at with final last_run_at. |
+| Schedule, prefix, retention, enable and delete | `POST E/databases/{dbID}/backups`, `POST E/databases/{dbID}/backups/{backupID}/toggle`, `POST E/databases/{dbID}/backups/{backupID}/delete`, `POST A/volumes/{volID}/backups`, `POST A/volumes/backups/{vbID}/toggle`, `POST A/volumes/backups/{vbID}/delete`, `POST E/buckets/{bucketID}/backups`, `POST E/buckets/{bucketID}/backups/{bbID}/toggle`, `POST E/buckets/{bucketID}/backups/{bbID}/delete` | — | — | — | — | S | Gap [KRL-083] (backup_schedules): no schedule writes. |
+| List objects and restore DB or volume | `GET E/databases/{dbID}/backups/{backupID}/objects`, `POST E/databases/{dbID}/backups/{backupID}/restore`, `GET A/volumes/backups/{vbID}/objects`, `POST A/volumes/backups/{vbID}/restore` | — | — | — | — | S | Gap [KRL-084] (recovery): safe recovery contract, no implicit in-place replacement. |
+| List complete bucket snapshots and restore to empty bucket | `GET E/buckets/{bucketID}`, `POST E/buckets/{bucketID}/backups/{bbID}/restore` | — | — | — | — | S | Gap [KRL-085] (bucket_restore): no overwrite or automatic relink. |
+| Download DB or volume backup | `GET E/databases/{dbID}/backups/{backupID}/download`, `GET A/volumes/backups/{vbID}/download` | — | — | — | — | S | Exception: bulk tenant data and secrets. |
+| Inspect state backup readiness | `GET O/krill-backups` | `GET /state-backup` | `krill_state_backup_overview` | `state-backup status` | operator | S | Covered: ready, enabled and busy. |
+| Run Krill state backup | `POST O/krill-backups/run` | `POST /state-backup/runs` | `krill_state_backup_run` | `state-backup run` | operator | S | Covered: retention even when paused; retry only the same UUID. |
+| Inspect exact state backup receipt | — | `GET /state-backup/runs/{id}` | `krill_state_backup_status` | `state-backup status` | operator | S | Exception: pass UUID, not UI history; stored is not a restore test. |
+| Storage, recipient, schedule, pause, retention and recent runs | `GET O/krill-backups`, `POST O/krill-backups`, `POST O/krill-backups/enabled` | — | — | — | — | S | Gap [KRL-086] (state_backup): only readiness exposed. Restore stays offline. |
+
+[KRL-082]: ../../../tasks/KRL-082-backup-destinations-api.md
+[KRL-083]: ../../../tasks/KRL-083-backup-schedules-api.md
+[KRL-084]: ../../../tasks/KRL-084-backup-recovery-api.md
+[KRL-085]: ../../../tasks/KRL-085-bucket-restore-api.md
+[KRL-086]: ../../../tasks/KRL-086-state-backup-settings-api.md

@@ -41,7 +41,7 @@ push succeeds, the deploy goes green, and the old image keeps running.`,
 				return err
 			}
 			if len(apps) == 0 {
-				return fmt.Errorf("this organization has no applications yet — create one in the Krill web UI first")
+				return errors.New(initNeedsApp)
 			}
 
 			counts := appPathCounts(apps)

@@ -1,0 +1,58 @@
+# Link sessions, pairing and egress
+
+Stock CLI supports `link traffic PEER` and `link ingress` commands, not status of
+the Link instance, pairing, role, peer, destination, grant or app egress controls.
+Use a protected operator channel for credentials; never request a code through a model.
+
+1. Check `krill_whoami` against the intended installation, then read
+   `krill_link_status` for the role, connection state, certificate
+   fingerprints and expiry, and error categories. Instance-wide Link calls
+   require an **operator** token and live organization and instance admin
+   rights; an ordinary provision token cannot act on the Link instance.
+2. Confirm instance-wide changes with the user before acting. Use
+   `krill_link_set_role` with `role` (`off`, `client`, `relay`) and, for a relay,
+   `link_host`. `krill_link_remove_peer` takes the relay peer's `name` and
+   closes its session. `krill_link_unpair` forgets only the local client pair.
+3. On the relay, `krill_link_pairing_code` takes `peer_name` and returns
+   `{code, expires_at}`. The intended client must be able to reach **`link_host:443`**,
+   the address embedded by the API. If it needs a different dial address, the relay
+   operator can set an address override in Settings → Link when issuing the code;
+   the certificate name and CA pin stay tied to the relay. On the client,
+   `krill_link_pair` takes `{code}`. Use a channel that keeps the credential out
+   of model transcripts, prompts, logs and chat, or let the operator pair directly.
+   Issuance is not idempotent: **never retry it automatically** after a timeout
+   or lost response. If redemption is uncertain, read status on both sides: check
+   the client's saved pair and the relay's peer and open-code metadata. A saved
+   pair, including `already_paired`, is not a reason to retry; that refusal does
+   not prove which code was used. For an unpaired client with a retryable failure,
+   retry only with the same still-live code in the same client process while it
+   retains the original pending key. If that key or code is gone and either side
+   has state left over, agree on the exact cleanup with the operator before
+   removing a peer, unpairing or issuing a replacement.
+4. To change an instance list, read its current value first and confirm the
+   complete desired set, including any removals. On a relay call
+   `krill_link_set_destinations` with `destinations` (an array of `host:port`
+   strings); on a client call `krill_link_set_org_grants` with `orgs` (an array
+   of numeric organization IDs). `[]` clears the whole list. Both replace
+   atomically; invalid input leaves the current set intact. The rollback gate
+   can refuse additions to `orgs` but never blocks revocation alone. Read
+   status back; narrowing a list affects new egress connections.
+5. In a granted client organization, use `krill_app_link` to read the saved
+   and offered destinations. **Get explicit production confirmation before
+   saving**, not just before deploying: a save can change routes for an app
+   already attached to Link egress. With write access, pass `app` and the
+   **complete** `destinations` array (such as `["api.example.test:443"]`) to
+   `krill_app_set_egress`; use `[]` to clear it. A 404 also covers a missing grant.
+6. `pending` compares the saved list with the last successful deployment that
+   recorded Link; it is not a reachability check. Only deploy if requested and,
+   for production, separately confirmed. After a deploy finishes, read
+   `krill_app_link` again and verify connectivity from app behavior.
+
+For relay traffic compare `krill_link_traffic` snapshots only for the same peer,
+filters and counter set. Neither a byte delta nor an open session proves delivery.
+For [ingress](../SKILL.md#manage-installed-link-ingress) use the separate recovery
+procedure. The REST commands are POSTs under `/api/v1/link/ingress/` with the
+same named fields as the tools; operation lookup is `GET /api/v1/link/ingress/operations/{id}`.
+Do not repeat a transition on a new ID after a disconnect.
+
+[Context, approval and secret handling](../SKILL.md#four-rules)

@@ -10,29 +10,23 @@ needs_person: true
 touches:
   - tasks/KRL-073-app-autodeploy-api.md
   - internal/api/autodeploy*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/server/api_routes_apps.go
   - internal/server/api_autodeploy*.go
   - internal/server/api_handlers.go
   - internal/server/api_handlers_test.go
   - internal/server/webhook_handlers.go
   - internal/database/queries/applications.sql
   - internal/database/gen/applications.sql.go
-  - internal/database/gen/querier.go
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_apps.go
   - internal/mcpsrv/autodeploy*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_apps.go
   - internal/krillcli/cli/autodeploy*.go
   - internal/krillcli/client/autodeploy*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_autodeploy*_test.go
   - docs/internals/deploy.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/apps.md
+  - docs/guides/agent-api/apps.md
+  - skills/krill-deploy/references/apps.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -61,7 +55,7 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/apps.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -80,7 +74,9 @@ created: "2026-12-28"
 
 ## Context
 
+В матрице — `POST A/autodeploy/enable` (панель).
+
 `internal/server/webhook_handlers.go:50–104` — GitHub;
 `internal/server/webhook_handlers.go:109–164` — создание, сохранение и смена секрета, deploy
-hook; `internal/server/server.go:675–677` — управление.
-База `78e56cb`: сверено по исходникам, живой сценарий не проверен.
+hook; `internal/server/server.go:648–650` — управление.
+Сверено по исходникам при переносе регистраций, живой сценарий не проверен.

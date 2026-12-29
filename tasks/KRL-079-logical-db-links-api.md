@@ -9,32 +9,31 @@ depends_on: []
 touches:
   - tasks/KRL-079-logical-db-links-api.md
   - internal/api/logical_db*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/api/data_services.go
+  - internal/server/api_routes_data.go
+  - internal/server/api_handlers.go
+  - internal/server/api_handlers_test.go
   - internal/server/api_logical_db*.go
+  - internal/dbservice/provision.go
+  - internal/dbservice/connstats*_test.go
   - internal/server/db_handlers.go
   - internal/server/db_link_handlers.go
   - internal/server/env_pages.go
   - internal/api/config.go
   - internal/database/queries/db_links.sql
   - internal/database/gen/db_links.sql.go
-  - internal/database/gen/querier.go
   - internal/database/queries/logical_databases.sql
   - internal/database/gen/logical_databases.sql.go
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_data.go
   - internal/mcpsrv/logical_db*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_data.go
   - internal/krillcli/cli/logical_db*.go
   - internal/krillcli/client/logical_db*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_logical_db*_test.go
   - docs/internals/databases.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/data.md
+  - docs/guides/agent-api/data.md
+  - skills/krill-deploy/references/data.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -45,8 +44,8 @@ created: "2026-12-28"
 Отличать ресурс окружения от его сервера и безопасно отключать конкретную инъекцию
 переменной, не удаляя базу.
 
-До реализации зафиксировать с владельцем минимальный уровень каждой операции и последствия
-для ранее выданных токенов.
+До реализации явно согласовать и зафиксировать с владельцем минимальный уровень
+каждой операции и последствия для ранее выданных токенов.
 
 ## Acceptance
 
@@ -64,7 +63,7 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/data.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -82,6 +81,12 @@ created: "2026-12-28"
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `GET E/databases` (панель).
+
+Для статистики подключить `dbsvc.ConnectionStats` через группу данных: отсутствие
+исполнителя не означает нулевую нагрузку. Для операций по приложению сохранять общий
+`apiVerbs`/`SplitAppRef`, не переносить путь формы с linkID как второй суффикс.
 
 `internal/server/db_handlers.go:136–223` — детали и статистика;
 `internal/server/db_link_handlers.go:121–141` — снятие; `internal/api/provision.go:98–112` —

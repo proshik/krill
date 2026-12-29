@@ -12,32 +12,28 @@ touches:
   - internal/api/app_metrics*.go
   - internal/api/service.go
   - internal/server/server.go
-  - internal/server/api_app_metrics*.go
+  - internal/server/api_routes_apps.go
   - internal/server/api_handlers.go
   - internal/server/api_handlers_test.go
+  - internal/server/api_app_metrics*.go
   - internal/server/metrics_handlers.go
   - internal/server/metrics_status.go
   - internal/appmetrics/appmetrics.go
   - internal/observability/apps_status.go
   - internal/database/queries/app_metrics.sql
   - internal/database/gen/app_metrics.sql.go
-  - internal/database/gen/querier.go
   - docs/guides/metrics.md
   - docs/internals/networking.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_apps.go
   - internal/mcpsrv/app_metrics*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_apps.go
   - internal/krillcli/cli/app_metrics*.go
   - internal/krillcli/client/app_metrics*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_app_metrics*_test.go
   - docs/internals/operations.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/monitoring.md
+  - docs/guides/agent-api/monitoring.md
+  - skills/krill-deploy/references/monitoring.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -67,7 +63,7 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/monitoring.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -85,6 +81,8 @@ created: "2026-12-28"
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `GET A/metrics/status` (панель).
 
 `internal/server/metrics_handlers.go:27–63` — конфликты;
 `internal/server/metrics_handlers.go:131–247` — endpoint, env и ротация;

@@ -10,29 +10,24 @@ needs_person: true
 touches:
   - tasks/KRL-081-bucket-key-rotation-api.md
   - internal/api/bucket_keys*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/api/data_services.go
+  - internal/server/api_routes_data.go
   - internal/server/api_bucket_keys*.go
   - internal/server/bucket_handlers.go
   - internal/dbservice/s3.go
   - internal/database/queries/s3_buckets.sql
   - internal/database/gen/s3_buckets.sql.go
-  - internal/database/gen/querier.go
   - docs/guides/buckets.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_data.go
   - internal/mcpsrv/bucket_keys*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_data.go
   - internal/krillcli/cli/bucket_keys*.go
   - internal/krillcli/client/bucket_keys*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_bucket_keys*_test.go
   - docs/internals/databases.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/data.md
+  - docs/guides/agent-api/data.md
+  - skills/krill-deploy/references/data.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -62,7 +57,7 @@ created: "2026-12-28"
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/data.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -80,6 +75,8 @@ created: "2026-12-28"
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `POST E/buckets/{bucketID}/rotate` (панель).
 
 `internal/server/bucket_handlers.go:313–393` — два шага;
 `internal/database/queries/s3_buckets.sql:31–40` — смена и очистка;

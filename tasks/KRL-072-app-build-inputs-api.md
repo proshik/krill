@@ -10,8 +10,7 @@ needs_person: true
 touches:
   - tasks/KRL-072-app-build-inputs-api.md
   - internal/api/build_inputs*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/server/api_routes_apps.go
   - internal/server/api_build_inputs*.go
   - internal/server/api_handlers.go
   - internal/server/api_handlers_test.go
@@ -19,21 +18,16 @@ touches:
   - internal/api/config.go
   - internal/database/queries/applications.sql
   - internal/database/gen/applications.sql.go
-  - internal/database/gen/querier.go
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_apps.go
   - internal/mcpsrv/build_inputs*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_apps.go
   - internal/krillcli/cli/build_inputs*.go
   - internal/krillcli/client/build_inputs*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_build_inputs*_test.go
   - docs/internals/deploy.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/apps.md
+  - docs/guides/agent-api/apps.md
+  - skills/krill-deploy/references/apps.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -62,7 +56,7 @@ args в канал передачи секретов.
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/apps.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -81,6 +75,8 @@ args в канал передачи секретов.
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `POST A/build` (панель).
 
 `internal/server/app_handlers.go:232–262` — отсутствие поля сохраняет секрет;
 `internal/api/config.go:38–49` — имена; `internal/database/queries/applications.sql:49` —

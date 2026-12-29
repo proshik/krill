@@ -9,8 +9,12 @@ import (
 
 	"github.com/proshik/krill/internal/api"
 	"github.com/proshik/krill/internal/krillcli/client"
-	"github.com/proshik/krill/internal/selfupdate"
 )
+
+type responsePair struct {
+	name             string
+	cliType, apiType any
+}
 
 // TestResponseTypesMatchTheServer is the safety net for the decision not to
 // import internal/api's types directly.
@@ -27,10 +31,7 @@ import (
 // the server, and `go list -deps` (which ignores test imports) can be used in
 // CI to prove it.
 func TestResponseTypesMatchTheServer(t *testing.T) {
-	pairs := []struct {
-		name             string
-		cliType, apiType any
-	}{
+	checkResponseTypes(t, []responsePair{
 		{"Whoami", client.Whoami{}, api.WhoamiResult{}},
 		{"App", client.App{}, api.AppSummary{}},
 		{"AppStatus", client.AppStatus{}, api.AppStatus{}},
@@ -49,11 +50,11 @@ func TestResponseTypesMatchTheServer(t *testing.T) {
 		{"DomainStatus", client.DomainStatus{}, api.DomainStatusResult{}},
 		{"DomainSettings", client.DomainSettings{}, api.DomainSettingsResult{}},
 		{"RollbackAccepted", client.RollbackAccepted{}, api.RollbackAccepted{}},
-		{"StateBackupOverview", client.StateBackupOverview{}, api.StateBackupOverview{}},
-		{"StateBackupResult", client.StateBackupResult{}, api.StateBackupResult{}},
-		{"UpdateStatus", client.UpdateStatus{}, api.UpdateStatus{}},
-		{"UpdateOperation", client.UpdateOperation{}, selfupdate.Operation{}},
-	}
+	})
+}
+
+func checkResponseTypes(t *testing.T, pairs []responsePair) {
+	t.Helper()
 	for _, p := range pairs {
 		t.Run(p.name, func(t *testing.T) {
 			cli := jsonTags(reflect.TypeOf(p.cliType))

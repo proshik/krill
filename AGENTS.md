@@ -109,7 +109,7 @@ Before changing a feature, read the internals file in the right column.
 | Cluster, topology, systems, monitoring | SSH worker join and placement, node-aware exec, topology map, environment canvas, cluster-wide stats | [cluster.md](docs/internals/cluster.md) |
 | Self-update, state backup | install a release from Settings → Updates with dead-man rollback; age-encrypted `pg_dump` of Krill's own DB to S3 | [operations.md](docs/internals/operations.md) |
 | Observability, metrics, notifications, logs, terminal | Alloy node agent and app collector, Telegram alerts and digest, structured log viewer, web terminal | [operations.md](docs/internals/operations.md) |
-| Agent API | sixteen operations (status with Swarm tasks/health/usage, windowed logs and waiting for a line, waiting deploys, config, backups, domain checks) plus four provisioning ones over `/api/v1` and `/mcp`, org-scoped bearer tokens | [agent-api.md](docs/internals/agent-api.md) |
+| Agent API | topic contracts over `/api/v1` and `/mcp`, org-scoped bearer tokens, restricted ingress allowlists and CLI parity | [agent-api.md](docs/internals/agent-api.md) |
 | Auth and secrets | tenancy chain, RBAC, instance operator, password changes, `secret.Enc`/`Dec` | [security.md](docs/internals/security.md) |
 | Web UI | page frame, CSS, i18n, `app.js` helpers | [ui.md](docs/internals/ui.md) |
 | Packages, data model, migrations | detailed package map, data-model facts, migration policy | [code-map.md](docs/internals/code-map.md) |
@@ -435,7 +435,10 @@ the migrations themselves in `internal/database/migrations`.
 - Brainstorm → spec (`docs/superpowers/specs/`, date-prefixed) → plan (`docs/superpowers/plans/`)
   → subagent-driven execution for the task at hand. Both directories are local-only (see the
   note at the top).
-- Subagents run STRICTLY SEQUENTIALLY and do not commit on master; only the controller commits.
+- Subagents and reviewers run STRICTLY SEQUENTIALLY and do not commit on master; only the controller commits.
+  Separate visible working sessions may develop independent, authorized tasks in separate worktrees;
+  follow [parallel API work](docs/development.md#parallel-api-work). This grants no permission to start
+  tasks, change access, publish or deploy. Integrate one task at a time.
 - Always verify with `make test` before committing.
 - **Docs layout:** `README.md` is a short landing page (badges, screenshots from `docs/images/`,
   features, quick start, status, docs index) — keep detail in `docs/`. User and operator docs:

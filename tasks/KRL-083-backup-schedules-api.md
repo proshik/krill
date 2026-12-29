@@ -10,38 +10,36 @@ needs_person: true
 touches:
   - tasks/KRL-083-backup-schedules-api.md
   - internal/api/backup_schedules*.go
-  - internal/api/service.go
-  - internal/server/server.go
+  - internal/api/data_services.go
+  - internal/server/api_routes_data.go
+  - internal/server/api_routes_backups.go
   - internal/server/api_backup_schedules*.go
+  - internal/api/backups.go
+  - internal/server/api_diagnostics.go
+  - internal/krillcli/cli/diag.go
   - internal/server/backup_handlers.go
   - internal/server/volume_backup_handlers.go
   - internal/server/bucket_backup_handlers.go
   - internal/backup/schedule.go
   - internal/backup/scheduler.go
-  - internal/api/backups.go
   - internal/database/queries/backups.sql
   - internal/database/gen/backups.sql.go
-  - internal/database/gen/querier.go
   - internal/database/queries/volume_backups.sql
   - internal/database/gen/volume_backups.sql.go
   - internal/database/queries/bucket_backups.sql
   - internal/database/gen/bucket_backups.sql.go
   - docs/guides/backups.md
   - docs/guides/buckets.md
-  - internal/mcpsrv/tools.go
+  - internal/mcpsrv/tools_backups.go
   - internal/mcpsrv/backup_schedules*.go
-  - internal/mcpsrv/server_test.go
-  - internal/krillcli/cli/root.go
+  - internal/krillcli/cli/commands_backups.go
   - internal/krillcli/cli/backup_schedules*.go
   - internal/krillcli/client/backup_schedules*.go
-  - internal/krillcli/client/client_drift_test.go
-  - internal/server/krillcli_client_test.go
+  - internal/server/krillcli_backup_schedules*_test.go
   - docs/internals/databases.md
-  - docs/internals/agent-api.md
-  - docs/internals/agent-api-coverage.md
-  - docs/guides/agent-api.md
-  - docs/guides/krill-cli.md
-  - skills/krill-deploy/SKILL.md
+  - docs/internals/agent-api/backups.md
+  - docs/guides/agent-api/backups.md
+  - skills/krill-deploy/references/backups.md
 harness: any
 reviews: {spec: 1, code: 2}
 created: "2026-12-28"
@@ -72,7 +70,7 @@ prefix, расписанием и retention.
       до поиска объекта, включая открытую MCP-сессию.
 - [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
-      `skills/krill-deploy/SKILL.md` отражают права, ограничения и способ проверки.
+      `skills/krill-deploy/references/backups.md` отражают права, ограничения и способ проверки.
 
 ## Checks
 
@@ -90,6 +88,8 @@ prefix, расписанием и retention.
 активного ingress. Не возвращать и не журналировать секреты.
 
 ## Context
+
+В матрице — `POST E/databases/{dbID}/backups` (панель).
 
 `internal/server/backup_handlers.go:51–169`,
 `internal/server/volume_backup_handlers.go:44–151` и

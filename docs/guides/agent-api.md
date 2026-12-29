@@ -24,20 +24,31 @@ env edits, [runtime drafts](#save-runtime-settings) and starting a configured ba
 app onto Krill needs — a logical database, an image app, a domain, a database link — and only for
 a token with **provision** access. Krill Link has app-scoped operations
 and **instance-wide** operations for operator tokens. Link operators can remove peers,
-unpair clients and narrow instance allowlists and grants. No API operation deletes an organization,
-project, environment, app, database, domain or volume, and there is no container shell. A backup
+unpair clients and narrow instance allowlists and grants. The API does not expose a container shell or cascading project teardown. A backup
 started through the API applies its configured retention as a scheduled one does, which can delete
 old copies. See the [Link runbook](../../skills/krill-deploy/SKILL.md#manage-krill-link) and the
 [REST/MCP contract](../internals/agent-api.md#krill-link-krl-004-stage-1).
+
+## Operations by topic
+
+- [Workspace and access](agent-api/workspace.md)
+- [App sources and releases](agent-api/apps.md)
+- [Provisioning](agent-api/provision.md)
+- [Application domains](agent-api/domains.md)
+- [Databases, buckets and bindings](agent-api/data.md)
+- [Tenant and instance backups](agent-api/backups.md)
+- [Instance operations](agent-api/operations.md)
+- [Monitoring and telemetry](agent-api/monitoring.md)
+- [Link and ingress](agent-api/link.md)
 
 ## 1. Issue a token
 
 Open **Settings → API tokens** and create one: a name, a level (**read**, **write**,
 **provision**, or **operator**) and an expiry (never, 30 or 90 days). Each level includes
 the previous one when the owner has the required rights. Give CI the lowest level it needs:
-use write for deploys and env drafts, provision for resource creation, and operator
+use write for deploys and env drafts, provision for the four creation routes below, and operator
 for privileged runtime changes and instance operations. Organization admins and owners can create tokens; only an instance admin
-can choose operator. Any member can list and revoke their own.
+can choose operator. In the panel any member can list and revoke their own.
 
 - The token (`krill_pat_…`) is shown **once**. Krill stores only its SHA-256 hash; a lost token
   can't be recovered — revoke it and issue a new one.
@@ -56,7 +67,7 @@ claude mcp add --transport http krill https://krill.example.com/mcp \
   --header "Authorization: Bearer krill_pat_..."
 ```
 
-| Level | Tools |
+| Level | Examples of stock tools |
 |-------|-------|
 | read | `krill_whoami`, `krill_list_apps`, `krill_app_status`, `krill_app_logs`, `krill_deployments`, `krill_deployment_status`, `krill_list_env`, `krill_app_config`, `krill_list_backups`, `krill_domain_status`, `krill_domain_settings`, `krill_app_link` (granted client org) |
 | write | `krill_deploy`, `krill_apply_settings`, `krill_rollback`, `krill_rebuild`, `krill_reload`, `krill_stop`, `krill_set_env`, `krill_batch_env`, `krill_set_domain`, `krill_backup_now`, `krill_app_set_egress` (granted client org; confirm production saves before calling) |
@@ -109,7 +120,7 @@ curl -sS -H "Authorization: Bearer $KRILL_TOKEN" \
 installation: `krill-cli -c prod --json status acme/production/bot`, `… logs --wait-for
 listening`, `… deployment $ID --watch` (it waits with `?wait=`), `… config`, `… domains`,
 `… backups`, `… backups run database 3 --wait`. The token stays in its config file, out of the
-command line. It has no provisioning commands. On stock Krill, use
+command line. On stock Krill, use
 [`remote-deploy APP [--tag TAG]`](krill-cli.md#deploy-a-saved-source) for `krill_deploy`:
 the saved image or cached Dockerfile build, with a bare tag override only for images.
 Unlike the REST body, the CLI requires a nonempty value if `--tag` is present.
@@ -122,7 +133,7 @@ proves readiness. If the reply is lost, inspect history and status without resub
 Fixed ingress uses the same Deploy URL for a different REST-only operation. The CLI
 checks the stock-only backups read first; this cannot exclude a concurrent mode change.
 
-| Route | Level | Notes |
+| Example stock route | Level | Notes |
 |-------|-------|-------|
 | `GET /api/v1/whoami` | read | User, organization, token level, live role, `can_write`, and `instance` — this installation's public URL and version, to tell installations apart (app ids repeat across them). |
 | `GET /api/v1/apps` | read | Every app in the organization: path, id, status, source type, image and tag, domains. |
@@ -146,22 +157,10 @@ checks the stock-only backups read first; this cannot exclude a concurrent mode 
 | `POST /api/v1/apps/{app}/rollback` | write | `{"expected_latest_deployment_id":42,"source_deployment_id":37}` — roll out a confirmed snapshot, not database or volume contents. |
 | `POST /api/v1/apps/{app}/env` | write | `{"key":"K","value":"V"}` or `{"key":"K","remove":true}` — one line, the rest untouched. The value must be a single line (base64-encode a PEM key or JSON). |
 | `POST /api/v1/backups/{kind}/{id}/run` | write | Start a configured backup now, like **Back up now** in the UI. It applies the backup's retention like a scheduled run, so it can delete the oldest stored copies (with retention 1, the only older one). Answers `{"status":"started","started_at":…}`; follow it in `GET /api/v1/backups` until `running` is false — its result is the one whose `last_run_at` equals `started_at` (a later one is a later run's; an earlier one means this run recorded nothing). `409` when a backup or restore of it is already running. |
-| `POST /api/v1/environments/{project}/{env}/databases` | provision | `{"name":"app","server":"main"}` (+ optional `db_name`, `username`) — a logical database and its owner user inside an existing Postgres server, which must be running. The password is never returned. |
-| `POST /api/v1/environments/{project}/{env}/apps` | provision | `{"name":"bot","image":"ghcr.io/acme/bot","tag":"v1","port":8080}` (+ optional `registry`, `domain`) — an image app, **not deployed**. `domain` is `{"host","tls","exposed","paths"}`; without it the app gets `<name>.<base domain>`, internal and without HTTPS. |
-| `POST /api/v1/apps/{app}/domains` | provision | `{"host":"bot.example.com","tls":true,"exposed":true,"paths":["/webhook"]}` — another domain of the app; routing applies at once to a deployed app. A host other apps already use has one HTTPS setting for all of them: omit `tls` to take it, or pass the same value. |
-| `POST /api/v1/apps/{app}/db-links` | provision | `{"var":"DATABASE_URL","database":"app"}` (a logical database of the app's environment) or `{"var":"REDIS_URL","server":"cache"}` (a Redis-compatible server); optional `field` — default `url`; an S3 server needs one of `endpoint`, `access_key`, `secret_key`, `region` (`{"var":"S3_ENDPOINT","server":"files","field":"endpoint"}`) — and, for Postgres, `scheme` (`postgres` or `postgresql`). Applied on the next deploy. |
 
-A database server or registry is named by its name or id; a reference that is one's name and
-another's id is refused as ambiguous, and so is an environment path when two projects share a
-name. A new database is refused (`409`) when the server already has a database or role of that
-name that Krill does not manage — it is never touched.
+See [provisioning](agent-api/provision.md) for the four creation requests, their bodies and repeat semantics.
 
-The four creating routes are **idempotent** on a natural key — the name in the environment, the
-host on the app, the variable on the app. Repeating a request that already took effect returns
-the existing resource with `"created": false`; one that names an existing resource with other
-settings answers `409 conflict` and changes nothing. Use the web UI for deletion.
-
-**Editing an existing domain** requires write access, not a new provisioning request. Read
+**Changing a domain flag** requires write access, not a new provisioning request. Read
 `domain-settings` with the exact host from app config (including case), then send one change:
 
 ```json
@@ -345,7 +344,7 @@ Reload the page and review the latest settings before reapplying an edit.
 Single-key `POST /env` edits the latest draft without a precondition, even in
 fixed ingress. A later edit to that key wins. Prefer an app ID: a concurrent
 rename does not retarget or cancel an already resolved single-key edit. Use a conditional batch in stock
-when a concurrent change must stop the edit. Only the panel can classify keys.
+when a concurrent change must stop the edit. Literal edits do not classify keys.
 
 ### Waiting for a log line
 
