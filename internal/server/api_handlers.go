@@ -46,19 +46,20 @@ func decodeAPIBody(r *http.Request, v any) error {
 
 // apiVerbs are the recognized trailing-segment verbs on /api/v1/apps/*.
 var apiVerbs = map[string]bool{
-	"logs":          true,
-	"env":           true,
-	"deployments":   true,
-	"deploy":        true,
-	"rebuild":       true,
-	"reload":        true,
-	"stop":          true,
-	"domains":       true,
-	"db-links":      true,
-	"config":        true,
-	"domain-status": true,
-	"link":          true,
-	"egress":        true,
+	"logs":            true,
+	"env":             true,
+	"deployments":     true,
+	"deploy":          true,
+	"rebuild":         true,
+	"reload":          true,
+	"stop":            true,
+	"domains":         true,
+	"db-links":        true,
+	"unlink-database": true,
+	"config":          true,
+	"domain-status":   true,
+	"link":            true,
+	"egress":          true,
 
 	"volumes":         true,
 	"ports":           true,
@@ -196,6 +197,10 @@ func (s *Server) dispatchAPIApp(w http.ResponseWriter, r *http.Request, installe
 		s.apiSetEnv(w, r, ref)
 	case r.Method == http.MethodPost && verb == "domains":
 		s.apiAddDomain(w, r, ref)
+	case r.Method == http.MethodGet && verb == "db-links":
+		s.apiDatabaseLinks(w, r, ref)
+	case r.Method == http.MethodPost && verb == "unlink-database":
+		s.apiUnlinkDatabase(w, r, ref)
 	case r.Method == http.MethodPost && verb == "db-links":
 		s.apiLinkDatabase(w, r, ref)
 	default:
@@ -334,6 +339,10 @@ func (s *Server) apiDeploymentStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func readAppWrite[T any](w http.ResponseWriter, r *http.Request, ref string, decode func(string, []byte) (T, error)) (api.Identity, T, bool) {
+	return readAuthorizedAppWrite(w, r, ref, api.CheckAppWriteAccess, decode)
+}
+
+func readAuthorizedAppWrite[T any](w http.ResponseWriter, r *http.Request, ref string, authorize func(api.Identity) error, decode func(string, []byte) (T, error)) (api.Identity, T, bool) {
 	id, ok := api.IdentityFrom(r.Context())
 	rc := http.NewResponseController(w)
 	fail := func(err error) (api.Identity, T, bool) {
@@ -349,7 +358,7 @@ func readAppWrite[T any](w http.ResponseWriter, r *http.Request, ref string, dec
 	if !ok {
 		return fail(errAPIIdentityMissing)
 	}
-	if err := api.CheckAppWriteAccess(id); err != nil {
+	if err := authorize(id); err != nil {
 		return fail(err)
 	}
 	if err := rc.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {

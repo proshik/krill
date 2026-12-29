@@ -165,13 +165,13 @@ func (s *Service) DropLogicalDB(ctx context.Context, inst Instance, ldb LogicalD
 // of what one logical database holds of it. Krill never terminates sessions:
 // this only shows what to look at.
 type ConnStats struct {
-	Max           int // max_connections
-	Total         int // client backends on the server
-	Database      int // ... connected to this database
-	Role          int // ... logged in as this database's owner role
-	IdleInTx      int // ... of this database idle in a transaction
-	OldestIdleTxS int // seconds the oldest of those has been idle in it
-	AdvisoryLocks int // advisory locks held by sessions of this database
+	Max           int `json:"max_connections"`
+	Total         int `json:"total_connections"`
+	Database      int `json:"database_connections"`
+	Role          int `json:"role_connections"`
+	IdleInTx      int `json:"idle_in_transaction"`
+	OldestIdleTxS int `json:"oldest_idle_seconds"`
+	AdvisoryLocks int `json:"advisory_locks"`
 }
 
 // connStatsSQL reads ConnStats in one row. dbName and user are validated
@@ -183,26 +183,28 @@ func connStatsSQL(dbName, user string) string {
  (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND usename = '%[2]s'),
  (SELECT count(*) FROM pg_stat_activity WHERE datname = '%[1]s' AND state = 'idle in transaction'),
  (SELECT coalesce(max(extract(epoch FROM now() - state_change))::int, 0) FROM pg_stat_activity WHERE datname = '%[1]s' AND state = 'idle in transaction'),
- (SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' AND a.datname = '%[1]s');
+ (SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.granted AND a.datname = '%[1]s')
+WHERE EXISTS (SELECT FROM pg_database WHERE datname = '%[1]s')
+  AND EXISTS (SELECT FROM pg_roles WHERE rolname = '%[2]s');
 `, dbName, user)
 }
 
-// ConnectionStats reads the connection budget of the instance and the share
-// of it one logical database uses. Engine-gated (nil engine → zero, tests).
+// ConnectionStats reads the server budget and the share one database uses.
 func (s *Service) ConnectionStats(ctx context.Context, inst Instance, ldb LogicalDB) (ConnStats, error) {
-	if s.engine == nil {
-		return ConnStats{}, nil
+	if s.engine == nil || inst.SuperuserPassword == "" || strings.ContainsAny(inst.SuperuserPassword, "\r\n\x00") {
+		return ConnStats{}, errors.New("connection statistics unavailable")
 	}
 	if !ValidIdent(ldb.DBName) || !ValidIdent(ldb.Username) {
 		return ConnStats{}, fmt.Errorf("invalid db or user identifier")
 	}
+	// Keep credentials out of the Docker exec configuration. Only the SQL
+	// following the first line on stdin reaches psql.
+	const script = `IFS= read -r PGPASSWORD || exit 1; export PGPASSWORD; exec psql -X -w -At -F ' ' -v ON_ERROR_STOP=1 -U "$1" -d postgres`
 	var out bytes.Buffer
-	err := s.engine.Exec(ctx, inst.AppName,
-		[]string{"psql", "-At", "-F", " ", "-v", "ON_ERROR_STOP=1", "-U", inst.Superuser, "-d", "postgres"},
-		[]string{"PGPASSWORD=" + inst.SuperuserPassword},
-		strings.NewReader(connStatsSQL(ldb.DBName, ldb.Username)), &out)
+	err := s.engine.Exec(ctx, inst.AppName, []string{"sh", "-c", script, "sh", inst.Superuser}, nil,
+		strings.NewReader(inst.SuperuserPassword+"\n"+connStatsSQL(ldb.DBName, ldb.Username)), &out)
 	if err != nil {
-		return ConnStats{}, fmt.Errorf("read connection stats: %w", err)
+		return ConnStats{}, errors.New("connection statistics unavailable")
 	}
 	return parseConnStats(out.String())
 }
@@ -214,7 +216,7 @@ func parseConnStats(out string) (ConnStats, error) {
 		line = line[i+1:]
 	}
 	if _, err := fmt.Sscan(line, &c.Max, &c.Total, &c.Database, &c.Role, &c.IdleInTx, &c.OldestIdleTxS, &c.AdvisoryLocks); err != nil {
-		return ConnStats{}, fmt.Errorf("parse connection stats %q: %w", line, err)
+		return ConnStats{}, errors.New("invalid connection statistics")
 	}
 	return c, nil
 }

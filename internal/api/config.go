@@ -180,7 +180,7 @@ func (s *Service) AppConfig(ctx context.Context, id Identity, ref string) (AppCo
 	for _, d := range doms {
 		out.Domains = append(out.Domains, configDomain(d))
 	}
-	if out.Links, err = s.configLinks(ctx, app.ID); err != nil {
+	if out.Links, err = s.configLinks(ctx, id.OrgID, app.ID); err != nil {
 		return AppConfig{}, err
 	}
 	if s.dep != nil {
@@ -325,11 +325,18 @@ func configDomain(d db.Domain) ConfigDomain {
 }
 
 // configLinks lists the app's database, server and bucket links by variable.
-func (s *Service) configLinks(ctx context.Context, appID int64) ([]ConfigLink, error) {
+func (s *Service) configLinks(ctx context.Context, orgID, appID int64) ([]ConfigLink, error) {
 	out := []ConfigLink{}
-	links, err := s.q.ListDBLinksByApplication(ctx, appID)
+	links, err := s.dbLinks(ctx, db.AgentDBLinksParams{OrgID: orgID, AppID: appID, ByID: true})
 	if err != nil {
-		return nil, fmt.Errorf("app config: list db links: %w", err)
+		return nil, err
+	}
+	for _, l := range links {
+		cl := ConfigLink{Var: l.Var, Field: l.Field, Kind: l.Kind, Target: l.Target}
+		if l.Kind == "database" {
+			cl.Server = l.Server
+		}
+		out = append(out, cl)
 	}
 	serverName := map[int64]string{}
 	server := func(id int64) (string, error) {
@@ -342,28 +349,6 @@ func (s *Service) configLinks(ctx context.Context, appID int64) ([]ConfigLink, e
 		}
 		serverName[id] = inst.Name
 		return inst.Name, nil
-	}
-	for _, l := range links {
-		cl := ConfigLink{Var: l.VarName, Field: l.Field}
-		switch {
-		case l.LogicalDatabaseID != nil:
-			ld, err := s.q.GetLogicalDatabase(ctx, *l.LogicalDatabaseID)
-			if err != nil {
-				return nil, fmt.Errorf("app config: get logical database: %w", err)
-			}
-			cl.Kind, cl.Target = "database", ld.Name
-			if cl.Server, err = server(ld.InstanceID); err != nil {
-				return nil, err
-			}
-		case l.InstanceID != nil:
-			cl.Kind = "server"
-			if cl.Target, err = server(*l.InstanceID); err != nil {
-				return nil, err
-			}
-		default:
-			continue
-		}
-		out = append(out, cl)
 	}
 	blinks, err := s.q.ListBucketLinksByApplication(ctx, appID)
 	if err != nil {
