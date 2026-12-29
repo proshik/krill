@@ -10,7 +10,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -62,7 +61,7 @@ type Client struct {
 	// latest one (a Forget, a new pairing) must not become the session.
 	gen     uint64
 	pending map[string]pendingKey // pairing keys by the code's secret hash
-	lat     atomic.Int64
+	metrics *sessionMetrics
 
 	// The relay's destination list as its last hello or lists said, and
 	// whether that relay speaks egress at all. Kept across sessions for the
@@ -95,7 +94,7 @@ func (c *Client) Status() ClientStatus {
 	defer c.mu.Unlock()
 	st := c.status
 	if st.State == StateConnected {
-		st.Latency = time.Duration(c.lat.Load())
+		st.Latency = c.metrics.latency()
 	}
 	return st
 }
@@ -232,25 +231,25 @@ func (c *Client) once(ctx context.Context, m ClientMaterial, gen uint64) bool {
 		c.mu.Unlock()
 		return false
 	}
-	c.cur = mux
+	metrics := newSessionMetrics()
+	c.cur, c.metrics = mux, metrics
 	c.status = ClientStatus{State: StateConnected, Since: time.Now(), RelayVersion: reply.KrillVersion, CertNotAfter: c.status.CertNotAfter}
 	c.relayEgress = reply.Egress
 	c.dests = SortDestinations(reply.Destinations)
 	c.ctl = ctl
 	c.mu.Unlock()
-	c.lat.Store(0)
-	slog.Info("link: connected to the relay", "relay", m.SNI, "relay_version", reply.KrillVersion)
+	slog.Info("link: connected to the relay", "relay", m.SNI, "relay_version", safeLinkVersion(reply.KrillVersion))
 	defer func() {
 		c.mu.Lock()
 		if c.cur == mux {
-			c.cur = nil
+			c.cur, c.metrics = nil, nil
 			c.ctl = nil
 		}
 		c.mu.Unlock()
 	}()
 	c.sendManifest()
 
-	go measureLatency(mux, &c.lat)
+	go measureLatency(mux, &metrics.rtt)
 	go c.acceptStreams(ctx, mux)
 	if c.renewals(ctx, mux, ctl, br, m) {
 		c.set(func(s *ClientStatus) { s.State = StateConnecting })

@@ -62,7 +62,7 @@ func newLinkCmd() *cobra.Command {
 	for _, verb := range []string{"reserve", "release", "prepare", "start", "confirm", "return", "operation"} {
 		ingress.AddCommand(ingressCommand(verb))
 	}
-	link.AddCommand(traffic, ingress)
+	link.AddCommand(traffic, ingress, linkInventoryCommand())
 	return link
 }
 

@@ -131,7 +131,7 @@ type relaySession struct {
 	src     netip.AddrPort
 	since   time.Time
 	version string
-	latency atomic.Int64 // nanoseconds, 0 until the first ping
+	metrics atomic.Pointer[sessionMetrics] // published only after hello succeeds
 	streams atomic.Int32
 
 	// egress: the client speaks egress (its hello said so), so it is sent
@@ -173,7 +173,7 @@ func (r *Relay) Session(id int64) (PeerSession, bool) {
 		return PeerSession{}, false
 	}
 	ps := PeerSession{From: s.src.Addr(), Since: s.since, Version: s.version,
-		Latency: time.Duration(s.latency.Load()), Streams: int(s.streams.Load())}
+		Latency: s.metrics.Load().latency(), Streams: int(s.streams.Load())}
 	if m := s.services.Load(); m != nil {
 		ps.Services = *m
 	}
@@ -392,7 +392,9 @@ func (r *Relay) session(mux *yamux.Session, ctl *yamux.Stream, body []byte, fp s
 		}
 		return
 	}
-	slog.Info("link: session connected", "peer", peer.Name, "from", src.Addr(), "version", hello.KrillVersion)
+	metrics := newSessionMetrics()
+	s.metrics.Store(metrics)
+	slog.Info("link: session connected", "peer", peer.Name, "from", src.Addr(), "version", safeLinkVersion(hello.KrillVersion))
 	start := time.Now()
 	defer func() {
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), 5*time.Second)
@@ -409,7 +411,7 @@ func (r *Relay) session(mux *yamux.Session, ctl *yamux.Stream, body []byte, fp s
 		cancel()
 		handlers.Wait()
 	}()
-	go measureLatency(mux, &s.latency)
+	go measureLatency(mux, &metrics.rtt)
 	go r.control(s, ctl, peer, ca)
 	for {
 		st, err := mux.AcceptStream()
@@ -495,12 +497,12 @@ func pingWithin(mux *yamux.Session, d time.Duration) bool {
 }
 
 // measureLatency pings the session every keepalive interval until it ends.
-func measureLatency(mux *yamux.Session, into *atomic.Int64) {
+func measureLatency(mux *yamux.Session, into *atomic.Pointer[time.Duration]) {
 	t := time.NewTicker(keepAlive)
 	defer t.Stop()
 	for {
 		if rtt, err := mux.Ping(); err == nil {
-			into.Store(int64(rtt))
+			into.Store(&rtt)
 		}
 		select {
 		case <-mux.CloseChan():

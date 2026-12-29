@@ -104,6 +104,12 @@ On the relay, each client's row shows its session or when it was last seen, its 
 expiry and the latest refused session: a second one from another address (a clone restored
 from a backup) or a protocol version the relay does not speak.
 
+On stock Krill, an `operator` token with both live admin roles can also read
+[`krill-cli link inventory`](agent-api/link.md#inspect-sessions-and-services) on each side.
+Compare the connection time and remote version with Settings → Link. The report omits
+connection addresses, keys, service paths and counters. It shows only the token organization's
+granted services on the client. A session or a policy match does not prove delivery.
+
 ## Send an app's traffic through the link (egress)
 
 Both installations must run a release with egress: a relay on the link core release has no

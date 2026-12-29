@@ -205,6 +205,30 @@ Categories and types the other side sends (pairing and session refusals, renewal
 unknown control messages) are matched against the known ones before they are shown or logged. Pairing attempts are limited to 10/min per source address — the address
 from the PROXY header, which is trustworthy only because of the next paragraph.
 
+### Session inventory (KRL-100)
+
+The [stock operator read](../guides/agent-api/link.md#inspect-sessions-and-services) uses
+`Service.SessionInventory`, not separate calls to `Peers` and `PeerServices`. A short read lock
+on `opMu` keeps role, pairing and list edits out of one read-only repeatable-read transaction.
+If an edit is in progress, the role disagrees with the running service or the snapshot fails,
+return unavailable rather than a partial database result. Capture listener and relay failures
+under the same role lock. Run the rollback binary check separately, outside that lock.
+Local observations are per connection, not a simultaneous snapshot of the network.
+No new dial, ping, manifest publication or counter read.
+
+- `sessionMetrics` belongs to one yamux session. Publish it with `Client.cur` under `Client.mu`
+  or after the relay hello succeeds. An old ping goroutine can only update its own cell. A nil
+  RTT means no successful ping yet. The ID is random and local; it is neither a credential nor
+  shared across the two ends. Omit unrecognized peer-supplied version strings.
+- Client offers come from that same live session, **not** the cache `RelayDestinations` keeps
+  across disconnects. Client services require a current grant and the token's organization.
+  Grant candidates are membership IDs only, not the panel's directory of organizations.
+- Read an existing relay registry slot without waiting for a database-backed admission or
+  revocation. Contention gives `unknown`; a closed mux is disconnected even before release.
+  Read only that session's bounded manifest. It may lag a grant change or omit services to fit
+  one control line. Never expose `Path`, join service IDs against local apps, or attach the
+  process-wide counters used by the panel. An allowlist match is not evidence of delivery.
+
 ### The link listener accepts only PROXY v2 + mTLS with the gateway's certificate
 
 `KRILL_LINK_LISTEN_ADDR` (default `:8445`) is listened on while the role is not `off`

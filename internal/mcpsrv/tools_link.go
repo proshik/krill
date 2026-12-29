@@ -3,6 +3,7 @@ package mcpsrv
 func linkTools() []toolRegistration {
 	return []toolRegistration{
 		{"krill_link_status", registerLinkStatus},
+		{toolLinkInventory, registerLinkInventory},
 		{toolLinkIngressStatus, registerLinkIngressStatus},
 		ingressTool("reserve", "Reserve one relay hostname for the named peer and its exact ID from ingress status."),
 		ingressTool("release", "Remove one relay reservation only for its expected peer ID; does not change DNS."),
