@@ -26,6 +26,30 @@ managed engines are now **driver-based**. Per-engine knowledge (image/spec/args/
 
 On resource lists, database, bucket and server pages, `usedByAppURL` points members to the app itself and editors to its Variables tab. Database and bucket creation without a suitable instance leads to server creation instead of an empty required selector. Backup status stays visible to members but only admins and owners get the `#backups` section and links. Successful backup actions return to that section on the source resource, using the checked tenant chain rather than a Referer.
 
+### Agent diagnostics and unlink
+
+The [stock API](agent-api/data.md) exposes logical DBs by environment and bindings by
+application. Only PostgreSQL uses a logical DB; a direct binding, e.g. Redis, goes to an
+org server. Verify the instance organization separately from the environment and require
+each consumer to share the database's environment. Never resolve link values for inventory.
+
+`ConnectionStats` uses fixed SQL, `psql -X` and stdin for the password followed by the
+query. Count only granted advisory locks, not waiters. Max and total are server-wide
+(the probe itself connects to `postgres`), as is the count by owner role; database and
+idle counts, oldest idle transaction age and locks are scoped to the selected database.
+A missing physical database or role produces no sample. The stock adapter wires the
+probe via `configureStockData`; the API never substitutes zeros for unavailable data.
+
+For unlink, release preflight row locks before acquiring `CloneProject` (project and
+environment removal), `EnvReservationLock` (competing variable writers), `LogicalDB`
+(for a logical target, also held by database deletion) and the gateway writer fence.
+Recheck the live grant, unique app path, full tenant chain and exact locked binding in
+the transaction, reject `via_relay`, and check expiry again before commit. Never delete
+by variable alone. A replacement has its own ID. An unlink removes only the saved row;
+`PendingChanges` derives the env section from the effective deploy inputs, not a separate
+flag. To exercise the real counters without Swarm, run `go test -tags=integration
+-run '^TestLogicalDBAPIPostgres$' ./internal/server` with the testcontainers environment.
+
 ## Buckets
 
 *(2026-11-06)*

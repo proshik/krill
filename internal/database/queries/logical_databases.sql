@@ -33,5 +33,22 @@ JOIN environments e ON e.id = ld.environment_id
 JOIN projects p     ON p.id = e.project_id
 WHERE ld.instance_id = $1 ORDER BY ld.created_at;
 
+-- name: AgentLogicalDatabases :many
+-- Keep empty environments and unlinked databases. A missing joined parent
+-- must be distinguishable from a database with no consumers.
+SELECT e.id AS env_id, ld.id AS database_id, ld.name AS database_name,
+       di.id AS server_id, di.name AS server_name,
+       l.var_name, a.id AS app_id, a.name AS app_name
+FROM projects p
+JOIN environments e ON e.project_id = p.id
+LEFT JOIN logical_databases ld ON ld.environment_id = e.id
+    AND (@database_id::bigint = 0 OR ld.id = @database_id)
+LEFT JOIN db_instances di ON di.id = ld.instance_id
+    AND di.organization_id = p.organization_id AND di.engine = 'postgres'
+LEFT JOIN app_db_links l ON l.logical_database_id = ld.id
+LEFT JOIN applications a ON a.id = l.application_id AND a.environment_id = e.id
+WHERE p.organization_id = @org_id AND p.name = @project_name AND e.name = @env_name
+ORDER BY e.id, ld.id, a.id, l.var_name;
+
 -- name: DeleteLogicalDatabase :exec
 DELETE FROM logical_databases WHERE id = $1;

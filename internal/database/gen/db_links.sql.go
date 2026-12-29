@@ -10,6 +10,81 @@ import (
 	"time"
 )
 
+const agentDBLinks = `-- name: AgentDBLinks :many
+SELECT a.id AS app_id, l.id AS link_id, l.var_name, l.field, l.scheme,
+       l.logical_database_id, ld.name AS database_name, di.id AS server_id, di.name AS server_name
+FROM projects p
+JOIN environments e ON e.project_id = p.id
+JOIN applications a ON a.environment_id = e.id
+LEFT JOIN app_db_links l ON l.application_id = a.id
+LEFT JOIN logical_databases ld ON ld.id = l.logical_database_id AND ld.environment_id = e.id
+LEFT JOIN db_instances di ON di.organization_id = p.organization_id AND
+    ((di.id = ld.instance_id AND di.engine = 'postgres') OR
+     (di.id = l.instance_id AND di.engine <> 'postgres'))
+WHERE p.organization_id = $1 AND
+    (($2::boolean AND a.id = $3) OR
+     (NOT $2::boolean AND p.name = $4 AND e.name = $5 AND a.name = $6))
+ORDER BY a.id, l.var_name
+`
+
+type AgentDBLinksParams struct {
+	OrgID       int64  `json:"org_id"`
+	ByID        bool   `json:"by_id"`
+	AppID       int64  `json:"app_id"`
+	ProjectName string `json:"project_name"`
+	EnvName     string `json:"env_name"`
+	AppName     string `json:"app_name"`
+}
+
+type AgentDBLinksRow struct {
+	AppID             int64   `json:"app_id"`
+	LinkID            *int64  `json:"link_id"`
+	VarName           *string `json:"var_name"`
+	Field             *string `json:"field"`
+	Scheme            *string `json:"scheme"`
+	LogicalDatabaseID *int64  `json:"logical_database_id"`
+	DatabaseName      *string `json:"database_name"`
+	ServerID          *int64  `json:"server_id"`
+	ServerName        *string `json:"server_name"`
+}
+
+func (q *Queries) AgentDBLinks(ctx context.Context, arg AgentDBLinksParams) ([]AgentDBLinksRow, error) {
+	rows, err := q.db.Query(ctx, agentDBLinks,
+		arg.OrgID,
+		arg.ByID,
+		arg.AppID,
+		arg.ProjectName,
+		arg.EnvName,
+		arg.AppName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentDBLinksRow
+	for rows.Next() {
+		var i AgentDBLinksRow
+		if err := rows.Scan(
+			&i.AppID,
+			&i.LinkID,
+			&i.VarName,
+			&i.Field,
+			&i.Scheme,
+			&i.LogicalDatabaseID,
+			&i.DatabaseName,
+			&i.ServerID,
+			&i.ServerName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createDBLink = `-- name: CreateDBLink :one
 INSERT INTO app_db_links (application_id, logical_database_id, instance_id, var_name, scheme, field)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -248,4 +323,74 @@ func (q *Queries) ListDBLinksByApplicationIDs(ctx context.Context, dollar_1 []in
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockAppDBLink = `-- name: LockAppDBLink :one
+SELECT id, application_id, logical_database_id, instance_id, var_name, scheme, field, created_at
+FROM app_db_links WHERE id = $1 AND application_id = $2 FOR UPDATE
+`
+
+type LockAppDBLinkParams struct {
+	LinkID int64 `json:"link_id"`
+	AppID  int64 `json:"app_id"`
+}
+
+type LockAppDBLinkRow struct {
+	ID                int64     `json:"id"`
+	ApplicationID     int64     `json:"application_id"`
+	LogicalDatabaseID *int64    `json:"logical_database_id"`
+	InstanceID        *int64    `json:"instance_id"`
+	VarName           string    `json:"var_name"`
+	Scheme            string    `json:"scheme"`
+	Field             string    `json:"field"`
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+func (q *Queries) LockAppDBLink(ctx context.Context, arg LockAppDBLinkParams) (LockAppDBLinkRow, error) {
+	row := q.db.QueryRow(ctx, lockAppDBLink, arg.LinkID, arg.AppID)
+	var i LockAppDBLinkRow
+	err := row.Scan(
+		&i.ID,
+		&i.ApplicationID,
+		&i.LogicalDatabaseID,
+		&i.InstanceID,
+		&i.VarName,
+		&i.Scheme,
+		&i.Field,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const unlinkAppDatabase = `-- name: UnlinkAppDatabase :execrows
+DELETE FROM app_db_links WHERE id = $1 AND application_id = $2
+    AND var_name = $3 AND field = $4 AND scheme = $5
+    AND logical_database_id IS NOT DISTINCT FROM $6::bigint
+    AND instance_id IS NOT DISTINCT FROM $7::bigint
+`
+
+type UnlinkAppDatabaseParams struct {
+	LinkID            int64  `json:"link_id"`
+	AppID             int64  `json:"app_id"`
+	VarName           string `json:"var_name"`
+	Field             string `json:"field"`
+	Scheme            string `json:"scheme"`
+	LogicalDatabaseID *int64 `json:"logical_database_id"`
+	InstanceID        *int64 `json:"instance_id"`
+}
+
+func (q *Queries) UnlinkAppDatabase(ctx context.Context, arg UnlinkAppDatabaseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, unlinkAppDatabase,
+		arg.LinkID,
+		arg.AppID,
+		arg.VarName,
+		arg.Field,
+		arg.Scheme,
+		arg.LogicalDatabaseID,
+		arg.InstanceID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

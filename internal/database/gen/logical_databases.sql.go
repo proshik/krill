@@ -10,6 +10,76 @@ import (
 	"time"
 )
 
+const agentLogicalDatabases = `-- name: AgentLogicalDatabases :many
+SELECT e.id AS env_id, ld.id AS database_id, ld.name AS database_name,
+       di.id AS server_id, di.name AS server_name,
+       l.var_name, a.id AS app_id, a.name AS app_name
+FROM projects p
+JOIN environments e ON e.project_id = p.id
+LEFT JOIN logical_databases ld ON ld.environment_id = e.id
+    AND ($1::bigint = 0 OR ld.id = $1)
+LEFT JOIN db_instances di ON di.id = ld.instance_id
+    AND di.organization_id = p.organization_id AND di.engine = 'postgres'
+LEFT JOIN app_db_links l ON l.logical_database_id = ld.id
+LEFT JOIN applications a ON a.id = l.application_id AND a.environment_id = e.id
+WHERE p.organization_id = $2 AND p.name = $3 AND e.name = $4
+ORDER BY e.id, ld.id, a.id, l.var_name
+`
+
+type AgentLogicalDatabasesParams struct {
+	DatabaseID  int64  `json:"database_id"`
+	OrgID       int64  `json:"org_id"`
+	ProjectName string `json:"project_name"`
+	EnvName     string `json:"env_name"`
+}
+
+type AgentLogicalDatabasesRow struct {
+	EnvID        int64   `json:"env_id"`
+	DatabaseID   *int64  `json:"database_id"`
+	DatabaseName *string `json:"database_name"`
+	ServerID     *int64  `json:"server_id"`
+	ServerName   *string `json:"server_name"`
+	VarName      *string `json:"var_name"`
+	AppID        *int64  `json:"app_id"`
+	AppName      *string `json:"app_name"`
+}
+
+// Keep empty environments and unlinked databases. A missing joined parent
+// must be distinguishable from a database with no consumers.
+func (q *Queries) AgentLogicalDatabases(ctx context.Context, arg AgentLogicalDatabasesParams) ([]AgentLogicalDatabasesRow, error) {
+	rows, err := q.db.Query(ctx, agentLogicalDatabases,
+		arg.DatabaseID,
+		arg.OrgID,
+		arg.ProjectName,
+		arg.EnvName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentLogicalDatabasesRow
+	for rows.Next() {
+		var i AgentLogicalDatabasesRow
+		if err := rows.Scan(
+			&i.EnvID,
+			&i.DatabaseID,
+			&i.DatabaseName,
+			&i.ServerID,
+			&i.ServerName,
+			&i.VarName,
+			&i.AppID,
+			&i.AppName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createLogicalDatabase = `-- name: CreateLogicalDatabase :one
 INSERT INTO logical_databases (instance_id, environment_id, name, db_name, username, password)
 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, instance_id, environment_id, name, db_name, username, password, created_at
