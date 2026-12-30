@@ -9,7 +9,7 @@ import (
 )
 
 func newLinkCmd() *cobra.Command {
-	link := &cobra.Command{Use: "link", Short: "Inspect Krill Link (operator)"}
+	link := &cobra.Command{Use: "link", Short: "Inspect and manage Krill Link"}
 	var serviceID string
 	var destination string
 	traffic := &cobra.Command{
@@ -63,6 +63,7 @@ func newLinkCmd() *cobra.Command {
 		ingress.AddCommand(ingressCommand(verb))
 	}
 	link.AddCommand(traffic, ingress, linkInventoryCommand())
+	addLinkControls(link)
 	return link
 }
 

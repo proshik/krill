@@ -70,6 +70,16 @@ an app domain or the panel domain uses it.
 
 ## Pair a client
 
+On stock Krill with Agent API enabled, an operator can also pair from a trusted
+local terminal with [`krill-cli link pair`](agent-api/link.md#pair-two-installations).
+Use two explicit saved HTTPS contexts, with a live operator on each installation.
+The CLI confirms both installations and uses exactly `link_host:443`; the operator
+must verify reachability from the client and no body recording at either API
+endpoint or TLS terminator. It does not show or accept a code. Do not run it from
+an agent, redirected stream or automation. If a response is lost, inspect both
+installations before considering any cleanup; do not repeat issuance. The panel
+procedure below is separate and can use a dial address override the CLI does not offer.
+
 1. On the relay, under **New pairing code**, enter a short name for the client (`msk`) and,
    unless the client reaches the relay at `<link host>:443`, the `host:port` it dials (for
    example `203.0.113.10:443`). Create the code and copy it — it is shown once, works once and
