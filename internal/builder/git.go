@@ -19,10 +19,10 @@ import (
 // to read-only members. The clone itself still uses the original URL.
 func sanitizeGitURL(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
-		return raw
+	if err != nil {
+		return "[repository]"
 	}
-	u.User = nil
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
 	return u.String()
 }
 
@@ -131,17 +131,32 @@ func (b *gitBuilder) Build(ctx context.Context, req BuildRequest, out io.Writer)
 	}
 	defer authCleanup()
 	fmt.Fprintf(out, "→ git clone %s (branch %s)\n", sanitizeGitURL(req.GitURL), branch)
-	gitEnv := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=http:https")
-	gitEnv = append(gitEnv, authEnv...)
-	if err := b.run(ctx, out, "git", cloneArgs(req.GitURL, branch, dir), gitEnv); err != nil {
+	gitEnv := append(cloneEnvironment(dir), authEnv...)
+	args := append([]string{"-c", "http.followRedirects=false", "-c", "http.proxy=", "-c", "credential.helper=", "-c", "init.templateDir="}, cloneArgs(req.GitURL, branch, dir)...)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir, cmd.Env = dir, gitEnv
+	// The remote and Git diagnostics can echo credentials from legacy URLs.
+	if err := cmd.Run(); err != nil {
 		return res, fmt.Errorf("git clone failed: %w", err)
 	}
 	if res.Commit = headCommit(ctx, dir); res.Commit != "" {
 		fmt.Fprintf(out, "→ commit %s\n", res.Commit)
 	}
 
-	dfPath := filepath.Join(dir, dockerfile)
-	cdir := contextDir(dir, dockerfile)
+	dfPath, err := checkedBuildPath(dir, filepath.Join(dir, dockerfile))
+	if err != nil {
+		return res, err
+	}
+	cdir, err := checkedBuildPath(dir, contextDir(dir, dockerfile))
+	if err != nil {
+		return res, err
+	}
+	if _, err := checkedBuildPath(cdir, dfPath); err != nil {
+		return res, err
+	}
+	if info, err := os.Stat(dfPath); err != nil || !info.Mode().IsRegular() {
+		return res, errors.New("Dockerfile must be a regular file inside the build context")
+	}
 
 	// Validate build-arg keys and write each build secret to a 0600 temp file in a
 	// dir OUTSIDE the build context (docker build never ingests it); wiped on return.
@@ -195,6 +210,44 @@ func (b *gitBuilder) Build(ctx context.Context, req BuildRequest, out io.Writer)
 	return res, nil
 }
 
+func cloneEnvironment(dir string) []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(key) {
+		case "HOME", "XDG_CONFIG_HOME", "NETRC", "CURL_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSH_ASKPASS":
+			continue
+		}
+		switch key {
+		case "GIT_SSL_CAINFO", "GIT_SSL_CAPATH":
+			env = append(env, entry)
+		default:
+			if !strings.HasPrefix(key, "GIT_") && !strings.HasPrefix(key, "KRILL_GIT_") {
+				env = append(env, entry)
+			}
+		}
+	}
+	return append(env, "HOME="+dir, "NETRC="+os.DevNull,
+		"GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=http:https", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))
+}
+
+func checkedBuildPath(root, name string) (string, error) {
+	base, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", errors.New("build context is unavailable")
+	}
+	resolved, err := filepath.EvalSymlinks(name)
+	if err != nil {
+		return "", errors.New("Dockerfile or build context is unavailable")
+	}
+	rel, err := filepath.Rel(base, resolved)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", errors.New("Dockerfile or build context escapes the checkout")
+	}
+	return resolved, nil
+}
+
 func (b *gitBuilder) run(ctx context.Context, out io.Writer, name string, args []string, env []string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdout = out
@@ -213,7 +266,7 @@ const shortCommitLen = 7
 // yields "" (the version then names only the branch).
 func headCommit(ctx context.Context, dir string) string {
 	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--verify", "HEAD")
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = cloneEnvironment(dir)
 	outb, err := cmd.Output()
 	if err != nil {
 		return ""

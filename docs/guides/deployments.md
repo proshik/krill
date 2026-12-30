@@ -3,9 +3,12 @@
 ## Deploy, reload or stop
 
 On the Deployments tab, **Deploy** queues work. Check its result in the history.
-A refused deploy does not replace the image or tag, but Git source edits are
-saved before Krill checks the queue. **Rebuild** builds a Dockerfile without
-cache. For an image, use Deploy to pull it again.
+A refused deploy does not replace the saved Git source, image or tag. When the
+panel submits an inline source edit, it travels with the accepted job. From the
+[Agent API](agent-api/apps.md#create-or-change-a-source), save source coordinates
+first, then use ordinary **Deploy** to apply that draft. **Rebuild** builds a
+Dockerfile without cache. For an image, use Deploy to resolve the saved tag and
+roll out again; the legacy panel image Rebuild POST runs the same image path.
 
 **Reload** restarts the current spec without applying saved settings when the
 service exists and wants tasks. Otherwise it queues a full deploy with saved

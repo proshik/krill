@@ -9,10 +9,11 @@ import (
 
 func TestSanitizeGitURL(t *testing.T) {
 	cases := map[string]string{
-		"https://user:token@github.com/x/y.git":         "https://github.com/x/y.git",
-		"https://x-access-token:ghp_abc@github.com/o/r":  "https://github.com/o/r",
-		"https://github.com/x/y.git":                     "https://github.com/x/y.git",
-		"git@github.com:x/y.git":                         "git@github.com:x/y.git", // scp-style, nothing to strip
+		"https://user:token@example.com/x/y.git":          "https://example.com/x/y.git",
+		"https://x-access-token:ghp_abc@example.com/o/r":  "https://example.com/o/r",
+		"https://example.com/x/y.git":                     "https://example.com/x/y.git",
+		"git@example.com:x/y.git":                         "[repository]",
+		"https://example.com/x/y.git?token=hidden#hidden": "https://example.com/x/y.git",
 	}
 	for in, want := range cases {
 		if got := sanitizeGitURL(in); got != want {
@@ -141,13 +142,14 @@ func TestValidateBuildRequest(t *testing.T) {
 		t.Errorf("relative subdir dockerfile rejected: %v", err)
 	}
 	bad := []BuildRequest{
-		{GitURL: "ext::sh -c id"},                                       // non-http scheme
-		{GitURL: "--upload-pack=touch /tmp/x"},                          // arg-injection / no scheme
-		{GitURL: "file:///etc/passwd"},                                  // file scheme
-		{GitURL: "ssh://git@h/x.git"},                                   // ssh scheme
-		{GitURL: "https://h/x.git", GitBranch: "-evil"},                 // dashed branch
-		{GitURL: "https://h/x.git", DockerfilePath: "../../etc/passwd"}, // traversal
-		{GitURL: "https://h/x.git", DockerfilePath: "/etc/passwd"},      // absolute
+		{GitURL: "ext::sh -c id"},                       // non-http scheme
+		{GitURL: "--upload-pack=touch /tmp/x"},          // arg-injection / no scheme
+		{GitURL: "file:///etc/passwd"},                  // file scheme
+		{GitURL: "ssh://git@h/x.git"},                   // ssh scheme
+		{GitURL: "https://h/x.git", GitBranch: "-evil"}, // dashed branch
+		{GitURL: "https://h/x.git", DockerfilePath: "../../etc/passwd"},
+		{GitURL: "https://h/x.git", DockerfilePath: "sub/../Dockerfile"},
+		{GitURL: "https://h/x.git", DockerfilePath: "/etc/passwd"}, // absolute
 	}
 	for i, r := range bad {
 		if err := ValidateBuildRequest(r); err == nil {

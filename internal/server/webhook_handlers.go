@@ -91,7 +91,7 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if s.deployer.Enqueue(a.ID, deploy.TriggerWebhook) == 0 {
+	if _, err := s.deployer.DeployApp(a, deploy.TriggerWebhook, "", ""); err != nil {
 		logFrom(r).Warn("github webhook deploy refused (already in flight, organization limit reached, or queue full)", "app_id", a.ID, "branch", a.GitBranch)
 		refuseWebhookDeploy(w)
 		return
@@ -193,13 +193,7 @@ func (s *Server) deployHook(w http.ResponseWriter, r *http.Request) {
 	// The tag travels with the deploy job and reaches the application row only
 	// once the job is accepted, so a refusal below leaves the app's tag alone
 	// and a deploy already in flight cannot pick this one up.
-	var deployID int64
-	if tag != "" {
-		deployID = s.deployer.EnqueueImage(a.ID, deploy.TriggerWebhook, a.Image, tag)
-	} else {
-		deployID = s.deployer.Enqueue(a.ID, deploy.TriggerWebhook)
-	}
-	if deployID == 0 {
+	if _, err := s.deployer.DeployApp(a, deploy.TriggerWebhook, a.Image, tag); err != nil {
 		logFrom(r).Warn("deploy hook refused (already in flight, organization limit reached, or queue full)", "app_id", a.ID)
 		refuseWebhookDeploy(w)
 		return

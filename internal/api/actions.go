@@ -301,6 +301,8 @@ func validateEnvEdit(app db.Application, key, value string, remove bool) error {
 // failure is internal. No refusal creates a deployment or changes the app.
 func refusal(op string, err error) error {
 	switch {
+	case errors.Is(err, deploy.ErrSourceChanged):
+		return Conflict("source changed before admission; read the application again")
 	case errors.Is(err, deploy.ErrDeployInFlight):
 		return Conflict(op + ": a deployment for this application is already in progress; poll krill_deployment_status and start another once it finishes")
 	case errors.Is(err, deploy.ErrOrgDeployLimit):

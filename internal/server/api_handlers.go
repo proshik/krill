@@ -57,6 +57,7 @@ var apiVerbs = map[string]bool{
 	"db-links":        true,
 	"unlink-database": true,
 	"config":          true,
+	"source":          true,
 	"domain-status":   true,
 	"link":            true,
 	"egress":          true,
@@ -167,6 +168,8 @@ func (s *Server) dispatchAPIApp(w http.ResponseWriter, r *http.Request, installe
 	case r.Method == http.MethodGet && verb == "config":
 		w.Header().Set("Cache-Control", "no-store")
 		s.apiAppConfig(w, r, ref)
+	case (r.Method == http.MethodGet || r.Method == http.MethodPut) && verb == "source":
+		s.apiAppSource(w, r, ref)
 	case (r.Method == http.MethodGet || r.Method == http.MethodPut) && verb == "placement":
 		s.apiPlacement(w, r, ref)
 	case r.Method == http.MethodPut && verb == "resources":

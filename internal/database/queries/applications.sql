@@ -2,6 +2,35 @@
 INSERT INTO applications (environment_id, name, image, tag, domain, port, env_text, source_type, git_url, git_branch, dockerfile_path)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *;
 
+-- name: LockSourceCreationTarget :one
+SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id
+WHERE e.id = @env_id AND p.organization_id = @org_id
+FOR SHARE OF p, e;
+
+-- name: LockSourceCreationApp :one
+SELECT * FROM applications WHERE environment_id = $1 AND name = $2 FOR UPDATE;
+
+-- name: SourceTargets :many
+SELECT a.id, a.source_type, a.image, a.tag, a.git_url, a.git_branch, a.dockerfile_path,
+       json_build_array(a.id, a.xmin::text, extract(epoch from a.updated_at))::text AS version
+FROM projects p JOIN environments e ON e.project_id = p.id
+JOIN applications a ON a.environment_id = e.id
+WHERE p.organization_id = @org_id AND
+    ((@by_id::boolean AND a.id = @app_id) OR
+     (NOT @by_id::boolean AND p.name = @project_name AND e.name = @env_name AND a.name = @app_name))
+ORDER BY a.id LIMIT 2;
+
+-- name: SourceRowVersion :one
+SELECT json_build_array(id, xmin::text, extract(epoch from updated_at))::text AS version
+FROM applications WHERE id = $1;
+
+-- Credential deletion can already hold this row and be waiting to clear the locked app binding.
+-- name: LockSourceGitHost :one
+SELECT host FROM git_credentials WHERE id = $1 AND organization_id = $2 FOR SHARE NOWAIT;
+
+-- name: LockSourceRegistryHost :one
+SELECT registry_url FROM registries WHERE id = $1 AND organization_id = $2 FOR SHARE NOWAIT;
+
 -- name: GetApplication :one
 SELECT * FROM applications WHERE id = $1;
 

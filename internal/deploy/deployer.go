@@ -16,6 +16,7 @@ import (
 
 	"github.com/proshik/krill/internal/appmetrics"
 	"github.com/proshik/krill/internal/builder"
+	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/oplock"
 	"github.com/proshik/krill/internal/secret"
@@ -150,6 +151,7 @@ type ImageRef struct {
 	CredentialImage string
 	Image           string
 	Tag             string
+	Git             *GitSource
 }
 
 // job is one queued unit of work: a deployment plus build options.
@@ -177,8 +179,10 @@ type job struct {
 	// (image apps only). They travel with the job rather than through the
 	// application row: the worker picks a job up later, and by then the row
 	// may carry another request's tag, which this deploy would then ship.
-	image string
-	tag   string
+	image          string
+	tag            string
+	git            *GitSource
+	expectedSource *db.Application
 }
 
 // Notifier is the optional sink for deploy alerts (implemented by
@@ -540,6 +544,10 @@ func (d *Deployer) enqueue(appID int64, trigger string, opts job) (int64, error)
 	if d.stopping() {
 		return 0, ErrDeployerStopped
 	}
+	if err := d.checkSource(appID, opts.expectedSource, trigger); err != nil {
+		return 0, err
+	}
+	opts.expectedSource = nil
 	return d.submit(appID, trigger, opts)
 }
 
@@ -601,7 +609,14 @@ func (d *Deployer) submit(appID int64, trigger string, opts job) (int64, error) 
 		wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := d.store.SetApplicationImage(wctx, appID, opts.image, opts.tag); err != nil {
-			slog.Error("record deployed image on the application failed", "app", appID, "deploy", deployID, "image", opts.image, "tag", opts.tag, "err", err)
+			slog.Error("record deployed image on the application failed", "app", appID, "deploy", deployID, "err_type", fmt.Sprintf("%T", err))
+		}
+	}
+	if opts.git != nil {
+		wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := d.store.(sourceAdmissionStore).SetApplicationGitSource(wctx, appID, *opts.git); err != nil {
+			slog.Error("record deployed Git source on the application failed", "app", appID, "deploy", deployID, "err_type", fmt.Sprintf("%T", err))
 		}
 	}
 	return deployID, nil
@@ -670,7 +685,7 @@ func (d *Deployer) run(ctx context.Context, j job) {
 		}
 		imageTag = j.applyImage
 	} else {
-		app, err = d.store.GetDeploymentApp(ctx, deployID, ImageRef{Image: j.image, Tag: j.tag})
+		app, err = d.store.GetDeploymentApp(ctx, deployID, ImageRef{Image: j.image, Tag: j.tag, Git: j.git})
 	}
 	if err != nil && j.applyImage != "" && errors.As(err, new(applySkip)) {
 		fmt.Fprintf(out, "⏹ %v\n", err)

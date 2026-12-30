@@ -15,9 +15,19 @@ func (d *Deployer) DeployApp(app db.Application, trigger, image, tag string) (in
 		return 0, errors.New("no deployer configured")
 	}
 	if app.SourceType == "image" && image != "" && tag != "" {
-		return d.EnqueueImageErr(app.ID, trigger, image, tag)
+		return d.enqueue(app.ID, trigger, job{image: image, tag: tag, expectedSource: &app})
+	}
+	if trigger == TriggerWebhook {
+		return d.enqueue(app.ID, trigger, job{expectedSource: &app})
 	}
 	return d.EnqueueErr(app.ID, trigger)
+}
+
+func (d *Deployer) DeployGitApp(app db.Application, trigger string, git GitSource) (int64, error) {
+	if d == nil {
+		return 0, errors.New("no deployer configured")
+	}
+	return d.enqueue(app.ID, trigger, job{git: &git, expectedSource: &app})
 }
 
 const (

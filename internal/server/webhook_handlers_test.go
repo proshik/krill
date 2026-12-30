@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -100,6 +101,42 @@ func dockerfileAppFixture(t *testing.T, q *db.Queries, orgSvc *org.Service, bran
 		t.Fatalf("create dockerfile app: %v", err)
 	}
 	return a.ID
+}
+
+type heldWebhookBody struct {
+	*strings.Reader
+	once   sync.Once
+	before func()
+}
+
+func (b *heldWebhookBody) Read(p []byte) (int, error) {
+	b.once.Do(b.before)
+	return b.Reader.Read(p)
+}
+
+func TestGithubWebhookRefusesStaleSourceAtAdmission(t *testing.T) {
+	f := lifecycleServer(t, noopEngine{}, noopBuilder{}, true)
+	ctx := t.Context()
+	a := dockerfileAppFixture(t, f.q, org.NewService(f.q), "main")
+	const key = "fixture-hook-secret"
+	seedAutoDeploy(t, f.q, a, key)
+	payload := `{"ref":"refs/heads/main"}`
+	body := &heldWebhookBody{Reader: strings.NewReader(payload), before: func() {
+		if err := f.q.UpdateApplicationSource(ctx, db.UpdateApplicationSourceParams{ID: a, GitUrl: "https://git.example.test/new", GitBranch: "next", DockerfilePath: "Dockerfile"}); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	r := httptest.NewRequest("POST", "/webhooks/github/"+i64(a), body)
+	r.Header.Set("X-GitHub-Event", "push")
+	r.Header.Set("X-Hub-Signature-256", ghSign(key, []byte(payload)))
+	w := httptest.NewRecorder()
+	f.Config.Handler.ServeHTTP(w, r)
+	if w.Code != 503 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("stale event was not refused: HTTP %d", w.Code)
+	}
+	if rows, err := f.q.ListDeploymentsByApplication(ctx, a); err != nil || len(rows) != 0 {
+		t.Fatalf("stale event enqueued a different source: %d, %v", len(rows), err)
+	}
 }
 
 func TestGithubWebhook(t *testing.T) {
