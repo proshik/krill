@@ -9,6 +9,36 @@ import (
 	"testing"
 )
 
+func TestManualTelegramRequiresCompleteReplyAndDoesNotFollowRedirect(t *testing.T) {
+	reached := make(chan struct{}, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached <- struct{}{}
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	defer target.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirect.Close()
+	for _, tc := range []struct {
+		base string
+		want ManualOutcome
+	}{
+		{redirect.URL, ManualUnknown},
+		{botReply(t, 200, `{"ok":true,"result":`), ManualUnknown},
+		{botReply(t, 200, `{"ok":true,"ok":false}`), ManualUnknown},
+		{botReply(t, 400, `{"ok":false,"error_code":400}`), ManualRejected},
+		{target.URL, ManualSent},
+	} {
+		if got := sendTelegramManualWith(t.Context(), httpClient, tc.base, "42:synthetic", "-11", "expected content"); got != tc.want {
+			t.Errorf("outcome = %q, want %q", got, tc.want)
+		}
+	}
+	if len(reached) != 1 {
+		t.Fatal("redirect reached the receiver")
+	}
+}
+
 func TestSendTelegramOK(t *testing.T) {
 	var gotPath, gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

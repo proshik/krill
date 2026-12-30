@@ -84,6 +84,7 @@ func (s *Service) SetTelegramProxy(raw string) (string, error) {
 		return "", err
 	}
 	client := telegramClient(u)
+	s.manualClient = client
 	secret := ""
 	if pw, ok := u.User.Password(); ok {
 		secret = pw

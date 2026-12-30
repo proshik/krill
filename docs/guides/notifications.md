@@ -20,13 +20,22 @@ of each organization.
 2. Add the bot to the chat that should get the messages (or start a private chat with it), and
    find the chat's ID — for example by sending the bot a message and reading
    `https://api.telegram.org/bot<token>/getUpdates`.
-3. On **Settings → Notifications** enter the token and the chat ID, tick **Enabled**, pick the
-   **Message language** (English or Russian) and save.
-4. **Send test message** checks the token and the chat; **Send digest now** sends today's digest
-   right away, whatever its schedule.
+3. Open **Settings → Notifications** over HTTPS. Enter the bot token and numeric chat ID in
+   **Bot and destination**, then review and confirm the complete pair. `KRILL_SECRET_KEY` must
+   be configured. Krill does not show the saved token or ID back to you.
+4. Set **Enabled**, message language and event preferences in the ordinary form and save.
+   Saving this form does not change the destination. To rotate either value, enter the full
+   pair again; leaving a value blank cannot erase or redirect the existing pair.
+5. Use **Preview test message** or **Preview digest** and enter the known chat ID. Krill checks
+   that it matches, then shows the exact text without sending. Use **Confirm this operation**
+   to send. The manual digest is a safe summary: it omits raw failures, internal identifiers,
+   and links. A manual test also works while the channel is disabled.
 
-The token is encrypted at rest (with `KRILL_SECRET_KEY`), never shown back and never logged.
-Leaving the token field empty keeps the stored one.
+Test and digest share a limit of one in-flight operation and one admission per ten seconds
+per organization. If the response is lost or delivery is unconfirmed, read the receipt before
+trying anything else. Reopening a receipt does not resend. No automatic retry is made when
+Telegram may already have accepted a message. [Stock REST and CLI](agent-api/monitoring.md#telegram-notifications)
+use the same operations.
 
 ## 2. Events
 
@@ -160,8 +169,13 @@ channels the operator can set:
   blocked; the message names the deploy that prompted it only in a channel of the same
   organization — other organizations' channels learn about the node, not about the app.
 
-Organization admins see these settings but cannot change them, and if one of them points the
-channel at another bot or chat, node alerts are turned off until an operator turns them on again.
+Only an instance operator who is also an organization admin or owner can see or
+change those settings. Replacing the complete bot/chat pair disables infrastructure
+notifications atomically and preserves thresholds. To turn them back on, use
+**Review enabling infrastructure alerts** and enter the saved chat ID to confirm
+that destination. Ordinary edits never change the destination or erase those
+settings. An ordinary manual digest never sends node data, even for a channel
+that receives it on its regular schedule.
 
 Messages about nodes name the installation (the host of its public URL), so two installations
 reporting into one chat can be told apart.
@@ -252,8 +266,9 @@ At startup Krill logs `notify: Telegram messages go through a proxy proxy=socks5
 A value it cannot use (a typo, a scheme other than the four above, a path) does not stop Krill:
 it logs `notify: Telegram proxy setting rejected; Telegram messages will fail until it is fixed`
 with the reason, and every message fails with `telegram: not sent: KRILL_TELEGRAM_PROXY is
-invalid: …` — Krill never falls back to sending directly. **Send test message** then shows an
-error, and the reason is in the log line `testNotification: send failed`.
+invalid: …` — Krill never falls back to sending directly. A confirmed manual test is refused
+without exposing proxy credentials or a raw provider error. Check the proxy configuration
+shown on **Settings → Notifications** and the startup log.
 
 **Settings → Notifications** shows the setting under the chat ID, read-only (it belongs to the
 machine, not to an organization): "Telegram messages are sent via proxy socks5h://127.0.0.1:1080"
@@ -268,18 +283,19 @@ down, messages fail with a connection error in the log.
 
 ## 8. Troubleshooting
 
-- **No messages at all** — **Send test message**. An error there means a wrong token or chat ID,
-  the bot was never added to the chat, or Telegram is out of reach (see
-  [Telegram through a proxy](#7-telegram-through-a-proxy)). If the stored token cannot be
-  decrypted (the `KRILL_SECRET_KEY` changed), re-enter it.
+- **No messages at all** — preview and confirm a test. A wrong token or chat ID, a bot not
+  added to the chat, or an unreachable Telegram connection can all prevent delivery (see
+  [Telegram through a proxy](#7-telegram-through-a-proxy)). For an undecryptable or legacy
+  plaintext token, enter the full pair again over HTTPS. Use the receipt for an uncertain result.
 - **A digest or alert arrives, yet the log says it failed** — fixed in v0.9.4: before it, a reply
   from Telegram over 4 KiB (a long digest) was misread as a failure, and the scheduled digest was
   re-sent every minute for up to 3 hours. If Telegram accepts a message but its reply cannot be
   read, Krill now counts the message as sent and logs `notify: Telegram accepted a message (200)
   with a reply that could not be read`.
 - **No digest** — check that **Enabled** and **Send a daily digest** are both on and that the time
-  zone is what you expect; **Send digest now** shows what the channel would get. Krill logs
-  `notify digest sent` (or `notify digest: send failed, will retry`) for every attempt.
+  zone is what you expect. **Preview digest** shows a safe manual summary; it does not trigger or
+  replace the scheduled digest. Krill logs `notify digest sent` (or `notify digest: send failed,
+  will retry`) for scheduled attempts.
 - **Disk shows "no data"** — the node's snapshot failed: `df` is missing (Krill running inside a
   container) or the worker cannot be reached over SSH. Krill logs
   `metrics: node disk usage failed` with the reason.

@@ -448,6 +448,20 @@ type NotificationChannel struct {
 	DigestTz            string             `json:"digest_tz"`
 	DigestLastAt        pgtype.Timestamptz `json:"digest_last_at"`
 	Lang                string             `json:"lang"`
+	Revision            int64              `json:"revision"`
+}
+
+type NotificationOperation struct {
+	ID            string    `json:"id"`
+	OrgID         int64     `json:"org_id"`
+	Actor         string    `json:"actor"`
+	Kind          string    `json:"kind"`
+	Revision      int64     `json:"revision"`
+	PartCount     int16     `json:"part_count"`
+	AcceptedParts int16     `json:"accepted_parts"`
+	State         string    `json:"state"`
+	AdmittedAt    time.Time `json:"admitted_at"`
+	Deadline      time.Time `json:"deadline"`
 }
 
 type NotifyAlertState struct {

@@ -25,6 +25,7 @@ import (
 	"github.com/proshik/krill/internal/auth"
 	"github.com/proshik/krill/internal/config"
 	db "github.com/proshik/krill/internal/database/gen"
+	"github.com/proshik/krill/internal/deploy"
 	"github.com/proshik/krill/internal/org"
 	"github.com/proshik/krill/internal/panel"
 	"github.com/proshik/krill/internal/testutil"
@@ -416,6 +417,7 @@ func TestAgentSurface(t *testing.T) {
 				case "S":
 					s := New(cfg, auth.NewService(q), orgs, q, nil, nil, nil, nil)
 					if enabled { // cmd/krill leaves the authenticator unwired when off.
+						s.SetNotifications(api.NewNotifications(deploy.PoolConfigTx(pool), svc.LockResourceWrite, t.Context(), nil, nil))
 						s.SetAPI(api.NewAuthenticator(q, orgs), svc)
 					}
 					h = s.Router()

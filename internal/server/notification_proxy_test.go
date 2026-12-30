@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/proshik/krill/internal/api"
 	"github.com/proshik/krill/internal/auth"
 	"github.com/proshik/krill/internal/backup"
 	"github.com/proshik/krill/internal/config"
@@ -34,6 +35,7 @@ func newServerWithTelegramProxy(t *testing.T, raw string) (http.Handler, *db.Que
 	svc := notify.New(notify.NewDBStore(q))
 	svc.SetTelegramProxy(raw) // a bad value is reported on the page, not here
 	srv.SetNotify(svc)
+	srv.SetNotifications(api.NewNotifications(deploy.PoolConfigTx(pool), api.NewService(q, nil, nil).LockResourceWrite, t.Context(), nil, nil))
 	return srv.Router(), q, orgSvc
 }
 

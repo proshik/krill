@@ -3,48 +3,23 @@ package templates
 import (
 	"strconv"
 
+	"github.com/proshik/krill/internal/api"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/web/i18n"
 	"github.com/proshik/krill/internal/web/templates/ui"
 )
 
-// NotifyView is the data the notifications page needs. HasToken is true when a
-// token is already stored (so the form shows a "keep" placeholder, never the
-// token itself).
 type NotifyView struct {
-	Enabled             bool
-	HasToken            bool
-	ChatID              string
-	NotifyDeploy        bool
-	NotifyBackup        bool
-	NotifyHealth        bool
-	NotifyDeploySuccess bool
-	Lang                string
-	DigestEnabled       bool
-	DigestTime          string // "HH:MM"
-	DigestTZ            string
-	NotifyInfra         bool
-	DiskThresholdPct    int
-	MemThresholdPct     int
-	// CanInfra is true for an instance operator: only they may change the
-	// infrastructure settings (the nodes are shared by every organization).
-	CanInfra bool
-	// Telegram proxy (KRILL_TELEGRAM_PROXY, a setting of the machine): set
-	// when messages go through a proxy; ProxyVia (scheme://host:port, no
-	// credentials) only for an instance operator; ProxyErrKey is the i18n key
-	// of the reason a bad setting was rejected.
-	ProxySet    bool
-	ProxyVia    string
-	ProxyErrKey string
-	// Preview is today's digest as the channel would get it now; nil when
-	// there is no channel or it could not be built.
-	Preview     []DigestLine
-	PreviewErr  bool
-	PreviewTime string
+	Settings       api.NotificationSettings
+	Infrastructure api.NotificationInfrastructure
+	CanInfra       bool
+	Protected      bool
+	ProxySet       bool
+	ProxyVia       string
+	ProxyErrKey    string
 }
 
-// notifyGuideProxy is the guide section on the Telegram proxy.
-const notifyGuideProxy = "https://github.com/proshik/krill/blob/master/docs/guides/notifications.md#7-telegram-through-a-proxy"
+var notifyZones = []string{"Europe/Moscow", "Europe/Amsterdam", "Europe/Berlin", "Europe/London", "UTC", "Asia/Tbilisi", "Asia/Yerevan", "Asia/Almaty", "America/New_York"}
 
 templ notifyProxy(v NotifyView) {
 	<div class="field">
@@ -60,27 +35,13 @@ templ notifyProxy(v NotifyView) {
 				@ui.State("idle", i18n.T(ctx, "notif.proxy_none"))
 			}
 		</p>
-		<p class="field-hint">
-			{ i18n.T(ctx, "notif.proxy_hint") + " " }
-			<a href={ templ.SafeURL(notifyGuideProxy) } target="_blank" rel="noopener noreferrer">{ i18n.T(ctx, "notif.proxy_guide") }</a>
-		</p>
+		<p class="field-hint">{ i18n.T(ctx, "notif.proxy_hint") }</p>
 	</div>
 }
 
-// notifyZones are suggestions for the time-zone field; any IANA name works.
-var notifyZones = []string{"Europe/Moscow", "Europe/Amsterdam", "Europe/Berlin", "Europe/London", "UTC", "Asia/Tbilisi", "Asia/Yerevan", "Asia/Almaty", "America/New_York"}
-
-// notifySwitch is an on/off switch with a caption. With no label the caption
-// follows the switch's state ("on" beside an off switch read as a claim):
-// both words are rendered and CSS shows the one that matches the checkbox,
-// before and after a click.
-templ notifySwitch(name, label string, checked, disabled bool) {
+templ notifySwitch(name, label string, checked bool) {
 	<label class="switch">
-		if name == "" {
-			<input type="checkbox" checked?={ checked } disabled?={ disabled }/>
-		} else {
-			<input type="checkbox" name={ name } checked?={ checked } disabled?={ disabled }/>
-		}
+		<input type="checkbox" name={ name } checked?={ checked }/>
 		<span class="switch-track" aria-hidden="true"></span>
 		if label == "" {
 			<span class="switch-on">{ i18n.T(ctx, "common.on") }</span>
@@ -91,156 +52,167 @@ templ notifySwitch(name, label string, checked, disabled bool) {
 	</label>
 }
 
+templ notificationRevision(revision int64) {
+	<input type="hidden" name="revision" value={ strconv.FormatInt(revision, 10) }/>
+}
+
 templ Notifications(org db.Organization, role string, v NotifyView) {
 	@SettingsPage(org, role, "notifications", i18n.T(ctx, "notif.title")) {
-		<form id="notif-test" method="post" hx-boost="false" action={ templ.SafeURL(orgURL(org.ID) + "/notifications/test") }></form>
-		<form id="notif-digest" method="post" hx-boost="false" action={ templ.SafeURL(orgURL(org.ID) + "/notifications/digest") }></form>
-		<form class="setbody" method="post" action={ templ.SafeURL(orgURL(org.ID) + "/notifications") }>
-			<section class="sec" aria-labelledby="ch-h">
-				<div class="sec-head">
-					<h3 id="ch-h">Telegram</h3>
-					@notifySwitch("enabled", "", v.Enabled, false)
-				</div>
-				<p class="hint">{ i18n.T(ctx, "notif.desc") }</p>
-				<div class="row row--even">
-					<div class="field">
-						<label for="notif-token">{ i18n.T(ctx, "notif.bot_token") }</label>
-						<div class="input-group">
-							if v.HasToken {
-								<input class="input input--mono" id="notif-token" name="bot_token" type="password" autocomplete="off" placeholder={ i18n.T(ctx, "notif.token_set") }/>
-							} else {
-								<input class="input input--mono" id="notif-token" name="bot_token" type="password" autocomplete="off"/>
-							}
-							<button type="button" class="pill pill--icon" data-reveal="notif-token" aria-label={ i18n.T(ctx, "common.reveal") } title={ i18n.T(ctx, "common.reveal") }>
-								@ui.Icon("i-eye")
-							</button>
-						</div>
+		<div hx-history="false" data-unsaved-scope>
+			<form class="setbody" method="post" action={ templ.SafeURL(orgURL(org.ID) + "/notifications") }>
+				@notificationRevision(v.Settings.Revision)
+				<section class="sec" aria-labelledby="ch-h">
+					<div class="sec-head">
+						<h3 id="ch-h">Telegram</h3>
+						@notifySwitch("enabled", "", v.Settings.Enabled)
 					</div>
-					<div class="field">
-						<label for="notif-chat">{ i18n.T(ctx, "notif.chat_id") }</label>
-						<input class="input input--mono" id="notif-chat" name="chat_id" value={ v.ChatID } required autocomplete="off"/>
-					</div>
-				</div>
-				<div class="row row--even">
-					<div class="field">
-						<label for="notif-lang">{ i18n.T(ctx, "notif.lang") }</label>
-						<select class="input" id="notif-lang" name="lang">
-							for _, l := range i18n.Locales {
-								<option value={ l.Code } selected?={ l.Code == v.Lang }>{ l.Name }</option>
-							}
-						</select>
-					</div>
-					@notifyProxy(v)
-				</div>
-				<div><button type="submit" form="notif-test" class="pill" disabled?={ !v.channelSaved() }>{ i18n.T(ctx, "notif.test") }</button></div>
-				if !v.channelSaved() {
-					<p class="hint">{ i18n.T(ctx, "notif.save_first") }</p>
-				}
-			</section>
-			<section class="sec" aria-labelledby="ev-h">
-				<h3 id="ev-h">{ i18n.T(ctx, "notif.sec_events") }</h3>
-				<div class="switch-list">
-					@notifySwitch("notify_deploy", i18n.T(ctx, "notif.ev_deploy"), v.NotifyDeploy, false)
-					@notifySwitch("notify_backup", i18n.T(ctx, "notif.ev_backup"), v.NotifyBackup, false)
-					@notifySwitch("notify_health", i18n.T(ctx, "notif.ev_health"), v.NotifyHealth, false)
-					@notifySwitch("notify_deploy_success", i18n.T(ctx, "notif.ev_deploy_success"), v.NotifyDeploySuccess, false)
-				</div>
-			</section>
-			<section class="sec" aria-labelledby="dg-h">
-				<div class="sec-head">
-					<h3 id="dg-h">{ i18n.T(ctx, "notif.sec_digest") }</h3>
-					@notifySwitch("digest_enabled", "", v.DigestEnabled, false)
-				</div>
-				<div class="digest">
-					<div class="stack">
-						<div class="row row--even">
-							<div class="field">
-								<label for="notif-digest-time">{ i18n.T(ctx, "notif.digest_time") }</label>
-								<input class="input input--mono" id="notif-digest-time" name="digest_time" type="time" required value={ v.DigestTime }/>
-							</div>
-							<div class="field">
-								<label for="notif-digest-tz">{ i18n.T(ctx, "notif.digest_tz") }</label>
-								<input class="input input--mono" id="notif-digest-tz" name="digest_tz" list="notif-zones" required value={ v.DigestTZ } autocomplete="off" spellcheck="false"/>
-								<datalist id="notif-zones">
-									for _, z := range notifyZones {
-										<option value={ z }></option>
-									}
-								</datalist>
-							</div>
-						</div>
-						<p class="hint">{ i18n.T(ctx, "notif.digest_hint") }</p>
-						<div><button type="submit" form="notif-digest" class="pill" disabled?={ !v.channelSaved() }>{ i18n.T(ctx, "notif.digest_now") }</button></div>
-					</div>
-					<figure class="tg" aria-label={ i18n.T(ctx, "notif.preview") }>
-						<figcaption>{ i18n.T(ctx, "notif.preview") }</figcaption>
-						if v.Preview != nil {
-							<div class="tg-bubble">
-								for _, line := range v.Preview {
-									if line.Break {
-										<hr class="tg-break"/>
-									} else {
-										<p class={ templ.KV("tg-quote", line.Quote) }>
-											for _, run := range line.Runs {
-												if run.Href != "" {
-													<a href={ templ.SafeURL(run.Href) }>
-														if run.Bold {
-															<b>{ run.Text }</b>
-														} else {
-															{ run.Text }
-														}
-													</a>
-												} else if run.Bold {
-													<b>{ run.Text }</b>
-												} else {
-													{ run.Text }
-												}
-											}
-										</p>
-									}
+					<p class="hint">{ i18n.T(ctx, "notif.desc") }</p>
+					<div class="row row--even">
+						<div class="field">
+							<label for="notif-lang">{ i18n.T(ctx, "notif.lang") }</label>
+							<select class="input" id="notif-lang" name="lang">
+								for _, l := range i18n.Locales {
+									<option value={ l.Code } selected?={ l.Code == v.Settings.Lang }>{ l.Name }</option>
 								}
-							</div>
-						} else if v.PreviewErr {
-							<p class="empty">{ i18n.T(ctx, "notif.preview_failed") }</p>
-						} else {
-							<p class="empty">{ i18n.T(ctx, "notif.preview_none") }</p>
+							</select>
+						</div>
+						@notifyProxy(v)
+					</div>
+				</section>
+				<section class="sec" aria-labelledby="ev-h">
+					<div class="sec-head"><h3 id="ev-h">{ i18n.T(ctx, "notif.sec_events") }</h3></div>
+					<div class="switch-list">
+						@notifySwitch("notify_deploy", i18n.T(ctx, "notif.ev_deploy"), v.Settings.NotifyDeploy)
+						@notifySwitch("notify_backup", i18n.T(ctx, "notif.ev_backup"), v.Settings.NotifyBackup)
+						@notifySwitch("notify_health", i18n.T(ctx, "notif.ev_health"), v.Settings.NotifyHealth)
+						@notifySwitch("notify_deploy_success", i18n.T(ctx, "notif.ev_deploy_success"), v.Settings.NotifyDeploySuccess)
+					</div>
+				</section>
+				<section class="sec" aria-labelledby="dg-h">
+					<div class="sec-head">
+						<h3 id="dg-h">{ i18n.T(ctx, "notif.sec_digest") }</h3>
+						@notifySwitch("digest_enabled", "", v.Settings.DigestEnabled)
+					</div>
+					<div class="row row--even">
+						<div class="field">
+							<label for="notif-digest-time">{ i18n.T(ctx, "notif.digest_time") }</label>
+							<input class="input input--mono" id="notif-digest-time" name="digest_time" type="time" required value={ v.Settings.DigestTime }/>
+						</div>
+						<div class="field">
+							<label for="notif-digest-tz">{ i18n.T(ctx, "notif.digest_tz") }</label>
+							<input class="input input--mono" id="notif-digest-tz" name="digest_tz" list="notif-zones" required value={ v.Settings.DigestTZ } autocomplete="off" maxlength="128"/>
+							<datalist id="notif-zones">
+								for _, zone := range notifyZones {
+									<option value={ zone }></option>
+								}
+							</datalist>
+						</div>
+					</div>
+					<p class="hint">{ i18n.T(ctx, "notif.digest_hint") }</p>
+				</section>
+				<div class="form-keys"><button type="submit" class="btn btn--primary">{ i18n.T(ctx, "notif.save") }</button></div>
+			</form>
+			if v.CanInfra && v.Infrastructure.Revision > 0 {
+				<form class="sec" method="post" action={ templ.SafeURL(orgURL(org.ID) + "/notifications/infrastructure") }>
+					@notificationRevision(v.Infrastructure.Revision)
+					<div class="sec-head">
+						<h3>{ i18n.T(ctx, "notif.sec_infra") }</h3>
+						if v.Infrastructure.Enabled {
+							@notifySwitch("notify_infra", "", true)
 						}
-					</figure>
-				</div>
-			</section>
-			<section class="sec" aria-labelledby="in-h">
-				<div class="sec-head">
-					<h3 id="in-h">{ i18n.T(ctx, "notif.sec_infra") }</h3>
-					if v.CanInfra {
-						@notifySwitch("notify_infra", "", v.NotifyInfra, false)
-					} else {
-						// Not a form field for anyone else: the server keeps the stored value.
-						@notifySwitch("", "", v.NotifyInfra, true)
+					</div>
+					<p class="hint">{ i18n.T(ctx, "notif.infra_hint") }</p>
+					<div class="row row--even">
+						<div class="field">
+							<label for="notif-disk">{ i18n.T(ctx, "notif.disk_threshold") }</label>
+							<input class="input input--mono" id="notif-disk" name="disk_threshold" type="number" min="50" max="99" required value={ strconv.Itoa(int(v.Infrastructure.DiskThreshold)) }/>
+						</div>
+						<div class="field">
+							<label for="notif-mem">{ i18n.T(ctx, "notif.mem_threshold") }</label>
+							<input class="input input--mono" id="notif-mem" name="mem_threshold" type="number" min="50" max="200" required value={ strconv.Itoa(int(v.Infrastructure.MemoryThreshold)) }/>
+						</div>
+					</div>
+					<div class="form-keys"><button type="submit" class="pill">{ i18n.T(ctx, "notif.save_infra") }</button></div>
+				</form>
+			}
+			if v.Protected {
+				<section class="sec">
+					<h3>{ i18n.T(ctx, "notif.pair") }</h3>
+					if v.Settings.Configured {
+						<p class="hint">{ i18n.T(ctx, "notif.pair_saved") }</p>
 					}
-				</div>
-				<p class="hint">{ i18n.T(ctx, "notif.infra_hint") }</p>
-				<div class="row row--even">
-					<div class="field">
-						<label for="notif-disk">{ i18n.T(ctx, "notif.disk_threshold") }</label>
-						<input class="input input--mono" id="notif-disk" name="disk_threshold" type="number" min="50" max="99" step="1" required value={ strconv.Itoa(v.DiskThresholdPct) } disabled?={ !v.CanInfra }/>
-					</div>
-					<div class="field">
-						<label for="notif-mem">{ i18n.T(ctx, "notif.mem_threshold") }</label>
-						<input class="input input--mono" id="notif-mem" name="mem_threshold" type="number" min="50" max="200" step="1" required value={ strconv.Itoa(v.MemThresholdPct) } disabled?={ !v.CanInfra }/>
-					</div>
-				</div>
-				if !v.CanInfra {
-					<p class="hint">{ i18n.T(ctx, "notif.infra_operator_only") }</p>
+					<p class="hint">{ i18n.T(ctx, "notif.pair_warning") }</p>
+					@notificationPrepare(org.ID, v.Settings.Revision, api.NotificationPair, "notif.review_pair")
+				</section>
+				if v.Settings.Configured {
+					<section class="sec">
+						<h3>{ i18n.T(ctx, "notif.manual") }</h3>
+						<p class="hint">{ i18n.T(ctx, "notif.manual_hint") }</p>
+						@notificationPrepare(org.ID, v.Settings.Revision, api.NotificationTest, "notif.review_test")
+						if v.Settings.Enabled {
+							@notificationPrepare(org.ID, v.Settings.Revision, api.NotificationDigest, "notif.review_digest")
+						}
+						if v.CanInfra && v.Settings.Revision == v.Infrastructure.Revision {
+							if !v.Infrastructure.Enabled {
+								@notificationPrepare(org.ID, v.Settings.Revision, api.NotificationEnableInfra, "notif.review_infra")
+							} else if v.Settings.Enabled {
+								@notificationPrepare(org.ID, v.Settings.Revision, api.NotificationInfraDigest, "notif.review_infra_digest")
+							}
+						}
+					</section>
 				}
-			</section>
-			<div class="form-keys form-keys--sticky">
-				<button type="submit" class="btn btn--primary">{ i18n.T(ctx, "notif.save") }</button>
-				<a class="pill" href={ templ.SafeURL(orgURL(org.ID) + "/settings") }>{ i18n.T(ctx, "common.cancel") }</a>
-			</div>
-		</form>
+			} else {
+				<p class="hint">{ i18n.T(ctx, "notif.protected") }</p>
+			}
+		</div>
 	}
 }
 
-// channelSaved reports whether a bot token and chat are stored: sending a
-// test message or the digest is refused until they are (the handlers check
-// the stored channel too).
-func (v NotifyView) channelSaved() bool { return v.HasToken && v.ChatID != "" }
+templ notificationPrepare(orgID, revision int64, kind, label string) {
+	<form class="row row--even" method="post" hx-boost="false" autocomplete="off" action={ templ.SafeURL(orgURL(orgID) + "/notifications/prepare/" + kind) }>
+		@notificationRevision(revision)
+		if kind == api.NotificationPair {
+			<div class="field">
+				<label for="notif-token">{ i18n.T(ctx, "notif.bot_token") }</label>
+				<input id="notif-token" class="input input--mono" name="bot_token" type="password" autocomplete="off" maxlength="160" required/>
+			</div>
+		}
+		<div class="field">
+			<label for={ "notif-chat-" + kind }>{ i18n.T(ctx, "notif.chat_id") }</label>
+			<input id={ "notif-chat-" + kind } class="input input--mono" name="chat_id" type="password" autocomplete="off" maxlength="20" required/>
+		</div>
+		<div><button type="submit" class="pill">{ i18n.T(ctx, label) }</button></div>
+	</form>
+}
+
+templ ConfirmNotification(org db.Organization, role string, plan api.NotificationPlan) {
+	@SettingsPage(org, role, "notifications", i18n.T(ctx, "notif.title")) {
+		<section class="sec" hx-history="false">
+			<h3>{ i18n.T(ctx, "notif.confirm_title") }</h3>
+			if plan.Kind == api.NotificationPair {
+				<p class="hint">{ i18n.T(ctx, "notif.pair_warning") }</p>
+			} else {
+				<p class="hint">{ i18n.T(ctx, "notif.confirm_recipient") }</p>
+			}
+			for _, part := range plan.Parts {
+				<pre class="tg-bubble">{ part }</pre>
+			}
+			<form method="post" hx-boost="false" autocomplete="off" action={ templ.SafeURL(orgURL(org.ID) + "/notifications/confirm/" + plan.Kind) }>
+				@notificationRevision(plan.Revision)
+				<input type="hidden" name="operation" value={ plan.ID }/>
+				<button class="btn btn--primary" type="submit" name="confirmed" value="1">{ i18n.T(ctx, "notif.confirm") }</button>
+				<a class="pill" href={ templ.SafeURL(orgURL(org.ID) + "/notifications") }>{ i18n.T(ctx, "common.cancel") }</a>
+			</form>
+		</section>
+	}
+}
+
+templ NotificationResult(org db.Organization, role string, receipt api.NotificationReceipt) {
+	@SettingsPage(org, role, "notifications", i18n.T(ctx, "notif.title")) {
+		<section class="sec" hx-history="false">
+			<h3>{ i18n.T(ctx, "notif.result_" + receipt.State) }</h3>
+			<a class="pill" href={ templ.SafeURL(orgURL(org.ID) + "/notifications/operations/" + receipt.ID) }>{ i18n.T(ctx, "notif.receipt") }</a>
+			<a class="pill" href={ templ.SafeURL(orgURL(org.ID) + "/notifications") }>{ i18n.T(ctx, "notif.title") }</a>
+		</section>
+	}
+}

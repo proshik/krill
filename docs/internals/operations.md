@@ -170,11 +170,12 @@ ROADMAP (item 17). Migration 000061 adds channel columns (`notify_deploy_success
 tables `node_disks`, `backup_runs`, `notify_alert_state`. Messages are rendered from the
 i18n catalogs (`tg.*` keys) in the channel's `lang`.
 
-**Node data is operator-only:**
-`notify_infra` and the thresholds are taken from the form only for `RequireInstanceAdmin`-
-grade users (`auth.IsInstanceAdmin`); an org admin's save keeps them, and changing the
-token or chat of an opted-in channel turns `notify_infra` off (`saveNotifications`). The
-digest of a non-infra channel never contains node data. `deploy.Notifier.DeploySucceeded`
+**Node data is operator-only:** the `notify_infra` switch and thresholds require
+both live org admin/owner and instance admin. Only a separately confirmed
+opt-in enables it at the saved destination. Any replacement of the complete
+bot/chat pair turns the switch off atomically and retains the thresholds. An
+ordinary policy save cannot alter the destination or infrastructure fields. A
+scheduled digest for a non-infra channel never contains node data. `deploy.Notifier.DeploySucceeded`
 (only on `StatusRunning`, trigger `system` skipped) sends at once and queues a memory
 check in `notify.ResourceMonitor`, a `metrics.Observer` fed by every sampler tick: the
 first tick that started after the deploy sums `MemLimitBytes` of the node(s) running the
@@ -248,6 +249,38 @@ linked; `splitParts` closes and reopens that quote at a part boundary and
 `fieldMax` (`clipVersion` keeps the `@commit`/digest tail); idle-app name lists wrap at
 `idleLineMax`; `linkBase` refuses a base with `?`/`#`. The health watcher starts after `SetInstanceName`/`SetPublicURL` are wired. `BackupNotifyTarget` names the logical database (`ld.name`),
 not the server.
+
+### Notification controls and manual delivery
+
+Panel, REST and MCP share `api.Notifications` for conditional ordinary policy.
+The stock writer fence and a PostgreSQL transaction serialize settings and
+manual admission by organization. The transaction rechecks the grant after
+waiting and before commit. The protected page works with Agent API disabled;
+stock bearer infrastructure and manual delivery require a live operator.
+[The matrix](agent-api/monitoring.md#telegram-notifications) distinguishes the
+restricted client surfaces.
+
+Protected prepare checks the exact, manually entered numeric destination and
+freezes a safe plain-text projection. Ordinary digests never include nodes,
+even for an opted-in channel; the explicit infrastructure variant requires
+both roles. No application URLs, raw backup/deploy errors, node identifiers or
+configuration fields are part of that projection. Prepare never sends. A plan
+expires after five minutes and binds the current revision and actor. Confirm
+never rebuilds it or accepts a destination or text. Plaintext legacy credentials
+must be replaced through the protected path before manual use.
+
+A manual test and digest share one organization slot and a ten-second admission
+limit. Once PostgreSQL commits the receipt, do not repeat the operation, even
+after restart. No database grant lock spans Telegram. The sender uses the same
+configured transport, including its proxy, without redirects or replay and with
+a deadline fixed before admission, shorter than the database's pending window.
+A saved policy without credentials is not selected by any background sender.
+An incomplete or indeterminate Bot API response is `unknown`,
+not proof of rejection. Read the receipt; a fresh explicit confirmation is a new
+attempt and might duplicate a message previously accepted. An expired pending
+receipt reads as `unknown`; receipts are readable for 24 hours. The scheduled
+digest and ordinary background events retain their separate claim and retry
+behavior and are not deduplicated against manual operations.
 
 ## Structured log viewer
 

@@ -55,4 +55,36 @@ This is neither per-replica accounting nor evidence that an external collector
 can scrape a service. Keep [application metrics](../metrics.md) separate from
 [node collection](../observability.md).
 
-[Actions, access and modes](../../internals/agent-api/monitoring.md) · [API setup](../agent-api.md) · [CLI setup](../krill-cli.md)
+## Telegram notifications
+
+Stock only. An existing `read`, `write`, `provision` or `operator` token with a live
+organization admin/owner can read the ordinary policy (`GET /api/v1/notifications`,
+`krill_notifications {}`, `krill-cli -c NAME --json notifications status`) and
+safe digest readiness (`GET /api/v1/notifications/preview`, `krill_notification_preview {}`,
+`krill-cli -c NAME --json notifications preview`). Readiness neither sends nor
+verifies Telegram connectivity. It contains no message, recipient or infrastructure.
+
+Only an existing `operator` token with both live admin roles can save. Send the
+ordinary policy with its current integer `revision` (omit `configured`, which
+is read-only) to `PUT /api/v1/notifications`, `krill_set_notifications` or
+`krill-cli -c NAME --json notifications save` on stdin. Supply all policy fields;
+booleans are desired values. Use `en` or `ru`, `HH:MM` and an IANA time zone (not
+`Local`). A stale revision is `conflict: stale_revision` (409); reread and check
+what changed before resubmitting. `write` and `provision` never gain this write.
+Infrastructure thresholds and disabling use `GET`/`PUT /api/v1/notifications/infrastructure`
+or `notifications infrastructure` / `notifications save-infrastructure`. There is
+no MCP infrastructure tool.
+
+Protected operations are HTTPS REST only (`POST /api/v1/notifications/prepare`,
+`POST /api/v1/notifications/confirm`, `GET /api/v1/notifications/operations/{id}`).
+An operator runs `krill-cli --context NAME notifications pair`, `enable-infrastructure`,
+`test`, `digest` or `infrastructure-digest` personally in a trusted, unrecorded
+foreground terminal. Supply the chat ID, and both values for `pair`, only in the
+hidden prompt. Never use model tools, argv, environment or captured terminal output
+for these values. Review the exact parts privately; `--preview-only` does not
+submit. `notifications receipt` reads the displayed operation reference without
+repeating it. Exit 4 after submission means the result is not confirmed: read
+the receipt or settings instead of retrying. These operations are not exposed in
+fixed or return-only ingress; never bypass the gateway lock.
+
+[Notification setup and confirmation](../notifications.md) · [Actions, access and modes](../../internals/agent-api/monitoring.md) · [API setup](../agent-api.md) · [CLI setup](../krill-cli.md)

@@ -8,6 +8,7 @@ package notify
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"sync/atomic"
 	"time"
 )
@@ -89,10 +90,11 @@ type sendFunc func(ctx context.Context, token, chatID, text string) error
 
 // Service resolves events to channels and sends them. Best-effort.
 type Service struct {
-	store Store
-	send  sendFunc
-	log   *slog.Logger
-	now   func() time.Time
+	store        Store
+	send         sendFunc
+	manualClient *http.Client
+	log          *slog.Logger
+	now          func() time.Time
 	// monitor, when set, is asked to check a node's memory limits after every
 	// successful deploy.
 	monitor *ResourceMonitor

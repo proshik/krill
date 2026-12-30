@@ -25,55 +25,72 @@ ON CONFLICT (org_id, type) DO UPDATE SET
     updated_at = now()
 RETURNING *;
 
--- name: UpsertNotificationChannelKeepInfra :one
--- The save of a user who is not the instance operator. The node-alert switch
--- and its thresholds are never taken from the caller: a new channel starts
--- with the column defaults, an existing one keeps the values its row holds
--- now, not ones the caller read earlier. A blank bot_token keeps the stored
--- bot, and a new bot or another chat turns node alerts off, judged against
--- the current row. `old` locks that row first (it is read by `saved`'s
--- source, so it runs before the insert) and reports whether node alerts were
--- on, so the caller can tell the user this save turned them off.
-WITH old AS MATERIALIZED (
-    SELECT notify_infra FROM notification_channels
-    WHERE org_id = @org_id::bigint AND type = @type::text
-    FOR UPDATE
-), saved AS (
-    INSERT INTO notification_channels (
-        org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health,
-        notify_deploy_success, digest_enabled, digest_minute, digest_tz, lang)
-    SELECT @org_id::bigint, @type::text, @enabled::boolean, @bot_token::text, @chat_id::text,
-        @notify_deploy::boolean, @notify_backup::boolean, @notify_health::boolean,
-        @notify_deploy_success::boolean, @digest_enabled::boolean, @digest_minute::smallint,
-        @digest_tz::text, @lang::text
-    FROM (SELECT count(*) FROM old) AS locked
-    ON CONFLICT (org_id, type) DO UPDATE SET
-        enabled = excluded.enabled,
-        bot_token = CASE WHEN excluded.bot_token = '' THEN notification_channels.bot_token
-                         ELSE excluded.bot_token END,
-        chat_id = excluded.chat_id,
-        notify_deploy = excluded.notify_deploy,
-        notify_backup = excluded.notify_backup,
-        notify_health = excluded.notify_health,
-        notify_deploy_success = excluded.notify_deploy_success,
-        notify_infra = notification_channels.notify_infra
-            AND excluded.bot_token = ''
-            AND excluded.chat_id = notification_channels.chat_id,
-        digest_enabled = excluded.digest_enabled,
-        digest_minute = excluded.digest_minute,
-        digest_tz = excluded.digest_tz,
-        lang = excluded.lang,
-        updated_at = now()
-    RETURNING notify_infra
-)
-SELECT saved.notify_infra, COALESCE(old.notify_infra, false)::boolean AS was_infra
-FROM saved LEFT JOIN old ON true;
+-- name: LockNotificationChannel :one
+SELECT * FROM notification_channels WHERE org_id = $1 AND type = 'telegram' FOR NO KEY UPDATE;
+
+-- name: SaveNotificationPolicy :one
+INSERT INTO notification_channels (
+    org_id, type, enabled, notify_deploy, notify_deploy_success, notify_backup, notify_health,
+    digest_enabled, digest_minute, digest_tz, lang)
+VALUES ($1, 'telegram', $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (org_id, type) DO UPDATE SET
+    enabled = excluded.enabled,
+    notify_deploy = excluded.notify_deploy,
+    notify_deploy_success = excluded.notify_deploy_success,
+    notify_backup = excluded.notify_backup,
+    notify_health = excluded.notify_health,
+    digest_enabled = excluded.digest_enabled,
+    digest_minute = excluded.digest_minute,
+    digest_tz = excluded.digest_tz,
+    lang = excluded.lang,
+    revision = notification_channels.revision + 1,
+    updated_at = now()
+RETURNING *;
+
+-- name: SaveNotificationPair :exec
+INSERT INTO notification_channels (org_id, type, enabled, bot_token, chat_id)
+VALUES ($1, 'telegram', false, $2, $3)
+ON CONFLICT (org_id, type) DO UPDATE SET
+    bot_token = excluded.bot_token,
+    chat_id = excluded.chat_id,
+    notify_infra = false,
+    revision = notification_channels.revision + 1,
+    updated_at = now();
+
+-- name: SaveNotificationInfrastructure :exec
+UPDATE notification_channels SET notify_infra = $2, disk_threshold_pct = $3,
+    mem_threshold_pct = $4, revision = revision + 1, updated_at = now()
+WHERE org_id = $1 AND type = 'telegram';
+
+-- name: EnableNotificationInfrastructure :exec
+UPDATE notification_channels SET notify_infra = true, revision = revision + 1, updated_at = now()
+WHERE org_id = $1 AND type = 'telegram';
+
+-- name: PruneNotificationOperations :exec
+DELETE FROM notification_operations WHERE org_id = $1 AND admitted_at <= clock_timestamp() - interval '24 hours';
+
+-- name: GetNotificationOperation :one
+SELECT id, kind, revision, part_count, accepted_parts,
+    (CASE WHEN state = 'pending' AND deadline <= clock_timestamp() THEN 'unknown' ELSE state END)::text AS state
+FROM notification_operations
+WHERE id = $1 AND org_id = $2 AND actor = $3 AND admitted_at > clock_timestamp() - interval '24 hours';
+
+-- name: NotificationDeliveryBusy :one
+SELECT EXISTS (SELECT 1 FROM notification_operations WHERE org_id = $1 AND part_count > 0 AND
+    (admitted_at > clock_timestamp() - interval '10 seconds' OR (state = 'pending' AND deadline > clock_timestamp())));
+
+-- name: AdmitNotificationOperation :exec
+INSERT INTO notification_operations (id, org_id, actor, kind, revision, part_count, state)
+VALUES ($1,$2,$3,$4,$5,$6,$7);
+
+-- name: FinishNotificationDelivery :exec
+UPDATE notification_operations SET state = $2, accepted_parts = $3 WHERE id = $1 AND state = 'pending';
 
 -- name: ChannelsForOrg :many
-SELECT * FROM notification_channels WHERE org_id = $1 AND enabled;
+SELECT * FROM notification_channels WHERE org_id = $1 AND enabled AND bot_token <> '' AND chat_id <> '';
 
 -- name: CountEnabledHealthChannels :one
-SELECT count(*) FROM notification_channels WHERE enabled AND notify_health;
+SELECT count(*) FROM notification_channels WHERE enabled AND notify_health AND bot_token <> '' AND chat_id <> '';
 
 -- name: AppNotifyTarget :one
 SELECT p.organization_id AS org_id, p.id AS project_id, e.id AS env_id, p.name AS project_name, e.name AS env_name, a.name AS app_name
@@ -126,12 +143,12 @@ WHERE bb.id = $1;
 -- name: InfraChannels :many
 -- Enabled channels of EVERY organization that an instance operator opted into
 -- node-level alerts. Used only by the internal resource monitor.
-SELECT * FROM notification_channels WHERE enabled AND notify_infra;
+SELECT * FROM notification_channels WHERE enabled AND notify_infra AND bot_token <> '' AND chat_id <> '';
 
 -- name: DigestChannels :many
 -- Enabled channels with the daily digest on, across all organizations; used
 -- only by the internal digest scheduler, which scopes each digest to its org.
-SELECT * FROM notification_channels WHERE enabled AND digest_enabled;
+SELECT * FROM notification_channels WHERE enabled AND digest_enabled AND bot_token <> '' AND chat_id <> '';
 
 -- name: ClaimDigest :execrows
 -- Marks a channel's digest as sent at $2 unless another pass already claimed

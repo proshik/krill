@@ -670,7 +670,9 @@ func run() error {
 		digest.SetStateBackups(stateDigestAdapter{store: stateStore})
 	}
 	go digest.Run(ctx)
-	app.SetDigest(digest)
+	stockAPI := newStockAPI(q, engine, dep, inIngressUnit(ingressUnit), gatewayLockPath, ingressStateDir)
+	app.SetStockWriteLock(stockAPI.LockResourceWrite)
+	app.SetNotifications(api.NewNotifications(deploy.PoolConfigTx(pool), stockAPI.LockResourceWrite, ctx, notifySvc.SendManual, digest.BuildManual))
 	app.SetMetrics(metricsStore)
 	app.SetSelfComponentFn(metricsSampler.SelfComponent)
 	app.SetControlPlaneFirewall(firewall.LocalRunner{Timeout: 20 * time.Second})
@@ -762,7 +764,7 @@ func run() error {
 	// which unmounts both surfaces (RequireAPIToken 404s) — the whole agent
 	// surface is off on an install that doesn't want it.
 	if cfg.AgentAPIEnabled {
-		service := newStockAPI(q, engine, dep, inIngressUnit(ingressUnit), gatewayLockPath, ingressStateDir)
+		service := stockAPI
 		controller := &ingressController{cfg: cfg, pool: pool, link: linkSvc, busy: busy.reason}
 		service.SetIngressLifecycle(controller.command)
 		app.SetAPI(api.NewAuthenticator(q, orgSvc), service)

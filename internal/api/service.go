@@ -41,7 +41,11 @@ type Service struct {
 	logWaits        chan struct{} // slots of the log waits running at once
 	link            *link.Service
 	egressGate      func(context.Context) error
+	notifications   *Notifications
 }
+
+func (s *Service) SetNotifications(n *Notifications) { s.notifications = n }
+func (s *Service) Notifications() *Notifications     { return s.notifications }
 
 // NewService wires a Service on top of the generated queries, the Docker
 // engine and the deployer. Deploy logs are read from the deployments table,

@@ -3,265 +3,250 @@ package server_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/proshik/krill/internal/api"
+	"github.com/proshik/krill/internal/auth"
+	"github.com/proshik/krill/internal/config"
 	db "github.com/proshik/krill/internal/database/gen"
+	"github.com/proshik/krill/internal/deploy"
+	"github.com/proshik/krill/internal/metrics"
+	"github.com/proshik/krill/internal/notify"
+	"github.com/proshik/krill/internal/org"
+	"github.com/proshik/krill/internal/secret"
+	"github.com/proshik/krill/internal/server"
+	"github.com/proshik/krill/internal/testutil"
 )
 
-func TestSaveNotificationsUpsertsAndKeepsToken(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-	ownerID := mkUser(t, q, "notif-owner@k.local")
-	o, _ := orgSvc.CreateOrg(ctx, ownerID, "Org")
-	cookie := loginAs(t, q, "notif-owner@k.local")
+const testBotToken = "420055:synthetic-marker"
+const testChatID = "-70431192999"
 
-	rec := postForm(t, h, "/orgs/"+i64(o.ID)+"/notifications", cookie, url.Values{
-		"enabled":       {"on"},
-		"bot_token":     {"tok-123"},
-		"chat_id":       {"55"},
-		"notify_deploy": {"on"},
-		"notify_backup": {"on"},
-		"notify_health": {"on"},
-	})
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("save want 303, got %d: %s", rec.Code, rec.Body.String())
-	}
-	ch, err := q.GetNotificationChannel(ctx, db.GetNotificationChannelParams{OrgID: o.ID, Type: "telegram"})
-	if err != nil {
-		t.Fatalf("get channel: %v", err)
-	}
-	if ch.ChatID != "55" || ch.BotToken == "" {
-		t.Fatalf("channel = %+v", ch)
-	}
-	firstToken := ch.BotToken
-
-	// Second save with blank token — chat_id changes but token must be preserved.
-	rec = postForm(t, h, "/orgs/"+i64(o.ID)+"/notifications", cookie, url.Values{
-		"enabled":   {"on"},
-		"bot_token": {""},
-		"chat_id":   {"66"},
-	})
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("save2 want 303, got %d", rec.Code)
-	}
-	ch, _ = q.GetNotificationChannel(ctx, db.GetNotificationChannelParams{OrgID: o.ID, Type: "telegram"})
-	if ch.ChatID != "66" {
-		t.Fatalf("chat_id not updated: %q", ch.ChatID)
-	}
-	if ch.BotToken != firstToken {
-		t.Fatalf("blank token must not overwrite stored token")
-	}
+type notificationFixture struct {
+	pool          *pgxpool.Pool
+	q             *db.Queries
+	org           *org.Service
+	orgID, userID int64
+	cookie        *http.Cookie
+	operator      string
+	h             http.Handler
+	writeLock     func(context.Context) (func(), error)
 }
 
-func TestNotificationsMemberForbidden(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-	ownerID := mkUser(t, q, "no-owner@k.local")
-	o, _ := orgSvc.CreateOrg(ctx, ownerID, "Org")
-	memberID := mkUser(t, q, "no-member@k.local")
-	if _, err := q.CreateMember(ctx, db.CreateMemberParams{OrganizationID: o.ID, UserID: memberID, Role: "member"}); err != nil {
-		t.Fatalf("add member: %v", err)
-	}
-	cookie := loginAs(t, q, "no-member@k.local")
-
-	rec := postForm(t, h, "/orgs/"+i64(o.ID)+"/notifications", cookie, url.Values{"chat_id": {"1"}})
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("member save want 403, got %d", rec.Code)
-	}
-}
-
-// TestNotificationsCrossTenantForbidden verifies an admin of org B cannot read
-// or write org A's notification channel (RequireOrgMember returns 404 for a
-// non-member, so the org-A config is never reachable or mutated).
-func TestNotificationsCrossTenantForbidden(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-
-	userA := mkUser(t, q, "nt-a@k.local")
-	orgA, _ := orgSvc.CreateOrg(ctx, userA, "OrgA")
-	if _, err := q.UpsertNotificationChannel(ctx, db.UpsertNotificationChannelParams{
-		OrgID: orgA.ID, Type: "telegram", Enabled: true, BotToken: "secret-a", ChatID: "1",
-		NotifyDeploy: true, NotifyBackup: true, NotifyHealth: true,
-		DiskThresholdPct: 85, MemThresholdPct: 100, DigestMinute: 660, DigestTz: "Europe/Moscow", Lang: "en",
-	}); err != nil {
-		t.Fatalf("seed org-A channel: %v", err)
-	}
-
-	userB := mkUser(t, q, "nt-b@k.local")
-	if _, err := orgSvc.CreateOrg(ctx, userB, "OrgB"); err != nil {
-		t.Fatalf("create org-B: %v", err)
-	}
-	cookieB := loginAs(t, q, "nt-b@k.local")
-
-	rec := postForm(t, h, "/orgs/"+i64(orgA.ID)+"/notifications", cookieB, url.Values{"chat_id": {"999"}})
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("SECURITY FINDING: cross-tenant POST expected 404, got %d", rec.Code)
-	}
-
-	ch, err := q.GetNotificationChannel(ctx, db.GetNotificationChannelParams{OrgID: orgA.ID, Type: "telegram"})
-	if err != nil || ch.ChatID != "1" {
-		t.Fatalf("SECURITY FINDING: org-A channel mutated by cross-tenant request: %+v err=%v", ch, err)
-	}
-}
-
-func notifyForm(extra url.Values) url.Values {
-	v := url.Values{
-		"enabled": {"on"}, "chat_id": {"55"}, "lang": {"ru"},
-		"notify_deploy": {"on"}, "notify_deploy_success": {"on"},
-		"digest_enabled": {"on"}, "digest_time": {"09:30"}, "digest_tz": {"Europe/Amsterdam"},
-		"notify_infra": {"on"}, "disk_threshold": {"90"}, "mem_threshold": {"120"},
-	}
-	for k, vs := range extra {
-		v[k] = vs
-	}
-	return v
-}
-
-func TestSaveNotificationsNewSettings(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-	uid := mkUser(t, q, "notif-op@k.local")
-	if err := q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: uid, IsAdmin: true}); err != nil {
-		t.Fatal(err)
-	}
-	o, _ := orgSvc.CreateOrg(ctx, uid, "Org")
-	cookie := loginAs(t, q, "notif-op@k.local")
-
-	rec := postForm(t, h, "/orgs/"+i64(o.ID)+"/notifications", cookie, notifyForm(url.Values{"bot_token": {"tok"}}))
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
-	}
-	ch, err := q.GetNotificationChannel(ctx, db.GetNotificationChannelParams{OrgID: o.ID, Type: "telegram"})
+func newNotificationFixture(t *testing.T, enabled bool, send func(context.Context, string, string, string) notify.ManualOutcome) *notificationFixture {
+	t.Helper()
+	secret.Init("isolated-notifications-key")
+	t.Cleanup(func() { secret.Init("") })
+	pool := testutil.NewTestDB(t)
+	q := db.New(pool)
+	orgs := org.NewService(q)
+	uid := mkUser(t, q, "notification-owner@example.com")
+	o, err := orgs.CreateOrg(t.Context(), uid, "Notifications")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ch.NotifyDeploySuccess || !ch.DigestEnabled || ch.DigestMinute != 570 || ch.DigestTz != "Europe/Amsterdam" ||
-		ch.Lang != "ru" || !ch.NotifyInfra || ch.DiskThresholdPct != 90 || ch.MemThresholdPct != 120 {
-		t.Fatalf("channel = %+v", ch)
+	if err = q.SetUserAdmin(t.Context(), db.SetUserAdminParams{ID: uid, IsAdmin: true}); err != nil {
+		t.Fatal(err)
 	}
+	f := &notificationFixture{pool: pool, q: q, org: orgs, orgID: o.ID, userID: uid, cookie: loginAs(t, q, "notification-owner@example.com")}
+	f.operator = issueAPIToken(t, q, uid, o.ID, api.LevelOperator)
+	f.h = f.router(t, enabled, send)
+	return f
+}
 
-	// The page shows them back.
-	page := getPage(t, h, "/orgs/"+i64(o.ID)+"/notifications", cookie, nil)
-	for _, want := range []string{`value="09:30"`, `value="Europe/Amsterdam"`, `value="90"`, `value="120"`, `name="notify_infra"`} {
-		if !strings.Contains(page.Body.String(), want) {
-			t.Errorf("page lacks %s", want)
+func (f *notificationFixture) router(t *testing.T, enabled bool, send func(context.Context, string, string, string) notify.ManualOutcome) http.Handler {
+	t.Helper()
+	return f.notificationRouter(t, enabled, send, deploy.PoolConfigTx(f.pool))
+}
+
+func (f *notificationFixture) notificationRouter(t *testing.T, enabled bool, send func(context.Context, string, string, string) notify.ManualOutcome, tx deploy.ConfigTx) http.Handler {
+	t.Helper()
+	cfg := config.Config{AgentAPIEnabled: enabled}
+	srv := server.New(cfg, auth.NewService(f.q), f.org, f.q, nil, nil, nil, nil)
+	stock := api.NewService(f.q, nil, nil)
+	stock.SetDomainWriteLock(f.writeLock)
+	srv.SetStockWriteLock(stock.LockResourceWrite)
+	store := notify.NewDBStore(f.q)
+	svc := notify.New(store)
+	digest := notify.NewDigest(svc, store, metrics.NewDBStore(f.q), nil)
+	srv.SetNotify(svc)
+	srv.SetNotifications(api.NewNotifications(tx, stock.LockResourceWrite, t.Context(), send, digest.BuildManual))
+	if enabled {
+		srv.SetAPI(api.NewAuthenticator(f.q, f.org), stock)
+	}
+	return srv.Router()
+}
+
+func (f *notificationFixture) seed(t *testing.T, infra bool) db.NotificationChannel {
+	t.Helper()
+	row, err := f.q.UpsertNotificationChannel(t.Context(), db.UpsertNotificationChannelParams{OrgID: f.orgID, Type: "telegram", Enabled: true,
+		BotToken: secret.Enc(testBotToken), ChatID: testChatID, NotifyDeploy: true, NotifyInfra: infra, DiskThresholdPct: 86, MemThresholdPct: 110, DigestTz: "UTC", DigestMinute: 660, Lang: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func (f *notificationFixture) asMember(t *testing.T, email, role string) (int64, *http.Cookie) {
+	t.Helper()
+	uid := mkUser(t, f.q, email)
+	if _, err := f.q.CreateMember(t.Context(), db.CreateMemberParams{OrganizationID: f.orgID, UserID: uid, Role: role}); err != nil {
+		t.Fatal(err)
+	}
+	return uid, loginAs(t, f.q, email)
+}
+
+func (f *notificationFixture) path(suffix string) string {
+	return "/orgs/" + i64(f.orgID) + "/notifications" + suffix
+}
+
+func (f *notificationFixture) row(t *testing.T) db.NotificationChannel {
+	t.Helper()
+	row, err := f.q.GetNotificationChannel(t.Context(), db.GetNotificationChannelParams{OrgID: f.orgID, Type: "telegram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func (f *notificationFixture) form(suffix string, cookie *http.Cookie, in url.Values) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, "https://example.com"+f.path(suffix), strings.NewReader(in.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "https://example.com")
+	r.AddCookie(cookie)
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, r)
+	return w
+}
+
+var notificationHiddenPlan = regexp.MustCompile(`name="operation" value="([0-9a-f]{32})"`)
+
+func notificationWebConfirm(t *testing.T, w *httptest.ResponseRecorder, rev int64) url.Values {
+	t.Helper()
+	m := notificationHiddenPlan.FindStringSubmatch(w.Body.String())
+	if w.Code != 200 || len(m) != 2 {
+		t.Fatalf("expected private confirmation, got %d (%s)", w.Code, w.Header().Get("Location"))
+	}
+	return url.Values{"revision": {strconv.FormatInt(rev, 10)}, "operation": {m[1]}, "confirmed": {"1"}}
+}
+
+func notifyForm(rev int64) url.Values {
+	return url.Values{"revision": {strconv.FormatInt(rev, 10)}, "enabled": {"on"}, "lang": {"en"}, "notify_deploy_success": {"on"},
+		"notify_backup": {"on"}, "notify_health": {"on"}, "digest_enabled": {"on"}, "digest_time": {"09:30"}, "digest_tz": {"Europe/Amsterdam"}}
+}
+
+func TestSaveNotificationsRejectsOldFormAndRetainsPair(t *testing.T) {
+	f := newNotificationFixture(t, false, nil)
+	old := f.seed(t, true)
+	_, admin := f.asMember(t, "notification-admin@example.com", "admin")
+	changed := notifyForm(old.Revision)
+	if w := f.form("", admin, changed); w.Code != 303 || hasErrFlash(w) {
+		t.Fatalf("policy refused: %d", w.Code)
+	}
+	saved := f.row(t)
+	if saved.Revision != old.Revision+1 || saved.NotifyDeploy || !saved.NotifyDeploySuccess || !saved.NotifyBackup || !saved.NotifyHealth || !saved.DigestEnabled || saved.DigestMinute != 570 || saved.DigestTz != "Europe/Amsterdam" || !saved.NotifyInfra || saved.DiskThresholdPct != old.DiskThresholdPct || saved.ChatID != old.ChatID || saved.BotToken != old.BotToken {
+		t.Fatal("policy did not save exactly the ordinary settings")
+	}
+	for _, in := range []url.Values{changed, {"enabled": {"on"}, "chat_id": {"12"}, "bot_token": {""}}, {"revision": {"0"}}} {
+		if w := f.form("", admin, in); w.Code != 303 || !hasErrFlash(w) {
+			t.Fatalf("old or incomplete form not refused: %d", w.Code)
 		}
 	}
-
-	for name, bad := range map[string]url.Values{
-		"disk too high":    {"disk_threshold": {"100"}},
-		"mem not a number": {"mem_threshold": {"lots"}},
-		"bad time":         {"digest_time": {"25:00"}},
-		"bad zone":         {"digest_tz": {"Mars/Olympus"}},
-		"bad lang":         {"lang": {"de"}},
-	} {
-		rec := postForm(t, h, "/orgs/"+i64(o.ID)+"/notifications", cookie, notifyForm(bad))
-		if rec.Code != http.StatusSeeOther {
-			t.Fatalf("%s: %d", name, rec.Code)
-		}
-		after, _ := q.GetNotificationChannel(ctx, db.GetNotificationChannelParams{OrgID: o.ID, Type: "telegram"})
-		if after.UpdatedAt != ch.UpdatedAt {
-			t.Errorf("%s: an invalid form was saved: %+v", name, after)
-		}
+	if f.row(t).Revision != saved.Revision || f.row(t).ChatID != old.ChatID {
+		t.Fatal("old form changed settings")
 	}
 }
 
-// An organization admin who is not the instance operator cannot turn node
-// alerts on or move their thresholds, and changing the bot or chat of a
-// channel the operator opted in turns them off.
-func TestSaveNotificationsInfraIsOperatorOnly(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-	opID := mkUser(t, q, "infra-op@k.local")
-	if err := q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: opID, IsAdmin: true}); err != nil {
-		t.Fatal(err)
+func TestNotificationsWebRotationAndInfrastructureConsent(t *testing.T) {
+	f := newNotificationFixture(t, false, nil)
+	old := f.seed(t, true)
+	_, admin := f.asMember(t, "notification-admin@example.com", "admin")
+	const newToken = "420056:replacement-marker"
+	const newChat = "-70431192998"
+	bad := f.form("/prepare/pair", admin, url.Values{"chat_id": {newChat}, "revision": {"1"}})
+	if bad.Code != 303 || !hasErrFlash(bad) {
+		t.Fatal("incomplete pair was not refused")
 	}
-	o, _ := orgSvc.CreateOrg(ctx, opID, "Org")
-	adminID := mkUser(t, q, "infra-admin@k.local")
-	if _, err := q.CreateMember(ctx, db.CreateMemberParams{OrganizationID: o.ID, UserID: adminID, Role: "admin"}); err != nil {
-		t.Fatal(err)
-	}
-	admin := loginAs(t, q, "infra-admin@k.local")
-	op := loginAs(t, q, "infra-op@k.local")
-	path := "/orgs/" + i64(o.ID) + "/notifications"
-	load := func() db.NotificationChannel {
-		ch, err := q.GetNotificationChannel(ctx, db.GetNotificationChannelParams{OrgID: o.ID, Type: "telegram"})
-		if err != nil {
-			t.Fatal(err)
+	w := f.form("/prepare/pair", admin, url.Values{"chat_id": {newChat}, "bot_token": {newToken}, "revision": {"1"}})
+	confirm := notificationWebConfirm(t, w, old.Revision)
+	for _, marker := range []string{testChatID, testBotToken, newChat, newToken} {
+		if strings.Contains(w.Body.String(), marker) {
+			t.Fatal("confirmation echoed private fields")
 		}
-		return ch
 	}
-
-	// An org admin's attempt is ignored.
-	postForm(t, h, path, admin, notifyForm(url.Values{"bot_token": {"tok"}}))
-	if ch := load(); ch.NotifyInfra || ch.DiskThresholdPct != 85 || ch.MemThresholdPct != 100 {
-		t.Fatalf("org admin set infrastructure settings: %+v", ch)
+	if f.row(t).Revision != old.Revision {
+		t.Fatal("preview wrote settings")
 	}
-	if page := getPage(t, h, path, admin, nil); strings.Contains(page.Body.String(), `name="notify_infra"`) {
-		t.Error("the infrastructure checkbox is editable for an org admin")
+	w = f.form("/confirm/pair", admin, confirm)
+	if w.Code != 200 {
+		t.Fatalf("rotation: %d", w.Code)
 	}
-
-	// The operator opts the channel in.
-	postForm(t, h, path, op, notifyForm(nil))
-	if ch := load(); !ch.NotifyInfra || ch.DiskThresholdPct != 90 {
-		t.Fatalf("operator could not set infrastructure settings: %+v", ch)
+	row := f.row(t)
+	plain, err := secret.Dec(row.BotToken)
+	if err != nil || plain != newToken || plain == row.BotToken || row.ChatID != newChat || row.NotifyInfra || row.DiskThresholdPct != old.DiskThresholdPct || row.MemThresholdPct != old.MemThresholdPct {
+		t.Fatal("pair was not replaced with an atomic infrastructure reset")
 	}
-
-	// The org admin edits other settings with the same chat: kept.
-	postForm(t, h, path, admin, notifyForm(url.Values{"disk_threshold": {"50"}, "notify_infra": {""}}))
-	if ch := load(); !ch.NotifyInfra || ch.DiskThresholdPct != 90 {
-		t.Fatalf("org admin's save changed infrastructure settings: %+v", ch)
+	args := url.Values{"chat_id": {newChat}, "revision": {i64(row.Revision)}}
+	if w = f.form("/prepare/enable-infrastructure", admin, args); w.Code != 404 {
+		t.Fatal("non-operator prepared infrastructure consent")
 	}
-	// ...and points the channel at another chat: node alerts go off.
-	postForm(t, h, path, admin, notifyForm(url.Values{"chat_id": {"777"}}))
-	if ch := load(); ch.NotifyInfra || ch.ChatID != "777" {
-		t.Fatalf("node alerts followed a chat the operator never chose: %+v", ch)
-	}
-	// Same for a new bot token.
-	postForm(t, h, path, op, notifyForm(url.Values{"chat_id": {"777"}}))
-	postForm(t, h, path, admin, notifyForm(url.Values{"chat_id": {"777"}, "bot_token": {"other-bot"}}))
-	if ch := load(); ch.NotifyInfra {
-		t.Fatalf("node alerts followed a new bot: %+v", ch)
+	confirm = notificationWebConfirm(t, f.form("/prepare/enable-infrastructure", f.cookie, args), row.Revision)
+	if w = f.form("/confirm/enable-infrastructure", f.cookie, confirm); w.Code != 200 || !f.row(t).NotifyInfra {
+		t.Fatal("operator consent was not applied")
 	}
 }
 
-// A form without the new fields (a page loaded before the upgrade) keeps the
-// stored values instead of failing or resetting them.
-func TestSaveNotificationsOldFormKeepsNewSettings(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-	uid := mkUser(t, q, "notif-old@k.local")
-	o, _ := orgSvc.CreateOrg(ctx, uid, "Org")
-	cookie := loginAs(t, q, "notif-old@k.local")
-	path := "/orgs/" + i64(o.ID) + "/notifications"
-	postForm(t, h, path, cookie, notifyForm(url.Values{"bot_token": {"tok"}}))
-	rec := postForm(t, h, path, cookie, url.Values{"enabled": {"on"}, "chat_id": {"55"}, "notify_deploy": {"on"}})
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("old form: %d", rec.Code)
+func TestNotificationPanelWriteFenceWithAgentAPIOff(t *testing.T) {
+	f := newNotificationFixture(t, false, nil)
+	row := f.seed(t, false)
+	locked := true
+	calls, releases := 0, 0
+	f.writeLock = func(context.Context) (func(), error) {
+		calls++
+		if locked {
+			return nil, &api.Error{Code: api.CodeIngressLocked, Message: api.IngressGatewayLockedMessage}
+		}
+		return func() { releases++ }, nil
 	}
-	ch, _ := q.GetNotificationChannel(ctx, db.GetNotificationChannelParams{OrgID: o.ID, Type: "telegram"})
-	if ch.Lang != "ru" || ch.DigestMinute != 570 || ch.DigestTz != "Europe/Amsterdam" {
-		t.Fatalf("old form reset the new settings: %+v", ch)
+	f.h = f.router(t, false, nil)
+	if w := f.form("", f.cookie, notifyForm(row.Revision)); w.Code != 303 || !hasErrFlash(w) || f.row(t).Revision != row.Revision || calls != 1 || releases != 0 {
+		t.Fatal("disabled Agent API bypassed the write fence or persisted a refused write")
+	}
+	if w := notificationREST(f.h, true, f.operator, "GET", "", nil); w.Code != 404 {
+		t.Fatalf("Agent API unexpectedly mounted: %d", w.Code)
+	}
+	locked = false
+	if w := f.form("", f.cookie, notifyForm(row.Revision)); w.Code != 303 || hasErrFlash(w) || f.row(t).Revision != row.Revision+1 || calls != 2 || releases != 1 {
+		t.Fatal("stock panel did not commit and release exactly one lock")
 	}
 }
 
-func TestSendDigestNowNeedsAChannel(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-	uid := mkUser(t, q, "digest-now@k.local")
-	o, _ := orgSvc.CreateOrg(ctx, uid, "Org")
-	cookie := loginAs(t, q, "digest-now@k.local")
-	rec := postForm(t, h, "/orgs/"+i64(o.ID)+"/notifications/digest", cookie, url.Values{})
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("digest without a channel: %d", rec.Code)
+func TestNotificationsWebTenantAndCSRF(t *testing.T) {
+	f := newNotificationFixture(t, false, nil)
+	row := f.seed(t, false)
+	_, member := f.asMember(t, "notification-member@example.com", "member")
+	if w := f.form("", member, notifyForm(row.Revision)); w.Code != 403 {
+		t.Fatalf("member = %d", w.Code)
 	}
-	memberID := mkUser(t, q, "digest-member@k.local")
-	if _, err := q.CreateMember(ctx, db.CreateMemberParams{OrganizationID: o.ID, UserID: memberID, Role: "member"}); err != nil {
+	outside := mkUser(t, f.q, "notification-outside@example.com")
+	if _, err := f.org.CreateOrg(t.Context(), outside, "Other"); err != nil {
 		t.Fatal(err)
 	}
-	if rec := postForm(t, h, "/orgs/"+i64(o.ID)+"/notifications/digest", loginAs(t, q, "digest-member@k.local"), url.Values{}); rec.Code != http.StatusForbidden {
-		t.Fatalf("member digest-now want 403, got %d", rec.Code)
+	if w := f.form("", loginAs(t, f.q, "notification-outside@example.com"), notifyForm(row.Revision)); w.Code != 404 {
+		t.Fatalf("foreign org = %d", w.Code)
+	}
+	r := httptest.NewRequest(http.MethodPost, "https://example.com"+f.path(""), strings.NewReader(notifyForm(row.Revision).Encode()))
+	r.AddCookie(f.cookie)
+	r.Header.Set("Origin", "https://other.example.com")
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, r)
+	if w.Code != 403 || f.row(t).Revision != row.Revision {
+		t.Fatal("cross-origin form changed settings")
 	}
 }

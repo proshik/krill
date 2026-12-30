@@ -62,6 +62,42 @@ func (b *digestLines) group(project, env string) {
 	}
 }
 
+func renderManualDigest(d digestData) []string {
+	ctx := msgCtx(d.Lang)
+	lines := []string{i18n.T(ctx, "tg.dg.title"), dateLabel(d.Now, d.Loc, d.Lang)}
+	deploys, failed := 0, 0
+	for _, dep := range d.Deploys {
+		if dep.Trigger == triggerSystem {
+			continue
+		}
+		if dep.Status == "error" {
+			failed++
+		} else if dep.Status == "done" {
+			deploys++
+		}
+	}
+	backups, failedBackups := 0, 0
+	for _, run := range d.Runs {
+		if run.Status == "ok" {
+			backups++
+		} else {
+			failedBackups++
+		}
+	}
+	lines = append(lines,
+		i18n.T(ctx, "tg.dg.deploys")+": "+summary(ctx, deploys, failed),
+		i18n.T(ctx, "tg.dg.backups")+": "+summary(ctx, backups, failedBackups),
+		fmt.Sprintf("%s: %d", i18n.T(ctx, "tg.dg.apps"), len(d.Apps)+len(d.Down)+len(d.Stopped)+len(d.NoData)),
+	)
+	if d.Infra {
+		lines = append(lines, fmt.Sprintf("%s: %d", i18n.T(ctx, "tg.dg.nodes"), len(d.Nodes)))
+		for i, node := range d.Nodes {
+			lines = append(lines, fmt.Sprintf("%d. %s · CPU %.0f%% · RAM %.0f%%", i+1, d.nodeLevel(node).mark(), node.CPUAvg, pct(node.MemUsed, node.MemTotal)))
+		}
+	}
+	return splitParts(lines, digestPartLimit)
+}
+
 // renderDigest renders the digest as Telegram HTML, split into parts at line
 // boundaries.
 func renderDigest(d digestData) []string {
