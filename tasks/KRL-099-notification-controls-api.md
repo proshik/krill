@@ -31,6 +31,7 @@ touches:
   - internal/notify/digest_render_test.go
   - internal/notify/notifications*.go
   - internal/web/templates/notifications.templ
+  - internal/web/templates/notifications_test.go
   - internal/web/templates/notifications_templ.go
   - internal/web/i18n/en.go
   - internal/web/i18n/ru.go
