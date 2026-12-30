@@ -17,7 +17,21 @@ trailing data are invalid.
 [Stock lifecycle](../agent-api.md#stock-application-lifecycle-krl-110) uses cookie
 admin/owner in the panel even with the API off, and a live write grant in the
 app's organization over REST and MCP. The job carries an accepted image tag.
-The panel can save Git edits even if admission then fails; stock Deploy does not edit Git settings.
+The panel queues an explicit Git or image override with the job and persists it only
+on admission; stock Agent Deploy does not edit Git settings. A producer that read
+coordinates before admission checks them again under the queue's admission lock.
+
+[Source operations](../../guides/agent-api/apps.md#create-or-change-a-source)
+are stock-only. Source reads use a single tenant-scoped snapshot containing the
+coordinate and source revision (row version, app and org; no secret contents).
+The two writes require `operator` and both live admin roles, also for previously
+issued tokens. REST checks the level before reading the body, MCP uses the
+carrying request's identity, and the service locks and rechecks the live grant
+and expiry in the write transaction. Create uses the same exclusive primary-host
+reservation as the panel, with natural-key comparison on retry. Source save
+holds the gateway fence and deploy admission lock through commit, refuses a
+running attempt or `via_relay`, and leaves the live spec alone. The source revision
+is distinct from config revisions and deployment IDs. No automatic retry.
 
 The six [conditional saves](../agent-api.md#conditional-application-settings-krl-108)
 use one exact JSON object (64 KiB, protected stdin in the CLI). Use the config
@@ -35,7 +49,9 @@ precondition, so they cannot detect stale intent for the same key.
 |---|---|---|---|---|---|---|---|
 | List apps | `GET E` | `GET /apps` | `krill_list_apps` | `apps` | read | SF | Covered: not a workspace catalog. |
 | Inspect saved settings | `GET A/` | `GET /apps/{ref}/config` | `krill_app_config` | `config` | read | SF | Covered: redacted; pending can be unknown, revision can be absent. |
-| Create Git app or change source, repo, branch or Dockerfile | `POST E/apps`, `POST A/deploy` | — | — | — | — | S | Gap [KRL-071] (sources): sanitized config and changing a tag are not source editing. |
+| Inspect saved source and revision | — | `GET /apps/{ref}/source` | `krill_app_source` | `source` | read | S | Exception: API-only conditional editor; only safe coordinates, revision is not a deployment ID. |
+| Create a Git application | `POST E/apps` | `POST /environments/{resourceID}/git-apps` | `krill_create_git_app` | `create-git-app` | operator | S | Covered: confirmed draft, internal primary host, exact repeat returns existing. |
+| Change saved source coordinates | `POST A/deploy` | `PUT /apps/{ref}/source` | `krill_set_app_source` | `set-source` | operator | S | Covered: same type, confirmed draft with expected revision; panel still combines edit and Deploy. |
 | List tags; manage and bind registry or Git credentials | `GET A/tags`, `POST A/registry`, `POST A/git-credential`, `GET O/registries`, `POST O/registries`, `POST O/registries/{regID}/delete`, `GET O/git-credentials`, `POST O/git-credentials`, `POST O/git-credentials/{gcID}/delete` | — | — | — | — | S | Gap [KRL-092] (source_credentials): config shows registry name only. Never retrieve credentials. |
 | Save build arguments and secrets | `POST A/build` | — | — | — | — | S | Gap [KRL-072] (build_inputs): names only in config; local build flags do not persist. |
 | Auto-deploy settings and secret regeneration | `GET A/`, `POST A/autodeploy/enable`, `POST A/autodeploy/disable`, `POST A/autodeploy/regenerate` | — | — | — | — | S | Gap [KRL-073] (autodeploy): not incoming hook delivery or secret export. |

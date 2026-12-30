@@ -9,7 +9,7 @@ import (
 
 func TestGitBuildWithUnwritableHome(t *testing.T) {
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nif [ \"$1\" != -C ]; then printf 'FROM scratch\\n' > Dockerfile; fi\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// Exercise the child environment and filesystem while the build is live.

@@ -4,6 +4,7 @@ import "github.com/go-chi/chi/v5"
 
 func (s *Server) mountStockApps(r chi.Router) {
 	r.Post("/environments/{project}/{env}/apps", s.apiCreateApp)
+	r.Post("/environments/{resourceID}/git-apps", s.apiCreateGitApp)
 	r.Route("/apps", func(r chi.Router) {
 		r.Get("/", s.apiListApps)
 		// Everything below takes an app reference that may itself

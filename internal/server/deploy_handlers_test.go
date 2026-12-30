@@ -127,8 +127,8 @@ func TestGitDeployAndRebuild(t *testing.T) {
 		t.Fatal("expected busy deploy")
 	}
 	a, err := f.q.GetApplication(ctx, f.id)
-	if err != nil || a.GitUrl != "https://example.test/app.git" || a.GitBranch != "stable" || a.DockerfilePath != "build/Dockerfile" || a.Tag != "alpine" {
-		t.Fatal("Git editor did not save before admission", err)
+	if err != nil || a.GitUrl != "https://example.test/initial.git" || a.GitBranch != "stable" || a.DockerfilePath != "" || a.Tag != "alpine" {
+		t.Fatal("refused Git deploy changed the saved source", err)
 	}
 	ref := i64(f.id)
 	call := linkMCP(t, e, f.write)

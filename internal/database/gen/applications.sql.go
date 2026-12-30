@@ -780,6 +780,113 @@ func (q *Queries) LockResourceTargets(ctx context.Context, arg LockResourceTarge
 	return items, nil
 }
 
+const lockSourceCreationApp = `-- name: LockSourceCreationApp :one
+SELECT id, environment_id, name, image, tag, domain, port, status, created_at, updated_at, source_type, git_url, git_branch, dockerfile_path, registry_id, memory_limit, cpu_limit, replicas, restart_condition, restart_max_attempts, healthcheck_cmd, healthcheck_interval, healthcheck_timeout, healthcheck_retries, healthcheck_start_period, command, env_text, git_credential_id, build_args, build_secrets, placement_mode, placement_nodes, auto_deploy, webhook_secret, metrics_enabled, metrics_token, metrics_token_env, env_public_keys, predeploy_command FROM applications WHERE environment_id = $1 AND name = $2 FOR UPDATE
+`
+
+type LockSourceCreationAppParams struct {
+	EnvironmentID int64  `json:"environment_id"`
+	Name          string `json:"name"`
+}
+
+func (q *Queries) LockSourceCreationApp(ctx context.Context, arg LockSourceCreationAppParams) (Application, error) {
+	row := q.db.QueryRow(ctx, lockSourceCreationApp, arg.EnvironmentID, arg.Name)
+	var i Application
+	err := row.Scan(
+		&i.ID,
+		&i.EnvironmentID,
+		&i.Name,
+		&i.Image,
+		&i.Tag,
+		&i.Domain,
+		&i.Port,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.SourceType,
+		&i.GitUrl,
+		&i.GitBranch,
+		&i.DockerfilePath,
+		&i.RegistryID,
+		&i.MemoryLimit,
+		&i.CpuLimit,
+		&i.Replicas,
+		&i.RestartCondition,
+		&i.RestartMaxAttempts,
+		&i.HealthcheckCmd,
+		&i.HealthcheckInterval,
+		&i.HealthcheckTimeout,
+		&i.HealthcheckRetries,
+		&i.HealthcheckStartPeriod,
+		&i.Command,
+		&i.EnvText,
+		&i.GitCredentialID,
+		&i.BuildArgs,
+		&i.BuildSecrets,
+		&i.PlacementMode,
+		&i.PlacementNodes,
+		&i.AutoDeploy,
+		&i.WebhookSecret,
+		&i.MetricsEnabled,
+		&i.MetricsToken,
+		&i.MetricsTokenEnv,
+		&i.EnvPublicKeys,
+		&i.PredeployCommand,
+	)
+	return i, err
+}
+
+const lockSourceCreationTarget = `-- name: LockSourceCreationTarget :one
+SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id
+WHERE e.id = $1 AND p.organization_id = $2
+FOR SHARE OF p, e
+`
+
+type LockSourceCreationTargetParams struct {
+	EnvID int64 `json:"env_id"`
+	OrgID int64 `json:"org_id"`
+}
+
+func (q *Queries) LockSourceCreationTarget(ctx context.Context, arg LockSourceCreationTargetParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockSourceCreationTarget, arg.EnvID, arg.OrgID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockSourceGitHost = `-- name: LockSourceGitHost :one
+SELECT host FROM git_credentials WHERE id = $1 AND organization_id = $2 FOR SHARE NOWAIT
+`
+
+type LockSourceGitHostParams struct {
+	ID             int64 `json:"id"`
+	OrganizationID int64 `json:"organization_id"`
+}
+
+// Credential deletion can already hold this row and be waiting to clear the locked app binding.
+func (q *Queries) LockSourceGitHost(ctx context.Context, arg LockSourceGitHostParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockSourceGitHost, arg.ID, arg.OrganizationID)
+	var host string
+	err := row.Scan(&host)
+	return host, err
+}
+
+const lockSourceRegistryHost = `-- name: LockSourceRegistryHost :one
+SELECT registry_url FROM registries WHERE id = $1 AND organization_id = $2 FOR SHARE NOWAIT
+`
+
+type LockSourceRegistryHostParams struct {
+	ID             int64 `json:"id"`
+	OrganizationID int64 `json:"organization_id"`
+}
+
+func (q *Queries) LockSourceRegistryHost(ctx context.Context, arg LockSourceRegistryHostParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockSourceRegistryHost, arg.ID, arg.OrganizationID)
+	var registry_url string
+	err := row.Scan(&registry_url)
+	return registry_url, err
+}
+
 const setApplicationAutoDeploy = `-- name: SetApplicationAutoDeploy :exec
 UPDATE applications SET auto_deploy = $2, updated_at = now() WHERE id = $1
 `
@@ -863,6 +970,85 @@ type SetApplicationWebhookSecretParams struct {
 func (q *Queries) SetApplicationWebhookSecret(ctx context.Context, arg SetApplicationWebhookSecretParams) error {
 	_, err := q.db.Exec(ctx, setApplicationWebhookSecret, arg.ID, arg.WebhookSecret)
 	return err
+}
+
+const sourceRowVersion = `-- name: SourceRowVersion :one
+SELECT json_build_array(id, xmin::text, extract(epoch from updated_at))::text AS version
+FROM applications WHERE id = $1
+`
+
+func (q *Queries) SourceRowVersion(ctx context.Context, id int64) (string, error) {
+	row := q.db.QueryRow(ctx, sourceRowVersion, id)
+	var version string
+	err := row.Scan(&version)
+	return version, err
+}
+
+const sourceTargets = `-- name: SourceTargets :many
+SELECT a.id, a.source_type, a.image, a.tag, a.git_url, a.git_branch, a.dockerfile_path,
+       json_build_array(a.id, a.xmin::text, extract(epoch from a.updated_at))::text AS version
+FROM projects p JOIN environments e ON e.project_id = p.id
+JOIN applications a ON a.environment_id = e.id
+WHERE p.organization_id = $1 AND
+    (($2::boolean AND a.id = $3) OR
+     (NOT $2::boolean AND p.name = $4 AND e.name = $5 AND a.name = $6))
+ORDER BY a.id LIMIT 2
+`
+
+type SourceTargetsParams struct {
+	OrgID       int64  `json:"org_id"`
+	ByID        bool   `json:"by_id"`
+	AppID       int64  `json:"app_id"`
+	ProjectName string `json:"project_name"`
+	EnvName     string `json:"env_name"`
+	AppName     string `json:"app_name"`
+}
+
+type SourceTargetsRow struct {
+	ID             int64  `json:"id"`
+	SourceType     string `json:"source_type"`
+	Image          string `json:"image"`
+	Tag            string `json:"tag"`
+	GitUrl         string `json:"git_url"`
+	GitBranch      string `json:"git_branch"`
+	DockerfilePath string `json:"dockerfile_path"`
+	Version        string `json:"version"`
+}
+
+func (q *Queries) SourceTargets(ctx context.Context, arg SourceTargetsParams) ([]SourceTargetsRow, error) {
+	rows, err := q.db.Query(ctx, sourceTargets,
+		arg.OrgID,
+		arg.ByID,
+		arg.AppID,
+		arg.ProjectName,
+		arg.EnvName,
+		arg.AppName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SourceTargetsRow
+	for rows.Next() {
+		var i SourceTargetsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SourceType,
+			&i.Image,
+			&i.Tag,
+			&i.GitUrl,
+			&i.GitBranch,
+			&i.DockerfilePath,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateApplicationAdvanced = `-- name: UpdateApplicationAdvanced :exec

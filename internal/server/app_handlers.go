@@ -805,25 +805,21 @@ func (s *Server) deployApp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if c.App.SourceType == "dockerfile" {
-		gitURL := strings.TrimSpace(r.FormValue("git_url"))
-		gitBranch := strings.TrimSpace(r.FormValue("git_branch"))
-		if gitBranch == "" {
-			gitBranch = c.App.GitBranch // don't clear a configured branch
+	var id int64
+	var err error
+	gitURL := strings.TrimSpace(r.FormValue("git_url"))
+	if c.App.SourceType == "dockerfile" && gitURL != "" {
+		branch := strings.TrimSpace(r.FormValue("git_branch"))
+		if branch == "" {
+			branch = c.App.GitBranch
 		}
-		dockerfilePath := strings.TrimSpace(r.FormValue("dockerfile_path"))
-		if gitURL != "" {
-			if err := s.q.UpdateApplicationSource(r.Context(), db.UpdateApplicationSourceParams{
-				ID: c.App.ID, GitUrl: gitURL, GitBranch: gitBranch, DockerfilePath: dockerfilePath,
-			}); err != nil {
-				logFrom(r).Error("deployApp: failed to update application source", "err_type", fmt.Sprintf("%T", err), "app_id", c.App.ID)
-				s.flashErrT(w, r, "flash.err.update_source")
-				return
-			}
-		}
+		id, err = s.deployer.DeployGitApp(c.App, deploy.TriggerManual, deploy.GitSource{
+			URL: gitURL, Branch: branch, Dockerfile: strings.TrimSpace(r.FormValue("dockerfile_path")),
+		})
+	} else {
+		id, err = s.deployer.DeployApp(c.App, deploy.TriggerManual,
+			strings.TrimSpace(r.FormValue("image")), strings.TrimSpace(r.FormValue("tag")))
 	}
-	id, err := s.deployer.DeployApp(c.App, deploy.TriggerManual,
-		strings.TrimSpace(r.FormValue("image")), strings.TrimSpace(r.FormValue("tag")))
 	if err != nil {
 		key := deployRefusalKey(err, "flash.err.queue_deploy")
 		logFrom(r).Warn("deployApp: deployment not accepted", "reason", key, "err_type", fmt.Sprintf("%T", err), "app_id", c.App.ID)

@@ -124,6 +124,9 @@ func (s *DBStore) getApplication(ctx context.Context, id int64, ref ImageRef) (A
 	if ref.Tag != "" && a.SourceType == "image" {
 		a.Image, a.Tag = ref.Image, ref.Tag
 	}
+	if ref.Git != nil && a.SourceType == "dockerfile" {
+		a.GitUrl, a.GitBranch, a.DockerfilePath = ref.Git.URL, ref.Git.Branch, ref.Git.Dockerfile
+	}
 	doms, derr := s.q.ListDomainsByApplication(ctx, a.ID)
 	if derr != nil {
 		return App{}, derr

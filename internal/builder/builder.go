@@ -82,7 +82,7 @@ func ValidateBuildRequest(req BuildRequest) error {
 		if filepath.IsAbs(df) || strings.HasPrefix(df, "-") {
 			return errors.New("dockerfile_path must be a relative path not starting with '-'")
 		}
-		for _, seg := range strings.Split(filepath.ToSlash(filepath.Clean(df)), "/") {
+		for _, seg := range strings.FieldsFunc(df, func(r rune) bool { return r == '/' || r == '\\' }) {
 			if seg == ".." {
 				return errors.New("dockerfile_path must not escape the build context")
 			}

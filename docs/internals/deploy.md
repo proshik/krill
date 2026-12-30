@@ -88,12 +88,21 @@ The panel calls it directly, even with the Agent API off. It passes `manual`;
 [REST and MCP](agent-api.md#stock-application-lifecycle-krl-110) pass `api`.
 
 - `Deployer.DeployApp` queues the saved source unless the image app has a complete
-  image/tag override. The form trims both fields. Only the panel edits Git source:
-  a nonblank URL saves the URL, branch (blank keeps the previous branch) and
-  Dockerfile path **before** admission, even on refusal. An image override instead
-  [travels with the job](#deploy-jobs-carry-their-tag). Rebuild uses
-  `EnqueueRebuildErr` (`--no-cache` for Dockerfile builds). The panel hides the
-  button for images but a direct panel POST still re-pulls; the API rejects it.
+  image/tag override. The panel Git form submits an explicit Git source (blank
+  branch keeps the previous branch). Both overrides travel with the job and are
+  written to the app only after admission. An admitted job ships its coordinates
+  even if persistence fails or another writer subsequently edits the row. A
+  tagged stock API request and auto-deploy hooks recheck the coordinates read
+  before admission; hooks also recheck enabled state and the stored hook secret.
+  Rebuild uses `EnqueueRebuildErr` (`--no-cache` for Dockerfile builds). The panel
+  hides the button for images but a direct panel POST still re-pulls; the API
+  rejects it.
+- [Agent source saves](agent-api/apps.md) do not deploy. Their short database
+  transaction and queue admission share the same mutex; no accepted job can pick
+  up a changed coordinate behind its back. A running row covers queued, building,
+  applying, settling and rollback work. An unrelated full queue does not reserve
+  a slot for or prevent a draft. A later Deploy refusal keeps that explicit draft,
+  but not an unaccepted inline override.
 - `ReloadApp` reads `ServiceState` once. Only `Found && Desired > 0` requests a
   restart of the existing spec, regardless of running count. Missing or zero
   desired queues an ordinary deploy: reviving an old spec could put the app back
@@ -182,6 +191,14 @@ Git and registry credentials are checked against the host they were created for 
 ## Build secrets/args + private git
 
 org-scoped `git_credentials` (PAT, token `secret.Enc`; migration 000021) + nullable `applications.git_credential_id`; private HTTPS clone authenticates via a `GIT_ASKPASS` helper (`builder.gitAuthSetup`) — the token is fed to git through env vars, never embedded in the clone URL/argv or written to the member-visible build log (`sanitizeGitURL` also strips any credentials before echoing). `applications.build_args` (non-secret → `--build-arg`) + `build_secrets` (`secret.Enc` → BuildKit `--secret` via `0600` temp files outside the build context, `DOCKER_BUILDKIT=1`, defer cleanup). Dockerfile source only. UI: org "Git credentials" page + per-app select + build_args/secrets editors on the Advanced tab (secrets masked, plaintext admin-only). Deferred: SSH deploy-keys.
+
+Git clone uses a direct HTTP(S) origin with redirects, ambient Git configuration,
+credential helpers, `.netrc` and proxies disabled. Legacy direct HTTP remains supported for
+public clones; a bound Git credential still requires HTTPS. `GIT_SSL_CAINFO` and
+`GIT_SSL_CAPATH` can supply a private CA. The worker rejects raw parent segments
+before clone and checks the resolved Dockerfile and its context within the checkout
+before writing BuildKit secret files or invoking Docker. The DNS check is not
+network isolation for the build itself.
 
 The [installed service](operations.md#release-image-and-installer) runs with `ProtectHome=read-only`. Buildx needs to write state even for a local `docker build`, so its default `~/.docker/buildx` can fail before the first build step. For both deploy and rebuild, `gitBuilder.Build` gives the Docker child a private temporary `BUILDX_CONFIG` outside the clone and removes it on return, including failure and cancellation. It does not redirect `DOCKER_CONFIG`: registry credentials, contexts and CLI plugins stay visible. An explicit `BUILDX_CONFIG`, `DOCKER_CONFIG` or `BUILDX_BUILDER` keeps the operator's Buildx store instead; that store must be writable by the service.
 
