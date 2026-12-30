@@ -14,6 +14,7 @@ touches:
   - internal/server/server.go
   - internal/server/api_routes_operations.go
   - internal/server/api_notifications*.go
+  - internal/server/api_coverage_test.go
   - internal/server/notification_handlers.go
   - internal/server/notification_handlers_test.go
   - internal/server/notification_race_test.go
