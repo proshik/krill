@@ -19,6 +19,9 @@ type Instance struct {
 	ConsoleExternalPort *int32 // minio console (:9001); nil otherwise
 	Status              string
 	NodeHostname        string
+	PinnedNodeID        string
+	AssignmentRecorded  bool
+	VolumeInitialized   bool
 }
 
 // ProxyTarget is one external-access forward: publish HostPort on the manager,

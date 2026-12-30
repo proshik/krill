@@ -2,7 +2,10 @@ package dbservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/secret"
@@ -21,7 +24,16 @@ func (s *DBStore) GetInstance(ctx context.Context, id int64) (Instance, error) {
 	if err != nil {
 		return Instance{}, fmt.Errorf("db instance %d superuser password: %w", r.ID, err)
 	}
+	pin, err := s.q.GetDBInstanceAssignment(ctx, id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Instance{}, err
+	}
+	recorded := pin.NodeID != ""
+	if pin.Hostname != r.NodeHostname {
+		pin = db.DbInstanceAssignment{}
+	}
 	return Instance{
+		PinnedNodeID: pin.NodeID, VolumeInitialized: pin.Initialized, AssignmentRecorded: recorded,
 		ID: r.ID, OrganizationID: r.OrganizationID, Engine: r.Engine, Name: r.Name,
 		AppName: r.AppName, Image: r.Image, Superuser: r.Superuser,
 		SuperuserPassword: pw,

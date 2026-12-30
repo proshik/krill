@@ -14,7 +14,10 @@ type dataServices struct {
 	connectionStats connectionStats
 	prov            Provisioner // creating operations; nil answers unavailable
 	backups         Backups
+	dbInstances     *dbservice.Service
 }
 
 // SetBackups wires the backup services ListBackups and BackupNow use.
 func (s *Service) SetBackups(b Backups) { s.backups = b }
+
+func (s *Service) SetDBInstanceService(svc *dbservice.Service) { s.dbInstances = svc }

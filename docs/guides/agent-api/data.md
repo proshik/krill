@@ -55,4 +55,50 @@ means no measurement, not zero. No session termination or SQL input is supported
    On conflict or uncertain outcome inspect fresh links and seek fresh confirmation.
    Never replay a POST automatically or select a replacement by variable alone.
 
+## Manage database instances on stock Krill
+
+All known token levels can list and inspect org instances with live membership. Exact
+placement, diagnostics and every operation require a live operator as above. The same
+policy applies to old and new tokens. These calls are not mounted in fixed or return-only
+mode. Use the server ID, not a logical database ID.
+
+| REST under `/api/v1` | MCP | `krill-cli` |
+|---|---|---|
+| `GET /db-instances?after_id=ID` | `krill_list_db_instances` (`after_id` optional) | `db-instances [AFTER_ID]` |
+| `GET /db-instances/{id}` | `krill_get_db_instance` (`id`) | `db-instance ID` |
+| `GET /db-instances/{id}/placement` | `krill_db_instance_placement` (`id`) | `db-instance-placement ID` |
+| `GET /db-instances/{id}/diagnostics` | `krill_db_instance_diagnostics` (`id`) | `db-instance-diagnostics ID` |
+| `POST /db-instances` | `krill_create_db_instance` | `create-db-instance` with JSON stdin |
+| `POST /db-instances/{id}/deploy`, `/start`, `/stop` | `krill_deploy_db_instance`, `krill_start_db_instance`, `krill_stop_db_instance` (`id` plus action body) | `deploy-db-instance ID`, `start-db-instance ID`, `stop-db-instance ID`, with JSON stdin |
+| `GET /db-instances/{id}/operations/{request_id}` | `krill_db_instance_operation` (`id`, `request_id`) | `db-instance-operation ID REQUEST_ID` |
+
+The list returns at most 100 rows; continue with the last ID. Detail includes at most
+100 known saved consumers and reports truncation. No credentials, resolved variables,
+SQL, node addresses, cluster list or raw logs are returned. Only operator placement
+includes selected and observed node identities. Zero desired replicas is not enough to
+prove Stop; Swarm task state is not database readiness. `not_deployed` is confirmed
+absence; `unavailable` means the snapshot failed, not zero activity.
+
+1. Verify `whoami`, the intended org and the operator's explicit approval. For **creation**,
+   submit `name`, `engine`, `version`, `placement` (`manager` for a single ready active
+   manager, or `node` with a ready active `node_id` supplied by an operator) and `confirm:true`.
+   Supported engine/version pairs: `postgres` / `17`, `redis` / `7` or `7-alpine`, `valkey` / `8.1.4`,
+   `dragonfly` / `v1.29.0`, and `minio` / `RELEASE.2026-10-26T00-00-00Z` (Silo).
+   Do not send an image reference, external ports or credentials. Creation needs a configured
+   server encryption key and only reserves a row (201); exact replay returns the existing instance (200), different settings (409).
+2. For a separate **Deploy**, **Start** or **Stop**, inspect current diagnostics and placement
+   and tell the operator what will restart, start or lose connectivity. Only after explicit
+   approval send `confirm:true`, `expected_revision` from diagnostics and a new lowercase
+   request UUID as `request_id`. The CLI reads the same body from stdin; MCP also needs `id`.
+   Start and Stop scale the existing service only. Custom, external or unverified legacy
+   instances are not eligible. Do not substitute one operation for another.
+3. The response contains an acceptance timestamp and a state; HTTP 200 alone is not runtime
+   success. `succeeded` requires Swarm observation, `noop` means already at the verified
+   desired state, `failed` and `unknown` are not success. An in-flight exact replay may
+   return 202 `accepted`; conflicting use of the same request ID returns 409. After a
+   timeout, disconnect or restart, read the saved receipt and current diagnostics. Do not
+   replay automatically or change the request ID and resubmit. A new attempt requires
+   safety checks, a fresh revision and new explicit approval. A successful Stop does not
+   delete the service or its data.
+
 [Actions, access and modes](../../internals/agent-api/data.md) · [API setup](../agent-api.md) · [CLI setup](../krill-cli.md)

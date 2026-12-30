@@ -45,6 +45,9 @@ func (s *Service) instanceSpec(inst Instance, network string) (docker.ServiceSpe
 		return docker.ServiceSpec{}, err
 	}
 	spec := d.BuildSpec(inst, network)
+	if inst.PinnedNodeID != "" {
+		spec.Constraints = []string{"node.id==" + inst.PinnedNodeID}
+	}
 	if spec.MemoryLimitBytes == 0 {
 		spec.MemoryLimitBytes = s.defaultMemBytes
 	}
@@ -168,6 +171,10 @@ func (s *Service) deployCore(ctx context.Context, id int64, out io.Writer) error
 		slog.Error("get db instance", "err", err)
 		return err
 	}
+	if err := s.guardPanelInstance(ctx, inst, "deploy"); err != nil {
+		fmt.Fprintln(out, "❌ database instance placement or data volume cannot be verified")
+		return err
+	}
 	fmt.Fprintf(out, "→ pull %s\n", inst.Image)
 	if err := s.engine.ImagePull(ctx, inst.Image, out); err != nil {
 		fmt.Fprintf(out, "❌ pull failed: %v\n", err)
@@ -231,6 +238,9 @@ func (s *Service) ParkInstance(ctx context.Context, id int64, replicas uint64) e
 	}
 	defer oplock.Release(instanceLock)
 
+	if err := s.guardPanelInstance(ctx, inst, "park"); err != nil {
+		return err
+	}
 	netName, err := s.networkFor(ctx, inst)
 	if err != nil {
 		return fmt.Errorf("resolve organization network: %w", err)
@@ -260,6 +270,12 @@ func (s *Service) StartInstance(ctx context.Context, id int64) error {
 	}
 	defer oplock.Release(instanceLock)
 
+	if _, err := drivers.Registry.Lookup(inst.Engine); err != nil {
+		return err
+	}
+	if err := s.guardPanelInstance(ctx, inst, "start"); err != nil {
+		return err
+	}
 	if err := s.engine.ServiceScale(ctx, inst.AppName, 1); err != nil {
 		return err
 	}
@@ -277,6 +293,12 @@ func (s *Service) StopInstance(ctx context.Context, id int64) error {
 	}
 	defer oplock.Release(instanceLock)
 
+	if _, err := drivers.Registry.Lookup(inst.Engine); err != nil {
+		return err
+	}
+	if err := s.guardPanelInstance(ctx, inst, "stop"); err != nil {
+		return err
+	}
 	if err := s.engine.ServiceScale(ctx, inst.AppName, 0); err != nil {
 		return err
 	}

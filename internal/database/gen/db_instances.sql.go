@@ -7,7 +7,211 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const agentCreateDBInstance = `-- name: AgentCreateDBInstance :one
+INSERT INTO db_instances (organization_id, engine, name, app_name, image, superuser, superuser_password, node_hostname)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (organization_id, name) DO NOTHING RETURNING id, organization_id, engine, name, app_name, image, superuser, superuser_password, external_port, node_hostname, status, created_at, updated_at, console_external_port
+`
+
+type AgentCreateDBInstanceParams struct {
+	OrganizationID    int64  `json:"organization_id"`
+	Engine            string `json:"engine"`
+	Name              string `json:"name"`
+	AppName           string `json:"app_name"`
+	Image             string `json:"image"`
+	Superuser         string `json:"superuser"`
+	SuperuserPassword string `json:"superuser_password"`
+	NodeHostname      string `json:"node_hostname"`
+}
+
+func (q *Queries) AgentCreateDBInstance(ctx context.Context, arg AgentCreateDBInstanceParams) (DbInstance, error) {
+	row := q.db.QueryRow(ctx, agentCreateDBInstance,
+		arg.OrganizationID,
+		arg.Engine,
+		arg.Name,
+		arg.AppName,
+		arg.Image,
+		arg.Superuser,
+		arg.SuperuserPassword,
+		arg.NodeHostname,
+	)
+	var i DbInstance
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.Engine,
+		&i.Name,
+		&i.AppName,
+		&i.Image,
+		&i.Superuser,
+		&i.SuperuserPassword,
+		&i.ExternalPort,
+		&i.NodeHostname,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ConsoleExternalPort,
+	)
+	return i, err
+}
+
+const agentDBInstanceConsumers = `-- name: AgentDBInstanceConsumers :many
+WITH target AS (
+    SELECT i.id, i.engine, i.organization_id FROM db_instances i WHERE i.id = $1 AND i.organization_id = $2
+), resources AS (
+    SELECT 'database'::text AS kind, d.id, d.name, e.id AS env_id, p.id AS project_id
+    FROM target t JOIN logical_databases d ON d.instance_id = t.id AND t.engine = 'postgres'
+    JOIN environments e ON e.id = d.environment_id JOIN projects p ON p.id = e.project_id AND p.organization_id = t.organization_id
+    UNION ALL
+    SELECT 'bucket'::text AS kind, b.id, b.name, e.id AS env_id, p.id AS project_id
+    FROM target t JOIN s3_buckets b ON b.instance_id = t.id AND t.engine = 'minio'
+    JOIN environments e ON e.id = b.environment_id JOIN projects p ON p.id = e.project_id AND p.organization_id = t.organization_id
+), linked AS (
+    SELECT l.application_id, r.env_id FROM resources r
+    JOIN app_db_links l ON l.logical_database_id = r.id AND r.kind = 'database'
+    UNION ALL
+    SELECT l.application_id, r.env_id FROM resources r
+    JOIN app_bucket_links l ON l.bucket_id = r.id AND r.kind = 'bucket'
+    UNION ALL
+    SELECT l.application_id, 0::bigint AS env_id FROM target t
+    JOIN app_db_links l ON l.instance_id = t.id AND t.engine IN ('redis','valkey','dragonfly','minio')
+)
+SELECT kind, id, name, env_id, project_id FROM resources
+UNION
+SELECT 'app'::text AS kind, a.id, a.name, e.id AS env_id, p.id AS project_id FROM linked l
+JOIN applications a ON a.id = l.application_id AND (l.env_id = 0 OR a.environment_id = l.env_id)
+JOIN environments e ON e.id = a.environment_id JOIN projects p ON p.id = e.project_id AND p.organization_id = $2
+ORDER BY kind, id LIMIT 101
+`
+
+type AgentDBInstanceConsumersParams struct {
+	InstanceID int64 `json:"instance_id"`
+	OrgID      int64 `json:"org_id"`
+}
+
+type AgentDBInstanceConsumersRow struct {
+	Kind      string `json:"kind"`
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	EnvID     int64  `json:"env_id"`
+	ProjectID int64  `json:"project_id"`
+}
+
+func (q *Queries) AgentDBInstanceConsumers(ctx context.Context, arg AgentDBInstanceConsumersParams) ([]AgentDBInstanceConsumersRow, error) {
+	rows, err := q.db.Query(ctx, agentDBInstanceConsumers, arg.InstanceID, arg.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentDBInstanceConsumersRow
+	for rows.Next() {
+		var i AgentDBInstanceConsumersRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.ID,
+			&i.Name,
+			&i.EnvID,
+			&i.ProjectID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const agentDBInstances = `-- name: AgentDBInstances :many
+SELECT i.id, i.name, i.engine, i.image, i.app_name, i.node_hostname, i.status,
+       (i.external_port IS NOT NULL OR i.console_external_port IS NOT NULL) AS published
+FROM db_instances i
+WHERE i.organization_id = $1 AND i.id > $2
+AND ($3::bigint = 0 OR i.id = $3)
+ORDER BY i.id LIMIT 101
+`
+
+type AgentDBInstancesParams struct {
+	OrgID      int64 `json:"org_id"`
+	AfterID    int64 `json:"after_id"`
+	InstanceID int64 `json:"instance_id"`
+}
+
+type AgentDBInstancesRow struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	Engine       string `json:"engine"`
+	Image        string `json:"image"`
+	AppName      string `json:"app_name"`
+	NodeHostname string `json:"node_hostname"`
+	Status       string `json:"status"`
+	Published    *bool  `json:"published"`
+}
+
+func (q *Queries) AgentDBInstances(ctx context.Context, arg AgentDBInstancesParams) ([]AgentDBInstancesRow, error) {
+	rows, err := q.db.Query(ctx, agentDBInstances, arg.OrgID, arg.AfterID, arg.InstanceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentDBInstancesRow
+	for rows.Next() {
+		var i AgentDBInstancesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Engine,
+			&i.Image,
+			&i.AppName,
+			&i.NodeHostname,
+			&i.Status,
+			&i.Published,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const agentFindDBInstanceByName = `-- name: AgentFindDBInstanceByName :one
+SELECT id, organization_id, engine, name, app_name, image, superuser, superuser_password, external_port, node_hostname, status, created_at, updated_at, console_external_port FROM db_instances WHERE organization_id = $1 AND name = $2 FOR SHARE
+`
+
+type AgentFindDBInstanceByNameParams struct {
+	OrganizationID int64  `json:"organization_id"`
+	Name           string `json:"name"`
+}
+
+func (q *Queries) AgentFindDBInstanceByName(ctx context.Context, arg AgentFindDBInstanceByNameParams) (DbInstance, error) {
+	row := q.db.QueryRow(ctx, agentFindDBInstanceByName, arg.OrganizationID, arg.Name)
+	var i DbInstance
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.Engine,
+		&i.Name,
+		&i.AppName,
+		&i.Image,
+		&i.Superuser,
+		&i.SuperuserPassword,
+		&i.ExternalPort,
+		&i.NodeHostname,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ConsoleExternalPort,
+	)
+	return i, err
+}
 
 const countDBInstancesByExternalPort = `-- name: CountDBInstancesByExternalPort :one
 SELECT count(*) FROM db_instances WHERE external_port = $1 OR console_external_port = $1
@@ -116,6 +320,29 @@ func (q *Queries) CreateDBInstance(ctx context.Context, arg CreateDBInstancePara
 	return i, err
 }
 
+const createDBInstanceAssignment = `-- name: CreateDBInstanceAssignment :exec
+INSERT INTO db_instance_assignments (instance_id, node_id, hostname, selection, image) VALUES ($1, $2, $3, $4, $5)
+`
+
+type CreateDBInstanceAssignmentParams struct {
+	InstanceID int64  `json:"instance_id"`
+	NodeID     string `json:"node_id"`
+	Hostname   string `json:"hostname"`
+	Selection  string `json:"selection"`
+	Image      string `json:"image"`
+}
+
+func (q *Queries) CreateDBInstanceAssignment(ctx context.Context, arg CreateDBInstanceAssignmentParams) error {
+	_, err := q.db.Exec(ctx, createDBInstanceAssignment,
+		arg.InstanceID,
+		arg.NodeID,
+		arg.Hostname,
+		arg.Selection,
+		arg.Image,
+	)
+	return err
+}
+
 const deleteDBInstance = `-- name: DeleteDBInstance :exec
 DELETE FROM db_instances WHERE id = $1
 `
@@ -123,6 +350,37 @@ DELETE FROM db_instances WHERE id = $1
 func (q *Queries) DeleteDBInstance(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteDBInstance, id)
 	return err
+}
+
+const finishDBInstanceOperation = `-- name: FinishDBInstanceOperation :one
+UPDATE db_instance_operations SET state = $3, reason = $4 WHERE instance_id = $1 AND request_id = $2 RETURNING instance_id, request_id, action, revision, state, reason, created_at
+`
+
+type FinishDBInstanceOperationParams struct {
+	InstanceID int64       `json:"instance_id"`
+	RequestID  pgtype.UUID `json:"request_id"`
+	State      string      `json:"state"`
+	Reason     string      `json:"reason"`
+}
+
+func (q *Queries) FinishDBInstanceOperation(ctx context.Context, arg FinishDBInstanceOperationParams) (DbInstanceOperation, error) {
+	row := q.db.QueryRow(ctx, finishDBInstanceOperation,
+		arg.InstanceID,
+		arg.RequestID,
+		arg.State,
+		arg.Reason,
+	)
+	var i DbInstanceOperation
+	err := row.Scan(
+		&i.InstanceID,
+		&i.RequestID,
+		&i.Action,
+		&i.Revision,
+		&i.State,
+		&i.Reason,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const getDBInstance = `-- name: GetDBInstance :one
@@ -147,6 +405,98 @@ func (q *Queries) GetDBInstance(ctx context.Context, id int64) (DbInstance, erro
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.ConsoleExternalPort,
+	)
+	return i, err
+}
+
+const getDBInstanceAssignment = `-- name: GetDBInstanceAssignment :one
+SELECT instance_id, node_id, hostname, selection, image, initialized FROM db_instance_assignments WHERE instance_id = $1
+`
+
+func (q *Queries) GetDBInstanceAssignment(ctx context.Context, instanceID int64) (DbInstanceAssignment, error) {
+	row := q.db.QueryRow(ctx, getDBInstanceAssignment, instanceID)
+	var i DbInstanceAssignment
+	err := row.Scan(
+		&i.InstanceID,
+		&i.NodeID,
+		&i.Hostname,
+		&i.Selection,
+		&i.Image,
+		&i.Initialized,
+	)
+	return i, err
+}
+
+const getDBInstanceOperation = `-- name: GetDBInstanceOperation :one
+SELECT instance_id, request_id, action, revision, state, reason, created_at FROM db_instance_operations WHERE instance_id = $1 AND request_id = $2
+`
+
+type GetDBInstanceOperationParams struct {
+	InstanceID int64       `json:"instance_id"`
+	RequestID  pgtype.UUID `json:"request_id"`
+}
+
+func (q *Queries) GetDBInstanceOperation(ctx context.Context, arg GetDBInstanceOperationParams) (DbInstanceOperation, error) {
+	row := q.db.QueryRow(ctx, getDBInstanceOperation, arg.InstanceID, arg.RequestID)
+	var i DbInstanceOperation
+	err := row.Scan(
+		&i.InstanceID,
+		&i.RequestID,
+		&i.Action,
+		&i.Revision,
+		&i.State,
+		&i.Reason,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const insertDBInstanceOperation = `-- name: InsertDBInstanceOperation :one
+INSERT INTO db_instance_operations (instance_id, request_id, action, revision, state) VALUES ($1, $2, $3, $4, 'accepted') RETURNING instance_id, request_id, action, revision, state, reason, created_at
+`
+
+type InsertDBInstanceOperationParams struct {
+	InstanceID int64       `json:"instance_id"`
+	RequestID  pgtype.UUID `json:"request_id"`
+	Action     string      `json:"action"`
+	Revision   string      `json:"revision"`
+}
+
+func (q *Queries) InsertDBInstanceOperation(ctx context.Context, arg InsertDBInstanceOperationParams) (DbInstanceOperation, error) {
+	row := q.db.QueryRow(ctx, insertDBInstanceOperation,
+		arg.InstanceID,
+		arg.RequestID,
+		arg.Action,
+		arg.Revision,
+	)
+	var i DbInstanceOperation
+	err := row.Scan(
+		&i.InstanceID,
+		&i.RequestID,
+		&i.Action,
+		&i.Revision,
+		&i.State,
+		&i.Reason,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const latestDBInstanceOperation = `-- name: LatestDBInstanceOperation :one
+SELECT instance_id, request_id, action, revision, state, reason, created_at FROM db_instance_operations WHERE instance_id = $1 ORDER BY created_at DESC, request_id DESC LIMIT 1
+`
+
+func (q *Queries) LatestDBInstanceOperation(ctx context.Context, instanceID int64) (DbInstanceOperation, error) {
+	row := q.db.QueryRow(ctx, latestDBInstanceOperation, instanceID)
+	var i DbInstanceOperation
+	err := row.Scan(
+		&i.InstanceID,
+		&i.RequestID,
+		&i.Action,
+		&i.Revision,
+		&i.State,
+		&i.Reason,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -250,6 +600,15 @@ func (q *Queries) ListDBInstancesByOrg(ctx context.Context, organizationID int64
 		return nil, err
 	}
 	return items, nil
+}
+
+const markDBInstanceInitialized = `-- name: MarkDBInstanceInitialized :exec
+UPDATE db_instance_assignments SET initialized = true WHERE instance_id = $1
+`
+
+func (q *Queries) MarkDBInstanceInitialized(ctx context.Context, instanceID int64) error {
+	_, err := q.db.Exec(ctx, markDBInstanceInitialized, instanceID)
+	return err
 }
 
 const resetMigratingInstances = `-- name: ResetMigratingInstances :exec

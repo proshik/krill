@@ -3,6 +3,7 @@ package cli
 import "github.com/spf13/cobra"
 
 func addConfigCommands(root *cobra.Command) {
+	root.AddCommand(dbInstanceCommands()...)
 	root.AddCommand(newConfigCmd(),
 		logicalDBCommand("databases PROJECT/ENV", "List logical databases, servers and consumers", 1),
 		logicalDBCommand("database PROJECT/ENV ID", "Show one logical database and its consumers", 2),

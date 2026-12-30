@@ -56,3 +56,68 @@ SELECT count(*) FROM db_instances WHERE status = 'migrating';
 
 -- name: ListDBInstanceIDsByOrg :many
 SELECT id FROM db_instances WHERE organization_id = $1 ORDER BY id;
+
+-- name: AgentDBInstances :many
+SELECT i.id, i.name, i.engine, i.image, i.app_name, i.node_hostname, i.status,
+       (i.external_port IS NOT NULL OR i.console_external_port IS NOT NULL) AS published
+FROM db_instances i
+WHERE i.organization_id = @org_id AND i.id > @after_id
+AND (sqlc.arg(instance_id)::bigint = 0 OR i.id = sqlc.arg(instance_id))
+ORDER BY i.id LIMIT 101;
+
+-- name: AgentDBInstanceConsumers :many
+WITH target AS (
+    SELECT i.id, i.engine, i.organization_id FROM db_instances i WHERE i.id = @instance_id AND i.organization_id = @org_id
+), resources AS (
+    SELECT 'database'::text AS kind, d.id, d.name, e.id AS env_id, p.id AS project_id
+    FROM target t JOIN logical_databases d ON d.instance_id = t.id AND t.engine = 'postgres'
+    JOIN environments e ON e.id = d.environment_id JOIN projects p ON p.id = e.project_id AND p.organization_id = t.organization_id
+    UNION ALL
+    SELECT 'bucket'::text AS kind, b.id, b.name, e.id AS env_id, p.id AS project_id
+    FROM target t JOIN s3_buckets b ON b.instance_id = t.id AND t.engine = 'minio'
+    JOIN environments e ON e.id = b.environment_id JOIN projects p ON p.id = e.project_id AND p.organization_id = t.organization_id
+), linked AS (
+    SELECT l.application_id, r.env_id FROM resources r
+    JOIN app_db_links l ON l.logical_database_id = r.id AND r.kind = 'database'
+    UNION ALL
+    SELECT l.application_id, r.env_id FROM resources r
+    JOIN app_bucket_links l ON l.bucket_id = r.id AND r.kind = 'bucket'
+    UNION ALL
+    SELECT l.application_id, 0::bigint AS env_id FROM target t
+    JOIN app_db_links l ON l.instance_id = t.id AND t.engine IN ('redis','valkey','dragonfly','minio')
+)
+SELECT * FROM resources
+UNION
+SELECT 'app'::text AS kind, a.id, a.name, e.id AS env_id, p.id AS project_id FROM linked l
+JOIN applications a ON a.id = l.application_id AND (l.env_id = 0 OR a.environment_id = l.env_id)
+JOIN environments e ON e.id = a.environment_id JOIN projects p ON p.id = e.project_id AND p.organization_id = @org_id
+ORDER BY kind, id LIMIT 101;
+
+-- name: AgentCreateDBInstance :one
+INSERT INTO db_instances (organization_id, engine, name, app_name, image, superuser, superuser_password, node_hostname)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (organization_id, name) DO NOTHING RETURNING *;
+
+-- name: AgentFindDBInstanceByName :one
+SELECT * FROM db_instances WHERE organization_id = $1 AND name = $2 FOR SHARE;
+
+-- name: GetDBInstanceAssignment :one
+SELECT * FROM db_instance_assignments WHERE instance_id = $1;
+
+-- name: CreateDBInstanceAssignment :exec
+INSERT INTO db_instance_assignments (instance_id, node_id, hostname, selection, image) VALUES ($1, $2, $3, $4, $5);
+
+-- name: MarkDBInstanceInitialized :exec
+UPDATE db_instance_assignments SET initialized = true WHERE instance_id = $1;
+
+-- name: GetDBInstanceOperation :one
+SELECT * FROM db_instance_operations WHERE instance_id = $1 AND request_id = $2;
+
+-- name: LatestDBInstanceOperation :one
+SELECT * FROM db_instance_operations WHERE instance_id = $1 ORDER BY created_at DESC, request_id DESC LIMIT 1;
+
+-- name: InsertDBInstanceOperation :one
+INSERT INTO db_instance_operations (instance_id, request_id, action, revision, state) VALUES ($1, $2, $3, $4, 'accepted') RETURNING *;
+
+-- name: FinishDBInstanceOperation :one
+UPDATE db_instance_operations SET state = $3, reason = $4 WHERE instance_id = $1 AND request_id = $2 RETURNING *;

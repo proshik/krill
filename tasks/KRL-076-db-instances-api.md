@@ -49,25 +49,38 @@ created: "2026-12-28"
 Находить серверы организации, видеть движок, версию, размещение, состояние, потребителей и
 ограниченную диагностику запуска и работы.
 
-Сначала согласовать с владельцем допустимые действия, способ подтверждения и отказы. До
-решения не открывать рискованные операции; нерешённый вопрос записать в карточке, не считать
-её выполненной.
+## Accepted access and safety contract
+
+- Stock only. Known token levels from `read`, with live membership, may read redacted org
+  inventory, consumers and coarse placement/state. Exact placement, diagnostics, creation,
+  Deploy, Start, Stop and receipts require `operator`, live org admin/owner and instance admin.
+  This applies to existing and new tokens; no new write rights for `write` or `provision`.
+- Only internal instances with verified engine images, stable node assignment and safe specs
+  may be actuated. Create is separate and exact-replay safe; generate and encrypt credentials
+  on the server. No custom, public or unverified legacy mutations.
+- Mutations require explicit confirmation per runbook; lifecycle calls also require the
+  current revision and a request ID. Persist safe receipts; never replay an uncertain apply
+  or report acceptance as runtime completion. Start/Stop only scale the existing service.
+- Use the existing single stock process and shared instance reservation; one additive
+  migration may store node assignments and receipts. No new background dispatcher.
+  Verify grant and target after waits, preserve the data volume and single writer, and
+  distinguish terminated tasks from zero desired replicas.
 
 ## Acceptance
 
-- [ ] WHEN создан внутренний экземпляр поддерживаемого движка с выбранной версией и допустимым
+- [x] WHEN создан внутренний экземпляр поддерживаемого движка с выбранной версией и допустимым
       узлом THEN учётные данные генерируются на сервере; повтор не создаёт второй том или
       службу, разные параметры под тем же именем дают конфликт.
-- [ ] WHEN отдельно запрошены Deploy, Start или Stop THEN видна разница между постановкой
+- [x] WHEN отдельно запрошены Deploy, Start или Stop THEN видна разница между постановкой
       работы и итогом, Start/Stop не пересоздают спецификацию, сохраняются StopFirst и защита
       одного писателя.
-- [ ] WHEN идёт миграция, запуск повторён или движок неизвестен THEN нет конкурирующей
+- [x] WHEN идёт миграция, запуск повторён или движок неизвестен THEN нет конкурирующей
       операции и паники; диагностика различает отсутствие данных и сбой, без DSN, SQL и сырого
       вывода БД.
-- [ ] WHEN объект вне организации токена или нарушена цепочка родителей THEN при достаточном
+- [x] WHEN объект вне организации токена или нарушена цепочка родителей THEN при достаточном
       уровне — 404; недостаточный уровень или утрата живой роли admin/owner блокируют запись
       до поиска объекта, включая открытую MCP-сессию.
-- [ ] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
+- [x] WHEN есть результат или отказ THEN REST, MCP и krill-cli используют одно поведение
       `internal/api`; тесты паритета, матрица, руководства, internals и
       `skills/krill-deploy/references/data.md` отражают права, ограничения и способ проверки.
 
@@ -95,4 +108,9 @@ WebSocket.
 `internal/server/db_instance_handlers.go:223–440` — создание и действия;
 `internal/server/db_instance_handlers.go:762–803` — два источника логов;
 `internal/dbservice/instance.go:35–108` — ID ленты и запуск.
-База `78e56cb`: сверено по исходникам, живой сценарий не проверен.
+База `78e56cb`: первоначальная сверка исходников. Контракт и реализация сверены на
+`699cdb4`. Точный локальный сценарий: `KRILL_DB_INSTANCE_FIXTURE=isolated-dind go test
+-tags=integration -run '^TestDBInstancesIsolatedSwarm$' ./internal/server` с Colima env
+из AGENTS и кэшированными `postgres:17`, `redis:7-alpine`; только TLS DinD выполняет
+Swarm-операции. `TestDBInstancesAPI` проверяет тенантность, живые права и паритет клиентов.
+Публичный кластер не использовался.

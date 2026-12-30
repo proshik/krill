@@ -99,6 +99,11 @@ A migration may only be additive relative to the release before it: new tables, 
 
 **golang-migrate's `Up()` fails on a schema newer than the embedded migrations** (`versionExists` → "no migration found for version N"). `database.RunMigrations` checks `m.Version()` first and, when the recorded version is ahead of `maxEmbeddedVersion()`, logs a warning and returns without calling `Up()` — this is what makes automatic rollback after a self-update possible (see [Self-update](operations.md#self-update)).
 
+Migration `000071_db_instance_operations` adds assignment and receipt tables referencing
+existing instances; it does not alter the legacy instance schema or store any credentials.
+A previous binary can boot with the extra tables but does not understand their operation
+reservations; verify unresolved DB operations before rolling back the writer.
+
 ### A failed or interrupted migration defeats the self-update rollback
 
 Golang-migrate marks the schema dirty *before* running each migration and clean after it; a migration that fails, or a process killed mid-migration, leaves it dirty, and `RunMigrations` rejects a dirty schema before its newer-schema tolerance ever applies — so the reverted binary refuses to start too (`database schema is dirty at version N`). Recovery is manual (back up, fix the data/schema, `UPDATE schema_migrations SET dirty = false` once it matches N, or set `version = N-1` to re-run it — see `docs/install.md` Rollback). To keep a *signal* from causing it, `cmd/krill/main.go` runs migrations through `database.RunMigrationsContext` under its own `signal.NotifyContext(SIGINT, SIGTERM)` (the main signal handler is only registered at the end of `run()`): cancelling the context sends `true` on `m.GracefulStop`, which lets the in-flight migration finish and stops before the next one, and the call then returns `migrations stopped by shutdown: context canceled` even if nothing was left to apply. Only SIGKILL (including systemd's after `TimeoutStopSec`) or a crash can still leave the schema dirty.

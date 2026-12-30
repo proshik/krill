@@ -192,6 +192,25 @@ type DbInstance struct {
 	ConsoleExternalPort *int32    `json:"console_external_port"`
 }
 
+type DbInstanceAssignment struct {
+	InstanceID  int64  `json:"instance_id"`
+	NodeID      string `json:"node_id"`
+	Hostname    string `json:"hostname"`
+	Selection   string `json:"selection"`
+	Image       string `json:"image"`
+	Initialized bool   `json:"initialized"`
+}
+
+type DbInstanceOperation struct {
+	InstanceID int64       `json:"instance_id"`
+	RequestID  pgtype.UUID `json:"request_id"`
+	Action     string      `json:"action"`
+	Revision   string      `json:"revision"`
+	State      string      `json:"state"`
+	Reason     string      `json:"reason"`
+	CreatedAt  time.Time   `json:"created_at"`
+}
+
 type Deployment struct {
 	ID               int64              `json:"id"`
 	ApplicationID    int64              `json:"application_id"`
