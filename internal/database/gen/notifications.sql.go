@@ -12,6 +12,34 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const admitNotificationOperation = `-- name: AdmitNotificationOperation :exec
+INSERT INTO notification_operations (id, org_id, actor, kind, revision, part_count, state)
+VALUES ($1,$2,$3,$4,$5,$6,$7)
+`
+
+type AdmitNotificationOperationParams struct {
+	ID        string `json:"id"`
+	OrgID     int64  `json:"org_id"`
+	Actor     string `json:"actor"`
+	Kind      string `json:"kind"`
+	Revision  int64  `json:"revision"`
+	PartCount int16  `json:"part_count"`
+	State     string `json:"state"`
+}
+
+func (q *Queries) AdmitNotificationOperation(ctx context.Context, arg AdmitNotificationOperationParams) error {
+	_, err := q.db.Exec(ctx, admitNotificationOperation,
+		arg.ID,
+		arg.OrgID,
+		arg.Actor,
+		arg.Kind,
+		arg.Revision,
+		arg.PartCount,
+		arg.State,
+	)
+	return err
+}
+
 const appNotifyTarget = `-- name: AppNotifyTarget :one
 SELECT p.organization_id AS org_id, p.id AS project_id, e.id AS env_id, p.name AS project_name, e.name AS env_name, a.name AS app_name
 FROM applications a
@@ -101,7 +129,7 @@ func (q *Queries) BucketBackupNotifyTarget(ctx context.Context, id int64) (Bucke
 }
 
 const channelsForOrg = `-- name: ChannelsForOrg :many
-SELECT id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang FROM notification_channels WHERE org_id = $1 AND enabled
+SELECT id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang, revision FROM notification_channels WHERE org_id = $1 AND enabled AND bot_token <> '' AND chat_id <> ''
 `
 
 func (q *Queries) ChannelsForOrg(ctx context.Context, orgID int64) ([]NotificationChannel, error) {
@@ -134,6 +162,7 @@ func (q *Queries) ChannelsForOrg(ctx context.Context, orgID int64) ([]Notificati
 			&i.DigestTz,
 			&i.DigestLastAt,
 			&i.Lang,
+			&i.Revision,
 		); err != nil {
 			return nil, err
 		}
@@ -167,7 +196,7 @@ func (q *Queries) ClaimDigest(ctx context.Context, arg ClaimDigestParams) (int64
 }
 
 const countEnabledHealthChannels = `-- name: CountEnabledHealthChannels :one
-SELECT count(*) FROM notification_channels WHERE enabled AND notify_health
+SELECT count(*) FROM notification_channels WHERE enabled AND notify_health AND bot_token <> '' AND chat_id <> ''
 `
 
 func (q *Queries) CountEnabledHealthChannels(ctx context.Context) (int64, error) {
@@ -227,7 +256,7 @@ func (q *Queries) DeploymentNotifyInfo(ctx context.Context, id int64) (Deploymen
 }
 
 const digestChannels = `-- name: DigestChannels :many
-SELECT id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang FROM notification_channels WHERE enabled AND digest_enabled
+SELECT id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang, revision FROM notification_channels WHERE enabled AND digest_enabled AND bot_token <> '' AND chat_id <> ''
 `
 
 // Enabled channels with the daily digest on, across all organizations; used
@@ -262,6 +291,7 @@ func (q *Queries) DigestChannels(ctx context.Context) ([]NotificationChannel, er
 			&i.DigestTz,
 			&i.DigestLastAt,
 			&i.Lang,
+			&i.Revision,
 		); err != nil {
 			return nil, err
 		}
@@ -271,6 +301,31 @@ func (q *Queries) DigestChannels(ctx context.Context) ([]NotificationChannel, er
 		return nil, err
 	}
 	return items, nil
+}
+
+const enableNotificationInfrastructure = `-- name: EnableNotificationInfrastructure :exec
+UPDATE notification_channels SET notify_infra = true, revision = revision + 1, updated_at = now()
+WHERE org_id = $1 AND type = 'telegram'
+`
+
+func (q *Queries) EnableNotificationInfrastructure(ctx context.Context, orgID int64) error {
+	_, err := q.db.Exec(ctx, enableNotificationInfrastructure, orgID)
+	return err
+}
+
+const finishNotificationDelivery = `-- name: FinishNotificationDelivery :exec
+UPDATE notification_operations SET state = $2, accepted_parts = $3 WHERE id = $1 AND state = 'pending'
+`
+
+type FinishNotificationDeliveryParams struct {
+	ID            string `json:"id"`
+	State         string `json:"state"`
+	AcceptedParts int16  `json:"accepted_parts"`
+}
+
+func (q *Queries) FinishNotificationDelivery(ctx context.Context, arg FinishNotificationDeliveryParams) error {
+	_, err := q.db.Exec(ctx, finishNotificationDelivery, arg.ID, arg.State, arg.AcceptedParts)
+	return err
 }
 
 const getAlertState = `-- name: GetAlertState :one
@@ -295,7 +350,7 @@ func (q *Queries) GetAlertState(ctx context.Context, arg GetAlertStateParams) (N
 }
 
 const getNotificationChannel = `-- name: GetNotificationChannel :one
-SELECT id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang FROM notification_channels WHERE org_id = $1 AND type = $2
+SELECT id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang, revision FROM notification_channels WHERE org_id = $1 AND type = $2
 `
 
 type GetNotificationChannelParams struct {
@@ -327,12 +382,49 @@ func (q *Queries) GetNotificationChannel(ctx context.Context, arg GetNotificatio
 		&i.DigestTz,
 		&i.DigestLastAt,
 		&i.Lang,
+		&i.Revision,
+	)
+	return i, err
+}
+
+const getNotificationOperation = `-- name: GetNotificationOperation :one
+SELECT id, kind, revision, part_count, accepted_parts,
+    (CASE WHEN state = 'pending' AND deadline <= clock_timestamp() THEN 'unknown' ELSE state END)::text AS state
+FROM notification_operations
+WHERE id = $1 AND org_id = $2 AND actor = $3 AND admitted_at > clock_timestamp() - interval '24 hours'
+`
+
+type GetNotificationOperationParams struct {
+	ID    string `json:"id"`
+	OrgID int64  `json:"org_id"`
+	Actor string `json:"actor"`
+}
+
+type GetNotificationOperationRow struct {
+	ID            string `json:"id"`
+	Kind          string `json:"kind"`
+	Revision      int64  `json:"revision"`
+	PartCount     int16  `json:"part_count"`
+	AcceptedParts int16  `json:"accepted_parts"`
+	State         string `json:"state"`
+}
+
+func (q *Queries) GetNotificationOperation(ctx context.Context, arg GetNotificationOperationParams) (GetNotificationOperationRow, error) {
+	row := q.db.QueryRow(ctx, getNotificationOperation, arg.ID, arg.OrgID, arg.Actor)
+	var i GetNotificationOperationRow
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.Revision,
+		&i.PartCount,
+		&i.AcceptedParts,
+		&i.State,
 	)
 	return i, err
 }
 
 const infraChannels = `-- name: InfraChannels :many
-SELECT id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang FROM notification_channels WHERE enabled AND notify_infra
+SELECT id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang, revision FROM notification_channels WHERE enabled AND notify_infra AND bot_token <> '' AND chat_id <> ''
 `
 
 // Enabled channels of EVERY organization that an instance operator opted into
@@ -367,6 +459,7 @@ func (q *Queries) InfraChannels(ctx context.Context) ([]NotificationChannel, err
 			&i.DigestTz,
 			&i.DigestLastAt,
 			&i.Lang,
+			&i.Revision,
 		); err != nil {
 			return nil, err
 		}
@@ -695,12 +788,66 @@ func (q *Queries) ListWatchedDBInstances(ctx context.Context) ([]ListWatchedDBIn
 	return items, nil
 }
 
+const lockNotificationChannel = `-- name: LockNotificationChannel :one
+SELECT id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang, revision FROM notification_channels WHERE org_id = $1 AND type = 'telegram' FOR NO KEY UPDATE
+`
+
+func (q *Queries) LockNotificationChannel(ctx context.Context, orgID int64) (NotificationChannel, error) {
+	row := q.db.QueryRow(ctx, lockNotificationChannel, orgID)
+	var i NotificationChannel
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Type,
+		&i.Enabled,
+		&i.BotToken,
+		&i.ChatID,
+		&i.NotifyDeploy,
+		&i.NotifyBackup,
+		&i.NotifyHealth,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.NotifyDeploySuccess,
+		&i.NotifyInfra,
+		&i.DiskThresholdPct,
+		&i.MemThresholdPct,
+		&i.DigestEnabled,
+		&i.DigestMinute,
+		&i.DigestTz,
+		&i.DigestLastAt,
+		&i.Lang,
+		&i.Revision,
+	)
+	return i, err
+}
+
+const notificationDeliveryBusy = `-- name: NotificationDeliveryBusy :one
+SELECT EXISTS (SELECT 1 FROM notification_operations WHERE org_id = $1 AND part_count > 0 AND
+    (admitted_at > clock_timestamp() - interval '10 seconds' OR (state = 'pending' AND deadline > clock_timestamp())))
+`
+
+func (q *Queries) NotificationDeliveryBusy(ctx context.Context, orgID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, notificationDeliveryBusy, orgID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const pruneBackupRuns = `-- name: PruneBackupRuns :exec
 DELETE FROM backup_runs WHERE finished_at < $1
 `
 
 func (q *Queries) PruneBackupRuns(ctx context.Context, finishedAt time.Time) error {
 	_, err := q.db.Exec(ctx, pruneBackupRuns, finishedAt)
+	return err
+}
+
+const pruneNotificationOperations = `-- name: PruneNotificationOperations :exec
+DELETE FROM notification_operations WHERE org_id = $1 AND admitted_at <= clock_timestamp() - interval '24 hours'
+`
+
+func (q *Queries) PruneNotificationOperations(ctx context.Context, orgID int64) error {
+	_, err := q.db.Exec(ctx, pruneNotificationOperations, orgID)
 	return err
 }
 
@@ -720,6 +867,124 @@ type ReleaseDigestParams struct {
 func (q *Queries) ReleaseDigest(ctx context.Context, arg ReleaseDigestParams) error {
 	_, err := q.db.Exec(ctx, releaseDigest, arg.Previous, arg.ID, arg.ClaimedAt)
 	return err
+}
+
+const saveNotificationInfrastructure = `-- name: SaveNotificationInfrastructure :exec
+UPDATE notification_channels SET notify_infra = $2, disk_threshold_pct = $3,
+    mem_threshold_pct = $4, revision = revision + 1, updated_at = now()
+WHERE org_id = $1 AND type = 'telegram'
+`
+
+type SaveNotificationInfrastructureParams struct {
+	OrgID            int64 `json:"org_id"`
+	NotifyInfra      bool  `json:"notify_infra"`
+	DiskThresholdPct int16 `json:"disk_threshold_pct"`
+	MemThresholdPct  int16 `json:"mem_threshold_pct"`
+}
+
+func (q *Queries) SaveNotificationInfrastructure(ctx context.Context, arg SaveNotificationInfrastructureParams) error {
+	_, err := q.db.Exec(ctx, saveNotificationInfrastructure,
+		arg.OrgID,
+		arg.NotifyInfra,
+		arg.DiskThresholdPct,
+		arg.MemThresholdPct,
+	)
+	return err
+}
+
+const saveNotificationPair = `-- name: SaveNotificationPair :exec
+INSERT INTO notification_channels (org_id, type, enabled, bot_token, chat_id)
+VALUES ($1, 'telegram', false, $2, $3)
+ON CONFLICT (org_id, type) DO UPDATE SET
+    bot_token = excluded.bot_token,
+    chat_id = excluded.chat_id,
+    notify_infra = false,
+    revision = notification_channels.revision + 1,
+    updated_at = now()
+`
+
+type SaveNotificationPairParams struct {
+	OrgID    int64  `json:"org_id"`
+	BotToken string `json:"bot_token"`
+	ChatID   string `json:"chat_id"`
+}
+
+func (q *Queries) SaveNotificationPair(ctx context.Context, arg SaveNotificationPairParams) error {
+	_, err := q.db.Exec(ctx, saveNotificationPair, arg.OrgID, arg.BotToken, arg.ChatID)
+	return err
+}
+
+const saveNotificationPolicy = `-- name: SaveNotificationPolicy :one
+INSERT INTO notification_channels (
+    org_id, type, enabled, notify_deploy, notify_deploy_success, notify_backup, notify_health,
+    digest_enabled, digest_minute, digest_tz, lang)
+VALUES ($1, 'telegram', $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (org_id, type) DO UPDATE SET
+    enabled = excluded.enabled,
+    notify_deploy = excluded.notify_deploy,
+    notify_deploy_success = excluded.notify_deploy_success,
+    notify_backup = excluded.notify_backup,
+    notify_health = excluded.notify_health,
+    digest_enabled = excluded.digest_enabled,
+    digest_minute = excluded.digest_minute,
+    digest_tz = excluded.digest_tz,
+    lang = excluded.lang,
+    revision = notification_channels.revision + 1,
+    updated_at = now()
+RETURNING id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang, revision
+`
+
+type SaveNotificationPolicyParams struct {
+	OrgID               int64  `json:"org_id"`
+	Enabled             bool   `json:"enabled"`
+	NotifyDeploy        bool   `json:"notify_deploy"`
+	NotifyDeploySuccess bool   `json:"notify_deploy_success"`
+	NotifyBackup        bool   `json:"notify_backup"`
+	NotifyHealth        bool   `json:"notify_health"`
+	DigestEnabled       bool   `json:"digest_enabled"`
+	DigestMinute        int16  `json:"digest_minute"`
+	DigestTz            string `json:"digest_tz"`
+	Lang                string `json:"lang"`
+}
+
+func (q *Queries) SaveNotificationPolicy(ctx context.Context, arg SaveNotificationPolicyParams) (NotificationChannel, error) {
+	row := q.db.QueryRow(ctx, saveNotificationPolicy,
+		arg.OrgID,
+		arg.Enabled,
+		arg.NotifyDeploy,
+		arg.NotifyDeploySuccess,
+		arg.NotifyBackup,
+		arg.NotifyHealth,
+		arg.DigestEnabled,
+		arg.DigestMinute,
+		arg.DigestTz,
+		arg.Lang,
+	)
+	var i NotificationChannel
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Type,
+		&i.Enabled,
+		&i.BotToken,
+		&i.ChatID,
+		&i.NotifyDeploy,
+		&i.NotifyBackup,
+		&i.NotifyHealth,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.NotifyDeploySuccess,
+		&i.NotifyInfra,
+		&i.DiskThresholdPct,
+		&i.MemThresholdPct,
+		&i.DigestEnabled,
+		&i.DigestMinute,
+		&i.DigestTz,
+		&i.DigestLastAt,
+		&i.Lang,
+		&i.Revision,
+	)
+	return i, err
 }
 
 const setAlertState = `-- name: SetAlertState :exec
@@ -768,7 +1033,7 @@ ON CONFLICT (org_id, type) DO UPDATE SET
     digest_tz = excluded.digest_tz,
     lang = excluded.lang,
     updated_at = now()
-RETURNING id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang
+RETURNING id, org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health, created_at, updated_at, notify_deploy_success, notify_infra, disk_threshold_pct, mem_threshold_pct, digest_enabled, digest_minute, digest_tz, digest_last_at, lang, revision
 `
 
 type UpsertNotificationChannelParams struct {
@@ -831,94 +1096,8 @@ func (q *Queries) UpsertNotificationChannel(ctx context.Context, arg UpsertNotif
 		&i.DigestTz,
 		&i.DigestLastAt,
 		&i.Lang,
+		&i.Revision,
 	)
-	return i, err
-}
-
-const upsertNotificationChannelKeepInfra = `-- name: UpsertNotificationChannelKeepInfra :one
-WITH old AS MATERIALIZED (
-    SELECT notify_infra FROM notification_channels
-    WHERE org_id = $1::bigint AND type = $2::text
-    FOR UPDATE
-), saved AS (
-    INSERT INTO notification_channels (
-        org_id, type, enabled, bot_token, chat_id, notify_deploy, notify_backup, notify_health,
-        notify_deploy_success, digest_enabled, digest_minute, digest_tz, lang)
-    SELECT $1::bigint, $2::text, $3::boolean, $4::text, $5::text,
-        $6::boolean, $7::boolean, $8::boolean,
-        $9::boolean, $10::boolean, $11::smallint,
-        $12::text, $13::text
-    FROM (SELECT count(*) FROM old) AS locked
-    ON CONFLICT (org_id, type) DO UPDATE SET
-        enabled = excluded.enabled,
-        bot_token = CASE WHEN excluded.bot_token = '' THEN notification_channels.bot_token
-                         ELSE excluded.bot_token END,
-        chat_id = excluded.chat_id,
-        notify_deploy = excluded.notify_deploy,
-        notify_backup = excluded.notify_backup,
-        notify_health = excluded.notify_health,
-        notify_deploy_success = excluded.notify_deploy_success,
-        notify_infra = notification_channels.notify_infra
-            AND excluded.bot_token = ''
-            AND excluded.chat_id = notification_channels.chat_id,
-        digest_enabled = excluded.digest_enabled,
-        digest_minute = excluded.digest_minute,
-        digest_tz = excluded.digest_tz,
-        lang = excluded.lang,
-        updated_at = now()
-    RETURNING notify_infra
-)
-SELECT saved.notify_infra, COALESCE(old.notify_infra, false)::boolean AS was_infra
-FROM saved LEFT JOIN old ON true
-`
-
-type UpsertNotificationChannelKeepInfraParams struct {
-	OrgID               int64  `json:"org_id"`
-	Type                string `json:"type"`
-	Enabled             bool   `json:"enabled"`
-	BotToken            string `json:"bot_token"`
-	ChatID              string `json:"chat_id"`
-	NotifyDeploy        bool   `json:"notify_deploy"`
-	NotifyBackup        bool   `json:"notify_backup"`
-	NotifyHealth        bool   `json:"notify_health"`
-	NotifyDeploySuccess bool   `json:"notify_deploy_success"`
-	DigestEnabled       bool   `json:"digest_enabled"`
-	DigestMinute        int16  `json:"digest_minute"`
-	DigestTz            string `json:"digest_tz"`
-	Lang                string `json:"lang"`
-}
-
-type UpsertNotificationChannelKeepInfraRow struct {
-	NotifyInfra bool `json:"notify_infra"`
-	WasInfra    bool `json:"was_infra"`
-}
-
-// The save of a user who is not the instance operator. The node-alert switch
-// and its thresholds are never taken from the caller: a new channel starts
-// with the column defaults, an existing one keeps the values its row holds
-// now, not ones the caller read earlier. A blank bot_token keeps the stored
-// bot, and a new bot or another chat turns node alerts off, judged against
-// the current row. `old` locks that row first (it is read by `saved`'s
-// source, so it runs before the insert) and reports whether node alerts were
-// on, so the caller can tell the user this save turned them off.
-func (q *Queries) UpsertNotificationChannelKeepInfra(ctx context.Context, arg UpsertNotificationChannelKeepInfraParams) (UpsertNotificationChannelKeepInfraRow, error) {
-	row := q.db.QueryRow(ctx, upsertNotificationChannelKeepInfra,
-		arg.OrgID,
-		arg.Type,
-		arg.Enabled,
-		arg.BotToken,
-		arg.ChatID,
-		arg.NotifyDeploy,
-		arg.NotifyBackup,
-		arg.NotifyHealth,
-		arg.NotifyDeploySuccess,
-		arg.DigestEnabled,
-		arg.DigestMinute,
-		arg.DigestTz,
-		arg.Lang,
-	)
-	var i UpsertNotificationChannelKeepInfraRow
-	err := row.Scan(&i.NotifyInfra, &i.WasInfra)
 	return i, err
 }
 

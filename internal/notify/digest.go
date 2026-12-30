@@ -207,9 +207,12 @@ func (d *Digest) send(ctx context.Context, c Channel, now time.Time) error {
 	return nil
 }
 
-// SendNow sends c's digest right away (the settings page's preview button).
-func (d *Digest) SendNow(ctx context.Context, c Channel) error {
-	return d.send(ctx, c, d.now())
+func (d *Digest) BuildManual(ctx context.Context, c Channel, now time.Time) ([]string, error) {
+	data, err := d.collect(ctx, c, now)
+	if err != nil {
+		return nil, err
+	}
+	return renderManualDigest(data), nil
 }
 
 // Build renders c's digest at now as one or more message parts.

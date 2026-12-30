@@ -1,379 +1,266 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
-	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/go-chi/chi/v5"
+	"github.com/proshik/krill/internal/api"
 	"github.com/proshik/krill/internal/auth"
-	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/notify"
-	"github.com/proshik/krill/internal/secret"
 	"github.com/proshik/krill/internal/web/i18n"
 	"github.com/proshik/krill/internal/web/templates"
 )
 
 const telegramType = "telegram"
 
-// Defaults of a channel that does not exist yet (match migration 000061).
-const (
-	defaultDiskThreshold = 85
-	defaultMemThreshold  = 100
-	defaultDigestMinute  = 11 * 60
-)
+func digestTime(minute int) string { return fmt.Sprintf("%02d:%02d", minute/60, minute%60) }
 
-// listNotifications renders the org's Telegram notification settings.
+func notificationWebActor(r *http.Request) api.NotificationActor {
+	c, _ := r.Cookie(auth.CookieName)
+	var token string
+	if c != nil {
+		token = c.Value
+	}
+	return api.NotificationSession(auth.OrgID(r.Context()), auth.UserID(r.Context()), token, auth.IsInstanceAdmin(r.Context()))
+}
+
 func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	o, role, ok := s.loadOrg(w, r)
 	if !ok {
 		return
 	}
-	v := templates.NotifyView{
-		NotifyDeploy: true, NotifyBackup: true, NotifyHealth: true,
-		Lang: i18n.Current(r.Context()), DigestTime: digestTime(defaultDigestMinute), DigestTZ: notify.DefaultDigestTZ,
-		DiskThresholdPct: defaultDiskThreshold, MemThresholdPct: defaultMemThreshold,
-	}
-	ch, err := s.q.GetNotificationChannel(r.Context(), db.GetNotificationChannelParams{OrgID: o.ID, Type: telegramType})
-	if err == nil {
-		v = templates.NotifyView{
-			Enabled:             ch.Enabled,
-			HasToken:            ch.BotToken != "",
-			ChatID:              ch.ChatID,
-			NotifyDeploy:        ch.NotifyDeploy,
-			NotifyBackup:        ch.NotifyBackup,
-			NotifyHealth:        ch.NotifyHealth,
-			NotifyDeploySuccess: ch.NotifyDeploySuccess,
-			Lang:                ch.Lang,
-			DigestEnabled:       ch.DigestEnabled,
-			DigestTime:          digestTime(int(ch.DigestMinute)),
-			DigestTZ:            ch.DigestTz,
-			NotifyInfra:         ch.NotifyInfra,
-			DiskThresholdPct:    int(ch.DiskThresholdPct),
-			MemThresholdPct:     int(ch.MemThresholdPct),
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		logFrom(r).Error("listNotifications: load channel failed", "err", err, "org_id", o.ID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	a := notificationWebActor(r)
+	settings, err := s.notifications.Settings(r.Context(), a)
+	if err != nil {
+		logFrom(r).Error("notifications settings unavailable")
+		http.Error(w, "notifications unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	v.CanInfra = auth.IsInstanceAdmin(r.Context())
+	v := templates.NotifyView{Settings: settings, CanInfra: auth.IsInstanceAdmin(r.Context()), Protected: r.TLS != nil || s.secureViaGateway(r)}
+	if v.CanInfra {
+		v.Infrastructure, err = s.notifications.Infrastructure(r.Context(), a)
+		if err != nil {
+			writeAPIError(w, r, err)
+			return
+		}
+	}
 	if s.notify != nil {
 		via, perr := s.notify.TelegramProxy()
-		switch {
-		case perr != nil:
+		if perr != nil {
 			v.ProxyErrKey = proxyErrKey(perr)
-		case via != "":
+		} else if via != "" {
 			v.ProxySet = true
-			if v.CanInfra { // the proxy is part of the machine: like the Nodes page, operators only
+			if v.CanInfra {
 				v.ProxyVia = via
 			}
 		}
 	}
-	if err == nil {
-		s.digestPreview(r, ch, &v)
-	}
 	render(w, r, http.StatusOK, templates.Notifications(o, role, v))
 }
 
-// digestPreview builds the organization's digest as it would go out now,
-// through the same Digest.Build the scheduler uses, without sending it. Node
-// data is for instance operators only, so for anyone else the preview leaves
-// the infrastructure part out even when the channel has it.
-func (s *Server) digestPreview(r *http.Request, row db.NotificationChannel, v *templates.NotifyView) {
-	if s.digest == nil {
-		return
-	}
-	ch, err := notify.ChannelFromRow(row)
-	if err != nil {
-		v.PreviewErr = true
-		return
-	}
-	if !auth.IsInstanceAdmin(r.Context()) {
-		ch.NotifyInfra = false
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	parts, err := s.digest.Build(ctx, ch, time.Now())
-	if err != nil {
-		logFrom(r).Warn("listNotifications: digest preview", "err", err)
-		v.PreviewErr = true
-		return
-	}
-	v.Preview = templates.ParseDigest(parts)
-}
-
-// digestTime renders minutes after midnight as "HH:MM".
-func digestTime(minute int) string {
-	return fmt.Sprintf("%02d:%02d", minute/60, minute%60)
-}
-
-// parseDigestTime parses "HH:MM" (what <input type=time> submits) into
-// minutes after midnight.
-func parseDigestTime(v string) (int, bool) {
-	t, err := time.Parse("15:04", strings.TrimSpace(v))
-	if err != nil {
-		return 0, false
-	}
-	return t.Hour()*60 + t.Minute(), true
-}
-
-// formValue returns a form field and whether the form sent it at all.
-func formValue(r *http.Request, name string) (string, bool) {
-	if err := r.ParseForm(); err != nil {
-		return "", false
-	}
-	vs, ok := r.PostForm[name]
-	if !ok || len(vs) == 0 {
-		return "", false
-	}
-	return vs[0], true
-}
-
-// parseThreshold parses a whole percentage within [lo, hi].
-func parseThreshold(v string, lo, hi int) (int, bool) {
-	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || n < lo || n > hi {
-		return 0, false
-	}
-	return n, true
-}
-
-// saveNotifications upserts the channel. A blank token keeps the stored one.
-//
-// The infrastructure settings (node alerts and the digest's node section,
-// plus their thresholds) are only taken from an instance operator: the nodes
-// are shared by every organization, and org-scoped admin is self-grantable.
-// Anyone else keeps the stored values, and a change of bot token or chat
-// turns node alerts off, so an organization admin can't redirect them to a
-// chat the operator never chose.
-func (s *Server) saveNotifications(w http.ResponseWriter, r *http.Request) {
-	o, _, ok := s.loadOrg(w, r)
-	if !ok {
-		return
-	}
-	existing, err := s.q.GetNotificationChannel(r.Context(), db.GetNotificationChannelParams{OrgID: o.ID, Type: telegramType})
-	found := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		logFrom(r).Error("saveNotifications: load channel failed", "err", err, "org_id", o.ID)
-		s.flashErr(w, r, err.Error())
-		return
-	}
-	// A field the form did not send (a page loaded before an upgrade) keeps
-	// the stored value; one sent with a bad value is refused.
-	lang, minute, tz := i18n.Current(r.Context()), defaultDigestMinute, notify.DefaultDigestTZ
-	if found {
-		lang, minute, tz = existing.Lang, int(existing.DigestMinute), existing.DigestTz
-	}
-	if v, sent := formValue(r, "lang"); sent {
-		if !i18n.Supported(v) {
-			s.flashErrT(w, r, "flash.err.notif_lang")
-			return
-		}
-		lang = v
-	}
-	if v, sent := formValue(r, "digest_time"); sent {
-		if minute, ok = parseDigestTime(v); !ok {
-			s.flashErrT(w, r, "flash.err.notif_time")
-			return
-		}
-	}
-	if v, sent := formValue(r, "digest_tz"); sent {
-		if tz = strings.TrimSpace(v); !notify.ValidTZ(tz) {
-			s.flashErrT(w, r, "flash.err.notif_tz")
-			return
-		}
-	}
-
-	token := r.FormValue("bot_token")
-	chatID := r.FormValue("chat_id")
-	enabled := r.FormValue("enabled") == "on"
-	notifyDeploy := r.FormValue("notify_deploy") == "on"
-	notifyBackup := r.FormValue("notify_backup") == "on"
-	notifyHealth := r.FormValue("notify_health") == "on"
-	notifyDeploySuccess := r.FormValue("notify_deploy_success") == "on"
-	digestEnabled := r.FormValue("digest_enabled") == "on"
-
-	var infra, infraReset bool
-	if auth.IsInstanceAdmin(r.Context()) {
-		disk, mem := defaultDiskThreshold, defaultMemThreshold
-		if found {
-			disk, mem = int(existing.DiskThresholdPct), int(existing.MemThresholdPct)
-		}
-		if v, sent := formValue(r, "disk_threshold"); sent {
-			if disk, ok = parseThreshold(v, 50, 99); !ok {
-				s.flashErrT(w, r, "flash.err.notif_disk_threshold")
-				return
-			}
-		}
-		if v, sent := formValue(r, "mem_threshold"); sent {
-			if mem, ok = parseThreshold(v, 50, 200); !ok {
-				s.flashErrT(w, r, "flash.err.notif_mem_threshold")
-				return
-			}
-		}
-		infra = r.FormValue("notify_infra") == "on"
-		encToken := existing.BotToken
-		if token != "" {
-			encToken = secret.Enc(token)
-		}
-		if _, err := s.q.UpsertNotificationChannel(r.Context(), db.UpsertNotificationChannelParams{
-			OrgID:               o.ID,
-			Type:                telegramType,
-			Enabled:             enabled,
-			BotToken:            encToken,
-			ChatID:              chatID,
-			NotifyDeploy:        notifyDeploy,
-			NotifyBackup:        notifyBackup,
-			NotifyHealth:        notifyHealth,
-			NotifyDeploySuccess: notifyDeploySuccess,
-			NotifyInfra:         infra,
-			DiskThresholdPct:    int16(disk),
-			MemThresholdPct:     int16(mem),
-			DigestEnabled:       digestEnabled,
-			DigestMinute:        int16(minute),
-			DigestTz:            tz,
-			Lang:                lang,
-		}); err != nil {
-			logFrom(r).Error("saveNotifications: upsert failed", "err", err, "org_id", o.ID)
-			s.flashErr(w, r, err.Error())
-			return
-		}
-	} else {
-		// The node-alert settings are decided by the statement against the
-		// row as it is now: an operator's change made after the read above
-		// must not be written back. A blank token keeps the stored bot.
-		encToken := ""
-		if token != "" {
-			encToken = secret.Enc(token)
-		}
-		saved, err := s.q.UpsertNotificationChannelKeepInfra(r.Context(), db.UpsertNotificationChannelKeepInfraParams{
-			OrgID:               o.ID,
-			Type:                telegramType,
-			Enabled:             enabled,
-			BotToken:            encToken,
-			ChatID:              chatID,
-			NotifyDeploy:        notifyDeploy,
-			NotifyBackup:        notifyBackup,
-			NotifyHealth:        notifyHealth,
-			NotifyDeploySuccess: notifyDeploySuccess,
-			DigestEnabled:       digestEnabled,
-			DigestMinute:        int16(minute),
-			DigestTz:            tz,
-			Lang:                lang,
-		})
-		if err != nil {
-			logFrom(r).Error("saveNotifications: upsert failed", "err", err, "org_id", o.ID)
-			s.flashErr(w, r, err.Error())
-			return
-		}
-		infra, infraReset = saved.NotifyInfra, saved.WasInfra && !saved.NotifyInfra
-	}
-	logFrom(r).Info("notifications saved", "org_id", o.ID, "infra", infra, "infra_reset", infraReset)
-	msg := i18n.T(r.Context(), "notif.saved")
-	if infraReset {
-		msg += ". " + i18n.Sentence(i18n.T(r.Context(), "notif.infra_reset"))
-	}
-	s.setFlash(w, r, "ok", msg)
-	http.Redirect(w, r, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/notifications", http.StatusSeeOther)
-}
-
-// sendDigestNow sends the organization's digest right away, whatever its
-// schedule — a preview of what the channel will get.
-func (s *Server) sendDigestNow(w http.ResponseWriter, r *http.Request) {
-	o, _, ok := s.loadOrg(w, r)
-	if !ok {
-		return
-	}
-	row, err := s.q.GetNotificationChannel(r.Context(), db.GetNotificationChannelParams{OrgID: o.ID, Type: telegramType})
-	if err != nil || row.BotToken == "" || row.ChatID == "" {
-		s.flashErr(w, r, i18n.T(r.Context(), "notif.not_configured"))
-		return
-	}
-	if s.digest == nil {
-		s.flashErr(w, r, i18n.T(r.Context(), "notif.digest_fail"))
-		return
-	}
-	ch, err := notify.ChannelFromRow(row)
-	if err != nil {
-		logFrom(r).Error("sendDigestNow: bot token undecryptable", "err", err, "org_id", o.ID)
-		s.flashErrT(w, r, "flash.err.secret_undecryptable")
-		return
-	}
-	if !s.claimTestNotification(o.ID, time.Now()) {
-		s.flashErrT(w, r, "flash.err.notif_test_cooldown")
-		return
-	}
-	if err := s.digest.SendNow(r.Context(), ch); err != nil {
-		logFrom(r).Info("sendDigestNow: send failed", "org_id", o.ID, "err", err) // the token is redacted from send errors
-		s.flashErr(w, r, i18n.T(r.Context(), "notif.digest_fail"))
-		return
-	}
-	s.setFlash(w, r, "ok", i18n.T(r.Context(), "notif.digest_sent"))
-	http.Redirect(w, r, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/notifications", http.StatusSeeOther)
-}
-
-// testNotification sends a test message synchronously.
-func (s *Server) testNotification(w http.ResponseWriter, r *http.Request) {
-	o, _, ok := s.loadOrg(w, r)
-	if !ok {
-		return
-	}
-	ch, err := s.q.GetNotificationChannel(r.Context(), db.GetNotificationChannelParams{OrgID: o.ID, Type: telegramType})
-	if err != nil || ch.BotToken == "" || ch.ChatID == "" {
-		s.flashErr(w, r, i18n.T(r.Context(), "notif.not_configured"))
-		return
-	}
-	if s.notify == nil {
-		s.flashErr(w, r, i18n.T(r.Context(), "notif.test_fail"))
-		return
-	}
-	botToken, derr := secret.Dec(ch.BotToken)
-	if derr != nil {
-		logFrom(r).Error("testNotification: bot token undecryptable", "err", derr, "org_id", o.ID)
-		s.flashErrT(w, r, "flash.err.secret_undecryptable")
-		return
-	}
-	if !s.claimTestNotification(o.ID, time.Now()) {
-		s.flashErrT(w, r, "flash.err.notif_test_cooldown")
-		return
-	}
-	if err := s.notify.SendTest(r.Context(), botToken, ch.ChatID, "Krill: test message"); err != nil {
-		logFrom(r).Info("testNotification: send failed", "org_id", o.ID, "err", err) // the token is redacted from send errors
-		s.flashErr(w, r, i18n.T(r.Context(), "notif.test_fail"))
-		return
-	}
-	s.setFlash(w, r, "ok", i18n.T(r.Context(), "notif.test_ok"))
-	http.Redirect(w, r, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/notifications", http.StatusSeeOther)
-}
-
-// testNotificationCooldown is how long an organization waits between test
-// messages: long enough to swallow a double click, short enough not to be
-// noticed otherwise.
-const testNotificationCooldown = 10 * time.Second
-
-// claimTestNotification reports whether orgID may send a test message now,
-// recording it when so. Claimed before sending, so two overlapping requests
-// can't both pass.
-func (s *Server) claimTestNotification(orgID int64, now time.Time) bool {
-	s.testNotifyMu.Lock()
-	defer s.testNotifyMu.Unlock()
-	if last, ok := s.testNotifyAt[orgID]; ok && now.Sub(last) < testNotificationCooldown {
+func notificationForm(w http.ResponseWriter, r *http.Request, allowed ...string) bool {
+	if r.URL.RawQuery != "" {
 		return false
 	}
-	if s.testNotifyAt == nil {
-		s.testNotifyAt = map[int64]time.Time{}
+	r.Body = http.MaxBytesReader(w, r.Body, api.NotificationBodyLimit)
+	if r.ParseForm() != nil {
+		return false
 	}
-	s.testNotifyAt[orgID] = now
+	for name, values := range r.PostForm {
+		found := false
+		for _, key := range allowed {
+			if name == key {
+				found = true
+				break
+			}
+		}
+		if !found || len(values) != 1 {
+			return false
+		}
+	}
 	return true
 }
 
-// proxyErrKey is the i18n key of why the Telegram proxy setting was rejected.
+func notificationRevision(r *http.Request) (int64, bool) {
+	raw := r.PostForm.Get("revision")
+	n, err := strconv.ParseInt(raw, 10, 64)
+	return n, err == nil && n >= 0 && strconv.FormatInt(n, 10) == raw
+}
+
+func (s *Server) notificationFlash(w http.ResponseWriter, r *http.Request, err error, success string) {
+	if err != nil {
+		var e *api.Error
+		key := "notif.operation_failed"
+		if errors.As(err, &e) {
+			switch e.Message {
+			case "stale_revision":
+				key = "notif.stale"
+			case "protected_input_required":
+				key = "notif.protected"
+			case "recipient_mismatch":
+				key = "notif.recipient_mismatch"
+			case "notification_busy":
+				key = "flash.err.notif_test_cooldown"
+			case "channel_not_ready":
+				key = "notif.not_configured"
+			case "confirmation_required":
+				key = "notif.confirmation_required"
+			case "invalid_notification_policy", "invalid_notification_threshold", "invalid_notification_request":
+				key = "notif.invalid"
+			default:
+				logFrom(r).Warn("notification operation refused", "code", e.Code)
+			}
+		}
+		s.setFlash(w, r, "err", i18n.T(r.Context(), key))
+	} else {
+		logFrom(r).Info("notification operation completed", "result", success)
+		s.setFlash(w, r, "ok", i18n.T(r.Context(), success))
+	}
+	http.Redirect(w, r, "/orgs/"+strconv.FormatInt(auth.OrgID(r.Context()), 10)+"/notifications", http.StatusSeeOther)
+}
+
+func (s *Server) saveNotifications(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !notificationForm(w, r, "revision", "enabled", "notify_deploy", "notify_deploy_success", "notify_backup", "notify_health", "lang", "digest_enabled", "digest_time", "digest_tz") {
+		s.notificationFlash(w, r, api.Invalid("invalid_notification_request"), "")
+		return
+	}
+	rev, ok := notificationRevision(r)
+	if !ok {
+		s.notificationFlash(w, r, api.Conflict("stale_revision"), "")
+		return
+	}
+	f := r.PostForm.Get
+	_, err := s.notifications.Save(r.Context(), notificationWebActor(r), api.NotificationSave{Revision: rev, NotificationPolicy: api.NotificationPolicy{
+		Enabled: f("enabled") == "on", NotifyDeploy: f("notify_deploy") == "on", NotifyDeploySuccess: f("notify_deploy_success") == "on", NotifyBackup: f("notify_backup") == "on", NotifyHealth: f("notify_health") == "on",
+		Lang: f("lang"), DigestEnabled: f("digest_enabled") == "on", DigestTime: f("digest_time"), DigestTZ: f("digest_tz"),
+	}})
+	s.notificationFlash(w, r, err, "notif.saved")
+}
+
+func (s *Server) saveNotificationInfrastructure(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !auth.IsInstanceAdmin(r.Context()) {
+		http.NotFound(w, r)
+		return
+	}
+	if !notificationForm(w, r, "revision", "notify_infra", "disk_threshold", "mem_threshold") {
+		s.notificationFlash(w, r, api.Invalid("invalid_notification_request"), "")
+		return
+	}
+	rev, ok := notificationRevision(r)
+	if !ok {
+		s.notificationFlash(w, r, api.Conflict("stale_revision"), "")
+		return
+	}
+	disk, derr := strconv.ParseInt(r.PostForm.Get("disk_threshold"), 10, 16)
+	mem, merr := strconv.ParseInt(r.PostForm.Get("mem_threshold"), 10, 16)
+	if derr != nil || merr != nil || strconv.FormatInt(disk, 10) != r.PostForm.Get("disk_threshold") || strconv.FormatInt(mem, 10) != r.PostForm.Get("mem_threshold") {
+		s.notificationFlash(w, r, api.Invalid("invalid_notification_threshold"), "")
+		return
+	}
+	_, err := s.notifications.SaveInfrastructure(r.Context(), notificationWebActor(r), api.NotificationInfrastructure{Revision: rev, Enabled: r.PostForm.Get("notify_infra") == "on", DiskThreshold: int16(disk), MemoryThreshold: int16(mem)})
+	s.notificationFlash(w, r, err, "notif.saved")
+}
+
+func (s *Server) notificationProtected(w http.ResponseWriter, r *http.Request) (string, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	kind := chi.URLParam(r, "kind")
+	if !api.ValidNotificationKind(kind) || ((kind == api.NotificationEnableInfra || kind == api.NotificationInfraDigest) && !auth.IsInstanceAdmin(r.Context())) {
+		http.NotFound(w, r)
+		return "", false
+	}
+	if r.TLS == nil && !s.secureViaGateway(r) {
+		s.notificationFlash(w, r, api.Conflict("protected_input_required"), "")
+		return "", false
+	}
+	return kind, true
+}
+
+func (s *Server) prepareNotification(w http.ResponseWriter, r *http.Request) {
+	kind, ok := s.notificationProtected(w, r)
+	if !ok {
+		return
+	}
+	o, role, ok := s.loadOrg(w, r)
+	if !ok {
+		return
+	}
+	allowed := []string{"revision", "chat_id"}
+	if kind == api.NotificationPair {
+		allowed = append(allowed, "bot_token")
+	}
+	if !notificationForm(w, r, allowed...) {
+		s.notificationFlash(w, r, api.Invalid("invalid_notification_request"), "")
+		return
+	}
+	rev, ok := notificationRevision(r)
+	if !ok {
+		s.notificationFlash(w, r, api.Conflict("stale_revision"), "")
+		return
+	}
+	plan, err := s.notifications.Prepare(r.Context(), notificationWebActor(r), api.NotificationPrepare{Kind: kind, Revision: rev, ChatID: r.PostForm.Get("chat_id"), BotToken: r.PostForm.Get("bot_token")})
+	if err != nil {
+		s.notificationFlash(w, r, err, "")
+		return
+	}
+	render(w, r, http.StatusOK, templates.ConfirmNotification(o, role, plan))
+}
+
+func (s *Server) confirmNotification(w http.ResponseWriter, r *http.Request) {
+	kind, ok := s.notificationProtected(w, r)
+	if !ok {
+		return
+	}
+	o, role, ok := s.loadOrg(w, r)
+	if !ok {
+		return
+	}
+	if !notificationForm(w, r, "revision", "operation", "confirmed") || r.PostForm.Get("confirmed") != "1" {
+		s.notificationFlash(w, r, api.Conflict("confirmation_required"), "")
+		return
+	}
+	rev, ok := notificationRevision(r)
+	if !ok {
+		s.notificationFlash(w, r, api.Conflict("stale_revision"), "")
+		return
+	}
+	receipt, err := s.notifications.Confirm(r.Context(), notificationWebActor(r), api.NotificationConfirm{ID: r.PostForm.Get("operation"), Kind: kind, Revision: rev})
+	if err != nil {
+		s.notificationFlash(w, r, err, "")
+		return
+	}
+	logFrom(r).Info("notification confirmation processed", "kind", kind, "state", receipt.State)
+	render(w, r, http.StatusOK, templates.NotificationResult(o, role, receipt))
+}
+
+func (s *Server) notificationResult(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.TLS == nil && !s.secureViaGateway(r) {
+		http.NotFound(w, r)
+		return
+	}
+	o, role, ok := s.loadOrg(w, r)
+	if !ok {
+		return
+	}
+	receipt, err := s.notifications.Receipt(r.Context(), notificationWebActor(r), chi.URLParam(r, "receiptID"))
+	if err != nil {
+		var e *api.Error
+		if errors.As(err, &e) && (e.Code == api.CodeNotFound || e.Code == api.CodeForbidden) {
+			http.NotFound(w, r)
+			return
+		}
+		s.notificationFlash(w, r, err, "")
+		return
+	}
+	render(w, r, http.StatusOK, templates.NotificationResult(o, role, receipt))
+}
+
 func proxyErrKey(err error) string {
 	switch {
 	case errors.Is(err, notify.ErrProxyScheme):

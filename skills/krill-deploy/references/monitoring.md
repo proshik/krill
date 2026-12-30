@@ -24,4 +24,27 @@ nodes. On `conflict` from a worker named `control-plane`, report that the stored
 samples cannot distinguish it from the manager. Do not attribute a group to a
 tenant or infer scrape health from usage.
 
+## Telegram notifications
+
+On stock Krill, read `krill_notifications {}` for ordinary policy and
+`krill_notification_preview {}` for safe digest readiness, or use
+`krill-cli -c CONTEXT --json notifications status` / `notifications preview`.
+An existing read-level or higher PAT still needs a live organization admin or
+owner. Readiness is not delivery or a Telegram connectivity check.
+
+Only an existing `operator` PAT with both live roles may save ordinary policy.
+With approval, pass all current policy fields and the current integer `revision`
+to `krill_set_notifications` (drop the read-only `configured`). On `stale_revision`,
+read the new policy and review the difference. This write does not change the
+bot, destination or infrastructure.
+
+Never ask for the bot token, saved chat ID, private preview or receipt in the
+model. Infrastructure, credentials and manual confirmation are not MCP tools.
+Direct the operator to their own trusted, unrecorded terminal: `krill-cli --context
+CONTEXT notifications pair`, `enable-infrastructure`, `test`, `digest` or
+`infrastructure-digest`. `--preview-only` stops before confirmation. After exit 4
+or a lost response, only read `notifications receipt` or the settings; never repeat
+an uncertain delivery automatically. Do not use fixed or return-only ingress as a
+workaround.
+
 [Context, approval and secret handling](../SKILL.md#four-rules)

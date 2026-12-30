@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/proshik/krill/internal/secret"
 	"github.com/proshik/krill/test/acceptance/accept"
 )
 
@@ -949,8 +950,16 @@ func (b *sbk) populate(t *testing.T, ev *Evidence) {
 	b.waitDeploy(t, ev)
 	b.curlApp(t, ev)
 
-	b.post(t, ev, b.orgPath()+"/notifications", url.Values{"bot_token": {sbkTelegram}, "chat_id": {"1"}, "enabled": {"on"}})
+	// This fixture uses the VM's direct HTTP listener, not the protected editor.
 	redactValue(sbkTelegram)
+	secret.Init(b.envValue(t, "KRILL_SECRET_KEY"))
+	ciphertext := secret.Enc(sbkTelegram)
+	secret.Init("")
+	if ciphertext == sbkTelegram {
+		t.Fatal("cannot encrypt the synthetic notification fixture")
+	}
+	redactValue(ciphertext)
+	b.q(t, fmt.Sprintf("INSERT INTO notification_channels (org_id, bot_token, chat_id, enabled) VALUES (%d, '%s', '1', false)", b.org, ciphertext))
 	if v := b.q(t, fmt.Sprintf("select count(*) from notification_channels where org_id=%d", b.org)); v != "1" {
 		t.Fatalf("notification channel not saved")
 	}

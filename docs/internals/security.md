@@ -32,6 +32,23 @@ Status returns certificate metadata and fixed error categories, not private keys
 full certificates, pairing codes or their hashes. Keep the issuance result out of
 logs and model transcripts; prefer an approved secret-handling channel for the code.
 
+### Telegram notification controls
+
+Stock ordinary policy and safe preview require a recognized bearer level and
+live org admin/owner; all bearer writes, infrastructure reads and private REST
+operations require `operator` and both live roles. There are no new scopes or
+token types. MCP has only ordinary settings, readiness and operator policy save;
+no infrastructure, recipient, raw content, confirmation or receipt. The panel
+uses its real session cookie and normal organization, password-change and CSRF
+gates. Both surfaces recheck the live grant after waiting and before admission.
+
+Protected operations use direct TLS or `secureViaGateway`, never a bare
+`X-Forwarded-Proto`. The CLI is for the person in their own unrecorded terminal;
+HTTPS and terminal checks do not attest who is operating it. Do not return or log
+the token, chat ID or upstream error. Confirmation uses a short-lived plan bound
+to the same actor and revision; the receipt stores a non-authenticating actor
+reference, never a session cookie or bearer token. See [manual delivery](operations.md#notification-controls-and-manual-delivery).
+
 ### Only an owner may grant the owner role
 
 **Only an owner may grant the owner role** (`updateMemberRole` in `internal/server/org_handlers.go`) — prevents admin self-escalation.

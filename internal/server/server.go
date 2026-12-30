@@ -59,9 +59,10 @@ type Server struct {
 	bucketBackups       *bucketbackup.Service
 	reloadBucketBackups func()
 
-	notify  *notify.Service
-	digest  *notify.Digest
-	metrics metrics.Store
+	notify         *notify.Service
+	notifications  *api.Notifications
+	metrics        metrics.Store
+	stockWriteLock func(context.Context) (func(), error)
 
 	// apiAuth/apiSvc/apiLimiter wire the agent-facing API (REST + MCP). A nil
 	// apiAuth disables both surfaces (RequireAPIToken 404s instead of panicking).
@@ -99,11 +100,6 @@ type Server struct {
 	// (backup configs, API tokens), so two overlapping requests can't both pass
 	// the check.
 	createMu sync.Mutex
-
-	// testNotifyAt is when each organization last sent a test notification
-	// (see testNotification), guarded by testNotifyMu.
-	testNotifyMu sync.Mutex
-	testNotifyAt map[int64]time.Time
 
 	// panel routes the Krill UI itself through the gateway on a domain (see
 	// SetPanelGateway and panel_handlers.go). Zero until wired: the panel page
@@ -289,6 +285,7 @@ func (s *Server) SetAPI(a *api.Authenticator, svc *api.Service) {
 		svc.SetResourceDefaults(s.cfg.DefaultMemoryLimit, s.cfg.DefaultCPULimit)
 		svc.SetDomainSettings(s.domainSettings)
 		svc.SetLink(s.link, s.egressGate)
+		svc.SetNotifications(s.notifications)
 		s.mcpHandler = mcpsrv.New(svc, &s.stateBackupAPI, &s.updateAPI, s.cfg.MCPSessionTimeout).Handler()
 	}
 }
@@ -296,8 +293,24 @@ func (s *Server) SetAPI(a *api.Authenticator, svc *api.Service) {
 // SetNotify wires the notification service (used by the test-message handler).
 func (s *Server) SetNotify(n *notify.Service) { s.notify = n }
 
-// SetDigest wires the daily digest (for the settings page's preview button).
-func (s *Server) SetDigest(d *notify.Digest) { s.digest = d }
+func (s *Server) SetNotifications(n *api.Notifications) { s.notifications = n }
+
+func (s *Server) SetStockWriteLock(lock func(context.Context) (func(), error)) {
+	s.stockWriteLock = lock
+}
+
+func (s *Server) lockStockWrite(ctx context.Context) (func(), error) {
+	if s.panel.ingress != nil {
+		return nil, &api.Error{Code: api.CodeIngressLocked, Message: api.IngressGatewayLockedMessage}
+	}
+	if s.stockWriteLock != nil {
+		return s.stockWriteLock(ctx)
+	}
+	if s.apiSvc != nil {
+		return s.apiSvc.LockResourceWrite(ctx)
+	}
+	return func() {}, nil
+}
 
 // InstanceName names this installation in notifications: the host of its
 // public URL (KRILL_PUBLIC_URL, the active panel domain, or KRILL_HOST).
@@ -549,8 +562,10 @@ func (s *Server) Router() http.Handler {
 				r.Post("/db-servers/{instID}/delete", s.deleteDBInstance)
 				r.Get("/notifications", s.listNotifications)
 				r.Post("/notifications", s.saveNotifications)
-				r.Post("/notifications/test", s.testNotification)
-				r.Post("/notifications/digest", s.sendDigestNow)
+				r.Post("/notifications/infrastructure", s.saveNotificationInfrastructure)
+				r.Post("/notifications/prepare/{kind}", s.prepareNotification)
+				r.Post("/notifications/confirm/{kind}", s.confirmNotification)
+				r.Get("/notifications/operations/{receiptID}", s.notificationResult)
 				r.Post("/projects", s.createProject)
 				r.Post("/projects/{projID}/delete", s.deleteProject)
 				r.Post("/projects/{projID}/rename", s.renameProject)

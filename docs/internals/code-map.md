@@ -104,6 +104,14 @@ existing instances; it does not alter the legacy instance schema or store any cr
 A previous binary can boot with the extra tables but does not understand their operation
 reservations; verify unresolved DB operations before rolling back the writer.
 
+Migration `000072_notifications_controls` adds a defaulted channel `revision`
+and an org-scoped `notification_operations` table. Configuration mutations bump
+`revision`; scheduled digest claims intentionally do not. A receipt retains only
+an opaque operation ID, actor reference, kind, original revision, state, counts
+and timestamps. It never contains a live credential, destination or payload.
+A rollback binary can read and write the old notification columns. Unsubmitted
+plans are process-local and cannot survive a binary change or restart.
+
 ### A failed or interrupted migration defeats the self-update rollback
 
 Golang-migrate marks the schema dirty *before* running each migration and clean after it; a migration that fails, or a process killed mid-migration, leaves it dirty, and `RunMigrations` rejects a dirty schema before its newer-schema tolerance ever applies — so the reverted binary refuses to start too (`database schema is dirty at version N`). Recovery is manual (back up, fix the data/schema, `UPDATE schema_migrations SET dirty = false` once it matches N, or set `version = N-1` to re-run it — see `docs/install.md` Rollback). To keep a *signal* from causing it, `cmd/krill/main.go` runs migrations through `database.RunMigrationsContext` under its own `signal.NotifyContext(SIGINT, SIGTERM)` (the main signal handler is only registered at the end of `run()`): cancelling the context sends `true` on `m.GracefulStop`, which lets the in-flight migration finish and stops before the next one, and the call then returns `migrations stopped by shutdown: context canceled` even if nothing was left to apply. Only SIGKILL (including systemd's after `TimeoutStopSec`) or a crash can still leave the schema dirty.

@@ -11,6 +11,28 @@ import (
 	"github.com/proshik/krill/internal/metrics"
 )
 
+func TestManualDigestContainsOnlySafeTenantSummaryAndRequestedNodes(t *testing.T) {
+	d := digestData{
+		Now: time.Unix(0, 0), Loc: time.UTC, Lang: "en",
+		Instance: "private-node", Base: "https://example.com/private",
+		Deploys: []DeploymentInfo{{Status: "error", Error: "secret-error", App: "secret-app"}},
+		Runs:    []BackupRun{{Status: "error", Error: "secret-backup"}},
+		Nodes:   []nodeRow{{Name: "private-node", CPUAvg: 21}},
+	}
+	for _, infra := range []bool{false, true} {
+		d.Infra = infra
+		text := strings.Join(renderManualDigest(d), "\n")
+		for _, forbidden := range []string{"secret-", "private-node", "example.com"} {
+			if strings.Contains(text, forbidden) {
+				t.Fatal("manual digest disclosed a private label or detail")
+			}
+		}
+		if !strings.Contains(text, "Deploys") || strings.Contains(text, "Nodes") != infra {
+			t.Fatalf("missing tenant sections or wrong node visibility: %q", text)
+		}
+	}
+}
+
 // Deploys collapse to one line per app: how many succeeded, the version it
 // runs now and when it went out; every failed deploy keeps a line of its own
 // with its error. App names link to their pages when there is a public
