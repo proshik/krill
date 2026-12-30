@@ -176,9 +176,13 @@ try:
                 sent += 1
         ready, s = os.waitpid(pid, os.WNOHANG)
         if ready: status = s; break
-    if status is None:
+    # The PTY can close before the child becomes waitable.
+    while status is None:
         ready, s = os.waitpid(pid, os.WNOHANG)
-        if ready: status = s
+        if ready: status = s; break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0: break
+        time.sleep(min(0.01, remaining))
     if status is None or sent != len(prompts) or access in transcript or secret in transcript:
         sys.stderr.buffer.write(transcript.replace(access,b'[redacted]').replace(secret,b'[redacted]'))
         sys.exit(121)
