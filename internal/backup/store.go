@@ -87,7 +87,7 @@ func (s *DBStore) GetDestination(ctx context.Context, id int64) (Destination, er
 	if err != nil {
 		return Destination{}, fmt.Errorf("destination %d secret key: %w", d.ID, err)
 	}
-	return Destination{Endpoint: d.Endpoint, Bucket: d.Bucket, Region: d.Region, AccessKey: ak, SecretKey: sk}, nil
+	return Destination{Endpoint: d.Endpoint, Bucket: d.Bucket, Region: d.Region, AccessKey: ak, SecretKey: sk, TenantStorage: true}, nil
 }
 
 func (s *DBStore) SetBackupResult(ctx context.Context, id int64, at time.Time, status, errMsg string) error {

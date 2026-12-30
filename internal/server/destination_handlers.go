@@ -1,132 +1,153 @@
 package server
 
 import (
+	"context"
+	"errors"
+	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 
-	"github.com/proshik/krill/internal/backup"
-	db "github.com/proshik/krill/internal/database/gen"
-	"github.com/proshik/krill/internal/secret"
+	"github.com/jackc/pgx/v5"
+	"github.com/proshik/krill/internal/api"
 	"github.com/proshik/krill/internal/web/templates"
 )
 
-// listDestinations renders the org's S3 destinations (readable by any member).
+func (s *Server) panelDestinations() *api.DestinationService {
+	return s.apiSvc.PanelDestinations(s.q, s.draftTx, s.lockStockWrite, s.cfg.AllowPrivateEgress)
+}
+
+func panelDestinationGrant(r *http.Request, orgID int64) api.DestinationGrant {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		_, err := draftAccess(ctx, tx, r, orgID, true)
+		if errors.Is(err, errDraftAccess) {
+			return api.Forbidden("destination_access_denied")
+		}
+		return err
+	}
+}
+
 func (s *Server) listDestinations(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	o, role, ok := s.loadOrg(w, r)
 	if !ok {
 		return
 	}
-	dests, err := s.q.ListDestinationsByOrg(r.Context(), o.ID)
+	dests, err := s.panelDestinations().Views(r.Context(), o.ID, 0)
 	if err != nil {
-		logFrom(r).Error("listDestinations: failed to list destinations", "err", err, "org_id", o.ID)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		logFrom(r).Error("could not list backup destinations")
+		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	render(w, r, http.StatusOK, templates.Destinations(o, role, dests))
 }
 
-// createDestination validates the form, checks bucket access, and persists a
-// new destination (admin-only). Credentials are never logged.
-func (s *Server) createDestination(w http.ResponseWriter, r *http.Request) {
-	o, _, ok := s.loadOrg(w, r)
-	if !ok {
-		return
+func destinationForm(w http.ResponseWriter, r *http.Request, allowed ...string) bool {
+	w.Header().Set("Cache-Control", "no-store")
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/x-www-form-urlencoded" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return false
 	}
-	name := r.FormValue("name")
-	endpoint := r.FormValue("endpoint")
-	bucket := r.FormValue("bucket")
-	region := r.FormValue("region")
-	accessKey := r.FormValue("access_key")
-	secretKey := r.FormValue("secret_key")
-
-	if name == "" || bucket == "" {
-		s.flashErrT(w, r, "flash.err.dest_fields_required")
-		return
+	r.Body = http.MaxBytesReader(w, r.Body, api.DestinationInputLimit)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return false
 	}
-	if region == "" {
-		region = "us-east-1"
+	for k, values := range r.PostForm {
+		present := false
+		for _, key := range allowed {
+			if key == k {
+				present = true
+				break
+			}
+		}
+		if !present || len(values) != 1 {
+			http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+			return false
+		}
 	}
-
-	n, err := s.q.CountDestinationsByName(r.Context(), db.CountDestinationsByNameParams{OrganizationID: o.ID, Name: name})
-	if err != nil {
-		logFrom(r).Error("createDestination: failed to count destinations", "err", err, "org_id", o.ID)
-		s.flashErr(w, r, err.Error())
-		return
-	}
-	if n > 0 {
-		s.flashErrT(w, r, "flash.err.dest_name_exists")
-		return
-	}
-
-	if err := backup.CheckAccess(r.Context(), backup.Destination{
-		Endpoint:  endpoint,
-		Bucket:    bucket,
-		Region:    region,
-		AccessKey: accessKey,
-		SecretKey: secretKey,
-	}, s.cfg.AllowPrivateEgress); err != nil {
-		logFrom(r).Info("createDestination: bucket access check failed", "err", err, "org_id", o.ID, "bucket", bucket, "endpoint", endpoint)
-		s.flashErrT(w, r, "flash.err.bucket_access")
-		return
-	}
-
-	d, err := s.q.CreateDestination(r.Context(), db.CreateDestinationParams{
-		OrganizationID: o.ID,
-		Name:           name,
-		Endpoint:       endpoint,
-		Bucket:         bucket,
-		Region:         region,
-		AccessKey:      secret.Enc(accessKey),
-		SecretKey:      secret.Enc(secretKey),
-	})
-	if err != nil {
-		logFrom(r).Error("createDestination: failed to create destination", "err", err, "org_id", o.ID, "name", name)
-		s.flashErrErr(w, r, "flash.err.create_destination", err)
-		return
-	}
-	logFrom(r).Info("destination created", "org_id", o.ID, "destination_id", d.ID, "name", d.Name, "bucket", d.Bucket, "endpoint", d.Endpoint)
-	s.flashOK(w, r, "flash.ok.dest_created")
-	if back := safeReturnPath(r, r.FormValue("return")); back != "" {
-		http.Redirect(w, r, back, http.StatusSeeOther)
-		return
-	}
-	http.Redirect(w, r, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/destinations", http.StatusSeeOther)
+	return true
 }
 
-// deleteDestination removes a destination (admin-only). Deletion is blocked
-// while backups still reference it.
+func (s *Server) createDestination(w http.ResponseWriter, r *http.Request) {
+	o, _, ok := s.loadOrg(w, r)
+	if !ok || !destinationForm(w, r, "name", "endpoint", "region", "bucket", "access_key", "secret_key", "return") {
+		return
+	}
+	f := r.PostForm
+	out, err := s.panelDestinations().CreateFromPanel(r.Context(), o.ID, api.DestinationTarget{
+		Name: f.Get("name"), Endpoint: f.Get("endpoint"), Region: f.Get("region"), Bucket: f.Get("bucket"),
+	}, api.DestinationCredentials{AccessKey: f.Get("access_key"), SecretKey: f.Get("secret_key")}, panelDestinationGrant(r, o.ID))
+	if err != nil {
+		s.panelDestinationError(w, r, err)
+		return
+	}
+	logFrom(r).Info("backup destination create accepted", "destination_id", out.ID, "created", out.Created)
+	s.flashOK(w, r, "flash.ok.dest_created")
+	back := "/orgs/" + strconv.FormatInt(o.ID, 10) + "/destinations"
+	if ret := safeReturnPath(r, f.Get("return")); ret != "" && !strings.ContainsAny(ret, "\\\r\n\t") {
+		back = ret
+	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
 func (s *Server) deleteDestination(w http.ResponseWriter, r *http.Request) {
 	o, _, ok := s.loadOrg(w, r)
 	if !ok {
 		return
 	}
-	dID, ok := pathID(r, "destID")
+	id, ok := pathID(r, "destID")
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	d, err := s.q.GetDestination(r.Context(), dID)
-	if err != nil || d.OrganizationID != o.ID {
-		logFrom(r).Info("deleteDestination: destination not found or org mismatch", "destination_id", dID, "org_id", o.ID)
-		http.NotFound(w, r)
+	if !destinationForm(w, r, "confirm_id", "expected_revision") {
 		return
 	}
-	n, err := s.q.CountBackupsByDestination(r.Context(), dID)
+	confirm, _ := api.ParseDestinationID(r.PostForm.Get("confirm_id"))
+	_, err := s.panelDestinations().Delete(r.Context(), o.ID, id, api.DestinationDelete{
+		ConfirmID: confirm, ExpectedRevision: r.PostForm.Get("expected_revision"),
+	}, panelDestinationGrant(r, o.ID))
 	if err != nil {
-		logFrom(r).Error("deleteDestination: failed to count backups", "err", err, "destination_id", dID, "org_id", o.ID)
-		s.flashErr(w, r, err.Error())
+		s.panelDestinationError(w, r, err)
 		return
 	}
-	if n > 0 {
-		s.flashErrT(w, r, "flash.err.dest_in_use")
-		return
-	}
-	if err := s.q.DeleteDestination(r.Context(), dID); err != nil {
-		logFrom(r).Error("deleteDestination: failed to delete destination", "err", err, "destination_id", dID, "org_id", o.ID)
-		s.flashErr(w, r, err.Error())
-		return
-	}
-	logFrom(r).Info("destination deleted", "org_id", o.ID, "destination_id", dID)
+	logFrom(r).Info("backup destination deleted", "destination_id", id)
 	s.flashOK(w, r, "flash.ok.dest_deleted")
 	http.Redirect(w, r, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/destinations", http.StatusSeeOther)
+}
+
+func (s *Server) panelDestinationError(w http.ResponseWriter, r *http.Request, err error) {
+	var e *api.Error
+	if errors.As(err, &e) {
+		switch e.Code {
+		case api.CodeNotFound:
+			http.NotFound(w, r)
+			return
+		case api.CodeForbidden:
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		case api.CodeIngressLocked:
+			http.Error(w, api.IngressGatewayLockedMessage, http.StatusLocked)
+			return
+		}
+		key := "flash.err.bucket_access"
+		switch e.Message {
+		case "destination_encryption_required":
+			key = "flash.err.dest_protected"
+		case "destination_mismatch":
+			key = "flash.err.dest_name_exists"
+		case "destination_in_use":
+			key = "flash.err.dest_in_use"
+		case "destination_confirmation_required", "destination_revision_changed":
+			key = "flash.err.stale_draft"
+		case "invalid_destination_target", "invalid_destination_pair":
+			key = "flash.err.dest_fields_required"
+		}
+		s.flashErrT(w, r, key)
+		return
+	}
+	logFrom(r).Error("backup destination operation failed")
+	http.Error(w, "internal error", http.StatusInternalServerError)
 }

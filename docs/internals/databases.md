@@ -84,7 +84,32 @@ env-scoped `s3_buckets` on an org-level S3 instance (engine `minio`) + `app_buck
 
 *(Phase 4)*
 
-`destinations` (org-scoped S3 config: endpoint/bucket/region/keys, plaintext) + `backups` (per-logical-database, `logical_database_id` FK: cron schedule, retention N, prefix, enabled, last_run/status — see [DB instances](#db-instances) below for the model). Dump path = `Engine.Exec` runs `pg_dump --clean --if-exists` inside the instance's container → gzip stream → S3 (aws-sdk-go-v2, path-style for MinIO) at `<prefix>/<app_name>/<db_name>/<ts>.sql.gz`; retention keeps newest N (count-based) per logical-database directory. Restore streams S3 → gunzip → `psql`. In-process `robfig/cron/v3` scheduler (`Scheduler.Reload` after any backup mutation, wired in main + via `Server.SetBackups`). `internal/backup` (s3.go/service.go/store.go/scheduler.go); destinations org-scoped + backups chain-checked (IDOR tests). S3 tested against a MinIO testcontainer (`testutil.NewMinio`); the live `pg_dump`/restore exec path is verified on a real host (no Swarm in unit tests). `runBackupNow`/`restoreBackup` run async on a detached context, started through `StartBackup`/`StartRestore` (and `StartVolumeBackup`/`StartRestore` for volumes), which claim the config's in-flight slot before returning — a duplicate gets `ErrBackupRunning` and an error flash instead of "started". Adding a second config with the same storage and prefix is refused: both would write to one S3 directory and each one's retention would delete the other's dumps. **UX simplification (2026-07-05):** the backup form now offers schedule **presets** (`backup.CronForPreset`/`SchedulePreset` — Off/Hourly/Daily/Weekly/Monthly/Custom) instead of a raw cron field; Off = empty schedule, which `Scheduler.Reload` skips registering (on-demand only — "Backup now" still works), friendlier labels ("Storage" for destination, "Keep last N backups" for retention, the S3 prefix under an "Advanced" disclosure, a state-aware Pause/Resume toggle), and an inline storage-creation form in the empty state (`createDestination` supports a `return` redirect back to the originating page). Engine unchanged — same S3 transport, same cron/retention semantics; DB and volume backups share the same form/terminology. See `docs/superpowers/specs/2026-07-05-krill-backup-ux-simplification-design.md` / `docs/superpowers/plans/2026-07-05-krill-backup-ux-simplification.md`. See [`ROADMAP.md`](../../ROADMAP.md) and `docs/superpowers/` for the full trail.
+`destinations` (org-scoped S3 config: endpoint/bucket/region and write-only credentials) + `backups` (per-logical-database, `logical_database_id` FK: cron schedule, retention N, prefix, enabled, last_run/status — see [DB instances](#db-instances) below for the model). Dump path = `Engine.Exec` runs `pg_dump --clean --if-exists` inside the instance's container → gzip stream → S3 (aws-sdk-go-v2, path-style for MinIO) at `<prefix>/<app_name>/<db_name>/<ts>.sql.gz`; retention keeps newest N (count-based) per logical-database directory. Restore streams S3 → gunzip → `psql`. In-process `robfig/cron/v3` scheduler (`Scheduler.Reload` after any backup mutation, wired in main + via `Server.SetBackups`). `internal/backup` (s3.go/service.go/store.go/scheduler.go); destinations org-scoped + backups chain-checked (IDOR tests). S3 tested against a MinIO testcontainer (`testutil.NewMinio`); the live `pg_dump`/restore exec path is verified on a real host (no Swarm in unit tests). `runBackupNow`/`restoreBackup` run async on a detached context, started through `StartBackup`/`StartRestore` (and `StartVolumeBackup`/`StartRestore` for volumes), which claim the config's in-flight slot before returning — a duplicate gets `ErrBackupRunning` and an error flash instead of "started". Adding a second config with the same storage and prefix is refused: both would write to one S3 directory and each one's retention would delete the other's dumps. **UX simplification (2026-07-05):** the backup form now offers schedule **presets** (`backup.CronForPreset`/`SchedulePreset` — Off/Hourly/Daily/Weekly/Monthly/Custom) instead of a raw cron field; Off = empty schedule, which `Scheduler.Reload` skips registering (on-demand only — "Backup now" still works), friendlier labels ("Storage" for destination, "Keep last N backups" for retention, the S3 prefix under an "Advanced" disclosure, a state-aware Pause/Resume toggle), and an inline storage-creation form in the empty state (`createDestination` supports a `return` redirect back to the originating page). Engine unchanged — same S3 transport, same cron/retention semantics; DB and volume backups share the same form/terminology. See `docs/superpowers/specs/2026-07-05-krill-backup-ux-simplification-design.md` / `docs/superpowers/plans/2026-07-05-krill-backup-ux-simplification.md`. See [`ROADMAP.md`](../../ROADMAP.md) and `docs/superpowers/` for the full trail.
+
+### Organization backup destinations (KRL-082)
+
+The stock [agent contract](agent-api/backups.md) reads safe metadata and schedule counts,
+not S3 objects or credentials. The cookie panel and protected bearer apply call the
+same Go operation; only the latter requires a trusted HTTPS ingress and a live `operator`
+who owns the organization. For the cookie panel, protect access with TLS or a trusted
+tunnel. New pairs cannot be stored without encryption. A short-lived actor-bound preview
+contains only the public target. The apply checks exactly `HeadBucket` before inserting,
+not object permissions or restore. Exact replays do not replace credentials, and a used
+bearer confirmation cannot recreate an absent target. Re-read by name and ID after an
+unknown outcome. No migration or persistent preview receipt is needed.
+
+All three tenant stores use a client bound to the saved origin. A custom origin uses
+path-style S3; a blank origin selects the standard AWS resolver and fails closed if an
+ambient override makes the destination ambiguous. The dial still uses `netguard` and
+the existing private-egress opt-in. The HTTP client refuses redirects and tenant SDK
+errors are replaced with fixed diagnostics before callers can persist them. This does
+not change the instance state backup settings or its client behavior.
+
+Delete locks the organization-scoped row `FOR UPDATE`, then reads dependency counts in
+another statement at `READ COMMITTED`. An earlier schedule insert holds an FK key-share
+lock; delete sees the committed reference after waiting. If delete wins, the insert
+cannot commit because the same `ON DELETE RESTRICT` FKs cover DB, volume and bucket
+schedules, including paused ones. Removal does not touch S3.
 
 ## Pitfalls
 

@@ -222,7 +222,7 @@ templ backupObjectList(objs []backup.Object, download, restore, restoreWarn stri
 // inlineDestinationForm is the S3 storage form, inline with a return URL back
 // to the current page, or on the storage page (returnURL "").
 templ inlineDestinationForm(orgID int64, returnURL string) {
-	<form class="stack" method="post" action={ templ.SafeURL("/orgs/" + itoa(orgID) + "/destinations") }>
+	<form class="stack" method="post" hx-boost="false" hx-history="false" action={ templ.SafeURL("/orgs/" + itoa(orgID) + "/destinations") }>
 		if returnURL != "" {
 			<input type="hidden" name="return" value={ returnURL }/>
 		}
@@ -237,9 +237,10 @@ templ inlineDestinationForm(orgID int64, returnURL string) {
 		</div>
 		<div class="row row--even">
 			<div class="field"><label for="dst-region">{ i18n.T(ctx, "dest.region") }</label><input class="input input--mono" id="dst-region" name="region" placeholder="us-east-1" autocomplete="off"/></div>
-			<div class="field"><label for="dst-ak">{ i18n.T(ctx, "dest.access_key") }</label><input class="input input--mono" id="dst-ak" name="access_key" autocomplete="off" spellcheck="false"/></div>
+			<div class="field"><label for="dst-ak">{ i18n.T(ctx, "dest.access_key") }</label><input class="input input--mono" id="dst-ak" name="access_key" type="password" required autocomplete="new-password" spellcheck="false"/></div>
 		</div>
-		<div class="field"><label for="dst-sk">{ i18n.T(ctx, "dest.secret_key") }</label><input class="input input--mono" id="dst-sk" name="secret_key" type="password" autocomplete="new-password"/></div>
+		<div class="field"><label for="dst-sk">{ i18n.T(ctx, "dest.secret_key") }</label><input class="input input--mono" id="dst-sk" name="secret_key" type="password" required autocomplete="new-password"/></div>
+		<p class="field-hint">{ i18n.T(ctx, "dest.secure_hint") }</p>
 		<div><button type="submit" class="btn btn--primary">{ i18n.T(ctx, "dest.add") }</button></div>
 	</form>
 }

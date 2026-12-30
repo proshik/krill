@@ -16,9 +16,14 @@ Open **Settings → Storage** and add a bucket: a name, the endpoint (blank for 
 MinIO and others), bucket, region, and access keys. The backup form also offers this inline
 when the organization has no storage yet.
 
-The keys are encrypted at rest when `KRILL_SECRET_KEY` is set, as it is on every install made
-by the installer. Storage on a private address (a MinIO on your LAN) needs
-`KRILL_ALLOW_PRIVATE_EGRESS=true`.
+Organization admins and owners can add storage. Protect the panel with HTTPS or a trusted
+local tunnel before entering credentials. A new pair is stored only when `KRILL_SECRET_KEY`
+is configured and encryption succeeds. For a private address (such as MinIO on your LAN),
+`KRILL_ALLOW_PRIVATE_EGRESS=true` is required. S3 requests do not follow redirects; enter
+the actual endpoint and region. The bucket check (`HeadBucket`) does not verify object
+upload, download or deletion permissions, or the ability to restore a backup. Removing
+an unused destination removes only its configuration, never its stored objects. Even a
+paused schedule prevents removal.
 
 ## 2. Create a backup
 

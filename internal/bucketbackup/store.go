@@ -58,7 +58,7 @@ func (s *DBStore) GetDestination(ctx context.Context, id int64) (backup.Destinat
 	if err != nil {
 		return backup.Destination{}, fmt.Errorf("destination %d secret key: %w", d.ID, err)
 	}
-	return backup.Destination{Endpoint: d.Endpoint, Bucket: d.Bucket, Region: d.Region, AccessKey: ak, SecretKey: sk}, nil
+	return backup.Destination{Endpoint: d.Endpoint, Bucket: d.Bucket, Region: d.Region, AccessKey: ak, SecretKey: sk, TenantStorage: true}, nil
 }
 
 func ts(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }

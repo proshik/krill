@@ -23,12 +23,13 @@ import (
 
 // Destination is the S3 target (mapped from the destinations row).
 type Destination struct {
-	Endpoint    string
-	Bucket      string
-	Region      string
-	AccessKey   string
-	SecretKey   string
-	GuardOrigin bool
+	Endpoint      string
+	Bucket        string
+	Region        string
+	AccessKey     string
+	SecretKey     string
+	GuardOrigin   bool
+	TenantStorage bool
 }
 
 // Object is one stored backup.
@@ -43,8 +44,9 @@ type Object struct {
 // private/loopback/link-local destinations (including a spoofed Endpoint) are
 // refused.
 func clientFor(ctx context.Context, d Destination, allowPrivate bool) (*s3.Client, error) {
-	if d.GuardOrigin {
-		return originBoundS3(ctx, d, allowPrivate)
+	if d.GuardOrigin || d.TenantStorage {
+		cl, err := originBoundS3(ctx, d, allowPrivate)
+		return cl, storageError(d, err)
 	}
 	cfg, err := awsconfig.LoadDefaultConfig(ctx,
 		awsconfig.WithRegion(d.Region),
@@ -62,6 +64,47 @@ func clientFor(ctx context.Context, d Destination, allowPrivate bool) (*s3.Clien
 	}), nil
 }
 
+var (
+	ErrStorageRedirect = errors.New("S3 redirect refused")
+	ErrStorageAccess   = errors.New("S3 storage request failed")
+)
+
+func storageError(d Destination, err error) error {
+	if !d.TenantStorage || err == nil || err == io.EOF {
+		return err
+	}
+	for _, safe := range []error{ErrStorageRedirect, netguard.ErrBlocked, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, safe) {
+			return safe
+		}
+	}
+	return ErrStorageAccess
+}
+
+func CheckDestinationAccess(ctx context.Context, d Destination, allowPrivate bool, check func(context.Context) error) error {
+	d.TenantStorage = true
+	var refusal error
+	err := CheckAccessGuarded(ctx, d, allowPrivate, func(ctx context.Context) error {
+		refusal = check(ctx)
+		return refusal
+	})
+	if refusal != nil {
+		return refusal
+	}
+	return storageError(d, err)
+}
+
+type tenantStorageReader struct{ io.ReadCloser }
+
+func (r tenantStorageReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	return n, storageError(Destination{TenantStorage: true}, err)
+}
+
+func (r tenantStorageReader) Close() error {
+	return storageError(Destination{TenantStorage: true}, r.ReadCloser.Close())
+}
+
 type s3OriginClient struct {
 	client *http.Client
 	origin url.URL
@@ -75,7 +118,7 @@ func (c s3OriginClient) Do(r *http.Request) (*http.Response, error) {
 	res, err := c.client.Do(r)
 	if err == nil && res.StatusCode >= 300 && res.StatusCode < 400 {
 		_ = res.Body.Close()
-		return nil, errors.New("S3 redirect refused")
+		return nil, ErrStorageRedirect
 	}
 	return res, err
 }
@@ -185,7 +228,7 @@ func Upload(ctx context.Context, d Destination, key string, r io.Reader, allowPr
 		return err
 	}
 	_, err = manager.NewUploader(cl).Upload(ctx, &s3.PutObjectInput{Bucket: &d.Bucket, Key: &key, Body: r})
-	return err
+	return storageError(d, err)
 }
 
 // Head returns the stored size (ContentLength) of the object at key.
@@ -196,7 +239,7 @@ func Head(ctx context.Context, d Destination, key string, allowPrivate bool) (in
 	}
 	o, err := cl.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &d.Bucket, Key: &key})
 	if err != nil {
-		return 0, err
+		return 0, storageError(d, err)
 	}
 	if o.ContentLength == nil {
 		return 0, errors.New("the storage reported no size for the object")
@@ -214,7 +257,7 @@ func List(ctx context.Context, d Destination, prefix string, allowPrivate bool) 
 	for p.HasMorePages() {
 		page, err := p.NextPage(ctx)
 		if err != nil {
-			return nil, err
+			return nil, storageError(d, err)
 		}
 		for _, o := range page.Contents {
 			// A listing entry without a key cannot be matched, kept or
@@ -243,7 +286,10 @@ func Download(ctx context.Context, d Destination, key string, allowPrivate bool)
 	}
 	o, err := cl.GetObject(ctx, &s3.GetObjectInput{Bucket: &d.Bucket, Key: &key})
 	if err != nil {
-		return nil, err
+		return nil, storageError(d, err)
+	}
+	if d.TenantStorage {
+		return tenantStorageReader{o.Body}, nil
 	}
 	return o.Body, nil
 }
@@ -254,5 +300,5 @@ func Delete(ctx context.Context, d Destination, key string, allowPrivate bool) e
 		return err
 	}
 	_, err = cl.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &d.Bucket, Key: &key})
-	return err
+	return storageError(d, err)
 }

@@ -5,206 +5,164 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 
-	"github.com/proshik/krill/internal/backup"
 	db "github.com/proshik/krill/internal/database/gen"
-	"github.com/proshik/krill/internal/testutil"
+	"github.com/proshik/krill/internal/secret"
 )
 
-// createDestinationForm POSTs a destination create form and returns the recorder.
-func createDestinationForm(t *testing.T, h http.Handler, cookie *http.Cookie, orgID int64, form url.Values) *httptest.ResponseRecorder {
+const destinationAccessMarker = "destination-fixture-access"
+const destinationSecretMarker = "destination-fixture-secret"
+
+func destinationEncryption(t *testing.T) {
 	t.Helper()
-	target := "/orgs/" + i64(orgID) + "/destinations"
-	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.AddCookie(cookie)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	return rec
+	secret.Init("destination-fixture-encryption")
+	t.Cleanup(func() { secret.Init("") })
+}
+
+func destinationSink(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	requests := new(atomic.Int32)
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodHead || !strings.Contains(r.Header.Get("Authorization"), "Credential="+destinationAccessMarker+"/") {
+			t.Error("wanted only an authenticated HEAD")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path != "/fixture-bucket" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(h.Close)
+	return h, requests
+}
+
+func destinationFormData(endpoint string) url.Values {
+	return url.Values{"name": {"primary"}, "endpoint": {endpoint}, "region": {"us-east-1"}, "bucket": {"fixture-bucket"}, "access_key": {destinationAccessMarker}, "secret_key": {destinationSecretMarker}}
 }
 
 func TestCreateDestinationSucceeds(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-	ownerID := mkUser(t, q, "owner@k.local")
-	o, _ := orgSvc.CreateOrg(ctx, ownerID, "Org")
-	cookie := loginAs(t, q, "owner@k.local")
-
-	minio := testutil.NewMinio(t)
-	bucket := minio.Bucket(t, "test")
-	dst := backup.Destination{
-		Endpoint:  minio.Endpoint,
-		Bucket:    bucket,
-		Region:    minio.Region,
-		AccessKey: minio.AccessKey,
-		SecretKey: minio.SecretKey,
-	}
-	if err := backup.CreateBucket(ctx, dst, true); err != nil {
-		t.Fatalf("create bucket: %v", err)
-	}
-
-	form := url.Values{
-		"name":       {"primary"},
-		"endpoint":   {minio.Endpoint},
-		"bucket":     {bucket},
-		"region":     {minio.Region},
-		"access_key": {minio.AccessKey},
-		"secret_key": {minio.SecretKey},
-	}
-	rec := createDestinationForm(t, h, cookie, o.ID, form)
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("create destination want 303, got %d (%s)", rec.Code, rec.Body.String())
-	}
-
-	dests, err := q.ListDestinationsByOrg(ctx, o.ID)
+	destinationEncryption(t)
+	h, q, orgs := newServer(t)
+	uid := mkUser(t, q, "owner@example.com")
+	o, err := orgs.CreateOrg(t.Context(), uid, "Org")
 	if err != nil {
-		t.Fatalf("list destinations: %v", err)
+		t.Fatal(err)
 	}
-	if len(dests) != 1 || dests[0].Name != "primary" || dests[0].Bucket != bucket {
-		t.Fatalf("expected 1 destination 'primary', got %+v", dests)
+	cookie := loginAs(t, q, "owner@example.com")
+	sink, requests := destinationSink(t)
+	target := "/orgs/" + i64(o.ID) + "/destinations"
+	form := destinationFormData(sink.URL)
+	form.Set("return", "/orgs/"+i64(o.ID)+"/settings")
+	for range 2 {
+		rec := postForm(t, h, target, cookie, form)
+		if rec.Code != http.StatusSeeOther || hasErrFlash(rec) || rec.Header().Get("Location") != form.Get("return") {
+			t.Fatalf("expected successful return: %d %q", rec.Code, flashCookieValue(rec))
+		}
+	}
+	form.Set("secret_key", "different-fixture-key")
+	if rec := postForm(t, h, target, cookie, form); !hasErrFlash(rec) {
+		t.Fatal("changed pair was not rejected")
+	}
+	rows, err := q.ListDestinationsByOrg(t.Context(), o.ID)
+	if err != nil || len(rows) != 1 || requests.Load() != 1 {
+		t.Fatalf("wanted one row and one HEAD: err=%v rows=%d HEAD=%d", err, len(rows), requests.Load())
+	}
+	a, ae := secret.Dec(rows[0].AccessKey)
+	b, be := secret.Dec(rows[0].SecretKey)
+	if ae != nil || be != nil || a != destinationAccessMarker || b != destinationSecretMarker || a == rows[0].AccessKey || b == rows[0].SecretKey {
+		t.Fatal("exact encrypted pair was not preserved")
 	}
 }
 
-func TestCreateDestinationDuplicateNameFlash(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-	ownerID := mkUser(t, q, "owner@k.local")
-	o, _ := orgSvc.CreateOrg(ctx, ownerID, "Org")
-	cookie := loginAs(t, q, "owner@k.local")
-
-	minio := testutil.NewMinio(t)
-	bucket := minio.Bucket(t, "test")
-	dst := backup.Destination{
-		Endpoint:  minio.Endpoint,
-		Bucket:    bucket,
-		Region:    minio.Region,
-		AccessKey: minio.AccessKey,
-		SecretKey: minio.SecretKey,
+func TestDestinationWithoutEncryptionNeverProbes(t *testing.T) {
+	secret.Init("")
+	h, q, orgs := newServer(t)
+	uid := mkUser(t, q, "owner@example.com")
+	o, err := orgs.CreateOrg(t.Context(), uid, "Org")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := backup.CreateBucket(ctx, dst, true); err != nil {
-		t.Fatalf("create bucket: %v", err)
-	}
-
-	form := url.Values{
-		"name":       {"primary"},
-		"endpoint":   {minio.Endpoint},
-		"bucket":     {bucket},
-		"region":     {minio.Region},
-		"access_key": {minio.AccessKey},
-		"secret_key": {minio.SecretKey},
-	}
-	if rec := createDestinationForm(t, h, cookie, o.ID, form); rec.Code != http.StatusSeeOther {
-		t.Fatalf("first create want 303, got %d (%s)", rec.Code, rec.Body.String())
-	}
-
-	// Same name again → err flash + 303.
-	rec := createDestinationForm(t, h, cookie, o.ID, form)
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("duplicate name want 303, got %d", rec.Code)
-	}
-	if !hasErrFlash(rec) {
-		t.Fatalf("duplicate name want err flash, got %q", flashCookieValue(rec))
-	}
-
-	dests, _ := q.ListDestinationsByOrg(ctx, o.ID)
-	if len(dests) != 1 {
-		t.Fatalf("expected 1 destination after duplicate, got %d", len(dests))
+	sink, requests := destinationSink(t)
+	rec := postForm(t, h, "/orgs/"+i64(o.ID)+"/destinations", loginAs(t, q, "owner@example.com"), destinationFormData(sink.URL))
+	rows, err := q.ListDestinationsByOrg(t.Context(), o.ID)
+	if !hasErrFlash(rec) || requests.Load() != 0 || err != nil || len(rows) != 0 {
+		t.Fatalf("unsafe unencrypted creation: HEAD=%d rows=%d err=%v", requests.Load(), len(rows), err)
 	}
 }
 
 func TestMemberCannotCreateDestination(t *testing.T) {
 	h, q, orgSvc := newServer(t)
 	ctx := context.Background()
-	ownerID := mkUser(t, q, "owner@k.local")
+	ownerID := mkUser(t, q, "owner@example.com")
 	o, _ := orgSvc.CreateOrg(ctx, ownerID, "Org")
-	memberID := mkUser(t, q, "member@k.local")
+	memberID := mkUser(t, q, "member@example.com")
 	if _, err := q.CreateMember(ctx, db.CreateMemberParams{OrganizationID: o.ID, UserID: memberID, Role: "member"}); err != nil {
-		t.Fatalf("add member: %v", err)
+		t.Fatal(err)
 	}
-	cookie := loginAs(t, q, "member@k.local")
-
-	form := url.Values{
-		"name":       {"primary"},
-		"bucket":     {"test"},
-		"region":     {"us-east-1"},
-		"access_key": {"k"},
-		"secret_key": {"s"},
-	}
-	rec := createDestinationForm(t, h, cookie, o.ID, form)
+	rec := postForm(t, h, "/orgs/"+i64(o.ID)+"/destinations", loginAs(t, q, "member@example.com"), destinationFormData(""))
 	if rec.Code != http.StatusForbidden {
-		t.Fatalf("member create destination want 403, got %d", rec.Code)
-	}
-
-	dests, _ := q.ListDestinationsByOrg(ctx, o.ID)
-	if len(dests) != 0 {
-		t.Fatalf("expected no destinations, got %d", len(dests))
+		t.Fatalf("member create: %d", rec.Code)
 	}
 }
 
+var destinationRevisionField = regexp.MustCompile(`name="expected_revision" value="([0-9a-f]{64})"`)
+
 func TestDeleteUnreferencedDestination(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-	ownerID := mkUser(t, q, "owner@k.local")
-	o, _ := orgSvc.CreateOrg(ctx, ownerID, "Org")
-	cookie := loginAs(t, q, "owner@k.local")
-
-	d, err := q.CreateDestination(ctx, db.CreateDestinationParams{
-		OrganizationID: o.ID,
-		Name:           "primary",
-		Endpoint:       "http://minio:9000",
-		Bucket:         "test",
-		Region:         "us-east-1",
-		AccessKey:      "k",
-		SecretKey:      "s",
-	})
+	h, q, orgs := newServer(t)
+	uid := mkUser(t, q, "owner@example.com")
+	o, _ := orgs.CreateOrg(t.Context(), uid, "Org")
+	cookie := loginAs(t, q, "owner@example.com")
+	row, err := q.CreateDestination(t.Context(), db.CreateDestinationParams{OrganizationID: o.ID, Name: "primary", Endpoint: "https://legacy-credential@example.com/?token=legacy-secret", Bucket: "fixture-bucket", Region: "us-east-1"})
 	if err != nil {
-		t.Fatalf("create destination: %v", err)
+		t.Fatal(err)
 	}
-
-	target := "/orgs/" + i64(o.ID) + "/destinations/" + i64(d.ID) + "/delete"
-	req := httptest.NewRequest(http.MethodPost, target, nil)
+	base := "/orgs/" + i64(o.ID) + "/destinations"
+	req := httptest.NewRequest(http.MethodGet, base, nil)
 	req.AddCookie(cookie)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("delete destination want 303, got %d (%s)", rec.Code, rec.Body.String())
+	page := httptest.NewRecorder()
+	h.ServeHTTP(page, req)
+	if page.Code != 200 || strings.Contains(page.Body.String(), "legacy-credential") || strings.Contains(page.Body.String(), "legacy-secret") {
+		t.Fatalf("unsafe legacy display: %d", page.Code)
 	}
-
-	if _, err := q.GetDestination(ctx, d.ID); err == nil {
-		t.Fatalf("destination should be deleted")
+	rev := destinationRevisionField.FindStringSubmatch(page.Body.String())
+	if len(rev) != 2 {
+		t.Fatal("delete form has no revision")
+	}
+	path := base + "/" + i64(row.ID) + "/delete"
+	if r := postForm(t, h, path, cookie, url.Values{"confirm_id": {i64(row.ID)}, "expected_revision": {strings.Repeat("0", 64)}}); !hasErrFlash(r) {
+		t.Fatal("stale form was not refused")
+	}
+	if _, err := q.GetDestination(t.Context(), row.ID); err != nil {
+		t.Fatal("stale form deleted the destination")
+	}
+	if r := postForm(t, h, path, cookie, url.Values{"confirm_id": {i64(row.ID)}, "expected_revision": {rev[1]}}); r.Code != 303 || hasErrFlash(r) {
+		t.Fatalf("confirmed delete: %d", r.Code)
+	}
+	if _, err := q.GetDestination(t.Context(), row.ID); err == nil {
+		t.Fatal("destination was not deleted")
 	}
 }
 
 func TestDeleteDestinationCrossTenant404(t *testing.T) {
-	h, q, orgSvc := newServer(t)
-	ctx := context.Background()
-
-	ownerAID := mkUser(t, q, "ownera@k.local")
-	orgA, _ := orgSvc.CreateOrg(ctx, ownerAID, "OrgA")
-	dA, err := q.CreateDestination(ctx, db.CreateDestinationParams{
-		OrganizationID: orgA.ID, Name: "a", Endpoint: "http://m:9000",
-		Bucket: "b", Region: "us-east-1", AccessKey: "k", SecretKey: "s",
-	})
+	h, q, orgs := newServer(t)
+	a, _ := orgs.CreateOrg(t.Context(), mkUser(t, q, "a@example.com"), "A")
+	b, _ := orgs.CreateOrg(t.Context(), mkUser(t, q, "b@example.com"), "B")
+	row, err := q.CreateDestination(t.Context(), db.CreateDestinationParams{OrganizationID: a.ID, Name: "primary"})
 	if err != nil {
-		t.Fatalf("create destination A: %v", err)
+		t.Fatal(err)
 	}
-
-	ownerBID := mkUser(t, q, "ownerb@k.local")
-	orgB, _ := orgSvc.CreateOrg(ctx, ownerBID, "OrgB")
-	cookieB := loginAs(t, q, "ownerb@k.local")
-
-	// Org-B owner tries to delete org-A's destination via org-B's path.
-	target := "/orgs/" + i64(orgB.ID) + "/destinations/" + i64(dA.ID) + "/delete"
-	req := httptest.NewRequest(http.MethodPost, target, nil)
-	req.AddCookie(cookieB)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	rec := postForm(t, h, "/orgs/"+i64(b.ID)+"/destinations/"+i64(row.ID)+"/delete", loginAs(t, q, "b@example.com"), url.Values{"confirm_id": {i64(row.ID)}, "expected_revision": {strings.Repeat("0", 64)}})
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf("cross-tenant delete want 404, got %d", rec.Code)
+		t.Fatalf("cross-tenant delete: %d", rec.Code)
 	}
-	if _, err := q.GetDestination(ctx, dA.ID); err != nil {
-		t.Fatalf("org-A destination must still exist: %v", err)
+	if _, err := q.GetDestination(t.Context(), row.ID); err != nil {
+		t.Fatal("foreign destination was deleted")
 	}
 }

@@ -15,6 +15,7 @@ type dataServices struct {
 	prov            Provisioner // creating operations; nil answers unavailable
 	backups         Backups
 	dbInstances     *dbservice.Service
+	destinations    *DestinationService
 }
 
 // SetBackups wires the backup services ListBackups and BackupNow use.

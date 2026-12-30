@@ -82,7 +82,7 @@ func (s *DBVolumeStore) GetDestination(ctx context.Context, id int64) (backup.De
 	if err != nil {
 		return backup.Destination{}, fmt.Errorf("destination %d secret key: %w", d.ID, err)
 	}
-	return backup.Destination{Endpoint: d.Endpoint, Bucket: d.Bucket, Region: d.Region, AccessKey: ak, SecretKey: sk}, nil
+	return backup.Destination{Endpoint: d.Endpoint, Bucket: d.Bucket, Region: d.Region, AccessKey: ak, SecretKey: sk, TenantStorage: true}, nil
 }
 
 func (s *DBVolumeStore) SetVolumeBackupResult(ctx context.Context, id int64, at time.Time, status, errMsg string) error {
