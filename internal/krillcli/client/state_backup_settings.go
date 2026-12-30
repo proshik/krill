@@ -3,13 +3,10 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"time"
 	"unicode/utf8"
@@ -145,37 +142,12 @@ func stateBackupWriteError(status int, raw []byte) error {
 	return stateBackupRequestError(&APIError{HTTPStatus: status})
 }
 
-type ProtectedStateBackupClient struct{ client *Client }
-
-func NewProtectedStateBackupClient(server, token, userAgent string) (*ProtectedStateBackupClient, error) {
-	u, err := url.Parse(server)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" ||
-		(u.Path != "" && u.Path != "/") || u.RawPath != "" {
-		return nil, errors.New("protected_input_required: choose a saved HTTPS origin")
-	}
-	c, err := New(server, token, userAgent)
-	if err != nil {
-		return nil, errors.New("protected_input_required: invalid saved context")
-	}
-	protocols := new(http.Protocols)
-	protocols.SetHTTP1(true)
-	c.hc = &http.Client{
-		CheckRedirect: noRedirect, Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, TLSHandshakeTimeout: 5 * time.Second,
-			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, Protocols: protocols, DisableKeepAlives: true,
-		},
-	}
-	return &ProtectedStateBackupClient{client: c}, nil
-}
-
-func (c *ProtectedStateBackupClient) Overview(ctx context.Context) (StateBackupOverview, error) {
-	return c.client.StateBackupOverview(ctx)
-}
-
-func (c *ProtectedStateBackupClient) Preview(ctx context.Context, rev string, target StateBackupTarget) (StateBackupTargetPreview, error) {
+func (c *Client) PreviewStateBackupTarget(ctx context.Context, rev string, target StateBackupTarget) (StateBackupTargetPreview, error) {
 	var preview StateBackupTargetPreview
-	raw, err := c.client.submitStateBackupSettings(ctx, "/settings", map[string]any{"kind": "preview", "expected_revision": rev, "target": target})
+	if err := c.requireProtectedInput(); err != nil {
+		return preview, err
+	}
+	raw, err := c.submitStateBackupSettings(ctx, "/settings", map[string]any{"kind": "preview", "expected_revision": rev, "target": target})
 	if err != nil {
 		return preview, err
 	}
@@ -190,7 +162,10 @@ func (c *ProtectedStateBackupClient) Preview(ctx context.Context, rev string, ta
 	return preview, nil
 }
 
-func (c *ProtectedStateBackupClient) Apply(ctx context.Context, rev string, preview StateBackupTargetPreview, access, secret []byte) error {
-	return c.client.writeStateBackupSettings(ctx, "/target", map[string]any{"expected_revision": rev, "confirmation": preview.Confirmation, "target": preview.Target,
+func (c *Client) ApplyStateBackupTarget(ctx context.Context, rev string, preview StateBackupTargetPreview, access, secret []byte) error {
+	if err := c.requireProtectedInput(); err != nil {
+		return err
+	}
+	return c.writeStateBackupSettings(ctx, "/target", map[string]any{"expected_revision": rev, "confirmation": preview.Confirmation, "target": preview.Target,
 		"access_key": string(access), "secret_key": string(secret)})
 }

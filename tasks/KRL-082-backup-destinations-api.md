@@ -18,6 +18,16 @@ touches:
   - internal/server/api_diagnostics.go
   - internal/krillcli/cli/diag.go
   - internal/server/destination_handlers.go
+  - internal/server/destination_handlers_test.go
+  - internal/server/backup_ux_test.go
+  - internal/web/templates/destinations.templ
+  - internal/web/templates/destinations_templ.go
+  - internal/web/templates/backup_block.templ
+  - internal/web/templates/backup_block_templ.go
+  - internal/backup/store.go
+  - internal/volume/store.go
+  - internal/bucketbackup/store.go
+  - internal/backup/destinations*_test.go
   - internal/backup/s3.go
   - internal/database/queries/destinations.sql
   - internal/database/gen/destinations.sql.go

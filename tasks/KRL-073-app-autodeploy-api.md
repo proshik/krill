@@ -15,6 +15,15 @@ touches:
   - internal/server/api_handlers.go
   - internal/server/api_handlers_test.go
   - internal/server/webhook_handlers.go
+  - internal/server/webhook_admin_test.go
+  - internal/server/webhook_handlers_test.go
+  - internal/server/app_handlers.go
+  - internal/web/templates/app_detail.templ
+  - internal/web/templates/app_detail_templ.go
+  - internal/web/templates/app_settings.templ
+  - internal/web/templates/app_settings_templ.go
+  - docs/guides/agent-api.md
+  - docs/guides/deployments.md
   - internal/database/queries/applications.sql
   - internal/database/gen/applications.sql.go
   - internal/mcpsrv/tools_apps.go

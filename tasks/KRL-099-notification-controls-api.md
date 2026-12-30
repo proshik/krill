@@ -15,6 +15,27 @@ touches:
   - internal/server/api_routes_operations.go
   - internal/server/api_notifications*.go
   - internal/server/notification_handlers.go
+  - internal/server/notification_handlers_test.go
+  - internal/server/notification_race_test.go
+  - internal/server/notification_cooldown_test.go
+  - internal/server/notification_proxy_test.go
+  - internal/server/digest_preview_test.go
+  - internal/database/migrations/000072_notifications_controls.*.sql
+  - internal/database/gen/models.go
+  - cmd/krill/main.go
+  - internal/notify/digest_render.go
+  - internal/notify/notify.go
+  - internal/notify/telegram.go
+  - internal/notify/proxy.go
+  - internal/notify/telegram_test.go
+  - internal/notify/digest_render_test.go
+  - internal/notify/notifications*.go
+  - internal/web/templates/notifications.templ
+  - internal/web/templates/notifications_templ.go
+  - internal/web/i18n/en.go
+  - internal/web/i18n/ru.go
+  - test/acceptance/statebackup_test.go
+  - docs/internals/code-map.md
   - internal/notify/digest.go
   - internal/notify/store.go
   - internal/database/queries/notifications.sql
