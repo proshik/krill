@@ -121,6 +121,9 @@ func (s *Service) migrateLocked(ctx context.Context, id int64, target string, de
 		return err
 	}
 
+	if err := s.guardPanelInstance(ctx, inst, "migrate"); err != nil {
+		return err
+	}
 	feed := InstanceFeedID(id)
 	var out interface{ Write([]byte) (int, error) } = nopWriter{}
 	if s.hub != nil {
@@ -167,6 +170,9 @@ func (s *Service) migrateLocked(ctx context.Context, id int64, target string, de
 		}
 	}
 	srcNode, ok := nodeID(srcHostname)
+	if inst.PinnedNodeID != "" {
+		srcNode, ok = inst.PinnedNodeID, srcHostname == inst.NodeHostname
+	}
 	if !ok {
 		err := fmt.Errorf("%w: source %q", ErrNodeNotFound, srcHostname)
 		fmt.Fprintf(out, "❌ %v\n", err)
@@ -220,7 +226,15 @@ func (s *Service) migrateLocked(ctx context.Context, id int64, target string, de
 			return recover("stop service", err)
 		}
 		if err := s.waitServiceRunning(ctx, inst.AppName, 0, migrateQuiesceTimeout); err != nil {
+			if inst.AssignmentRecorded {
+				statusCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				return errors.Join(fmt.Errorf("database quiescence not confirmed: %w", err), s.store.SetInstanceStatus(statusCtx, id, "error"))
+			}
 			return recover("wait for stop", err)
+		}
+		if err := s.verifyAssignedNode(ctx, inst); err != nil {
+			return recover("verify source after stop", err)
 		}
 	}
 
@@ -309,8 +323,12 @@ func (s *Service) revertToSource(ctx context.Context, id int64, inst Instance, o
 func (s *Service) waitServiceRunning(ctx context.Context, name string, want int, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
-		st, err := s.engine.ServiceState(ctx, name)
-		if err == nil {
+		if engine, ok := s.engine.(docker.DBInstanceEngine); ok && want == 0 {
+			r, err := engine.InspectDBInstance(ctx, name, "")
+			if err == nil && r.ServiceID != "" && r.Replicated && r.Desired == 0 && r.Active == 0 {
+				return nil
+			}
+		} else if st, err := s.engine.ServiceState(ctx, name); err == nil {
 			if want == 0 && (!st.Found || st.Running == 0) {
 				return nil
 			}

@@ -26,6 +26,28 @@ managed engines are now **driver-based**. Per-engine knowledge (image/spec/args/
 
 On resource lists, database, bucket and server pages, `usedByAppURL` points members to the app itself and editors to its Variables tab. Database and bucket creation without a suitable instance leads to server creation instead of an empty required selector. Backup status stays visible to members but only admins and owners get the `#backups` section and links. Successful backup actions return to that section on the source resource, using the checked tenant chain rather than a Referer.
 
+### Agent instance lifecycle
+
+The [stock instance surface](agent-api/data.md) separates membership-scoped inventory
+from operator placement, diagnostics and changes. Instance queries check the organization;
+consumer queries separately check the resource and application chains. `000071` adds an
+immutable recorded Swarm assignment and operation receipts without modifying legacy instance
+rows. Only API-created internal instances with supported images can be acted on through
+this surface. The service spec uses `node.id` instead of accepting a same-name replacement.
+The named local volume is labeled on first initialization; verify the same node and volume
+before allowing an existing instance to run. Never create a replacement for a missing
+initialized volume. Silo uses StopFirst without flock, like the existing driver.
+
+The bounded operation shares `DBInstanceDeploy` and `DBInstance` with panel deploy and
+migration guards. Write the operation receipt before external apply. Recheck the live PAT
+and expiry after waits and before apply; hold the stock writer fence through runtime work.
+Start/Stop use Docker's service version for a replicas-only update; a global or changed
+service is not removed or recreated. Stop observes actual task states, including tasks
+with desired shutdown. Deploy checks a new task against its baseline. A continued
+association is not a health probe. A restart leaves an unverified accepted operation
+`unknown`; reading or replaying a receipt never triggers another apply. The guarantee is
+for one stock writer. An older binary does not enforce the new receipt or pin checks.
+
 ### Agent diagnostics and unlink
 
 The [stock API](agent-api/data.md) exposes logical DBs by environment and bindings by

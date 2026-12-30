@@ -28,4 +28,33 @@ For a new connection see [provisioning](provision.md).
   or lost response, inspect again and obtain fresh approval, never retry or rebind by name.
   On 403 check current privileges. On ingress refusal stop; do not bypass restrictions.
 
+## Database instance procedure (stock only)
+
+- Read org instances with `krill_list_db_instances` (optional `after_id`) and
+  `krill_get_db_instance` (`id`); CLI `db-instances [AFTER_ID]` and `db-instance ID`.
+  A consumer is a known saved relationship, not a health or connection probe. The server
+  ID is distinct from a logical DB ID. Do not request credentials, SQL or raw logs.
+- Exact placement, diagnostics and writes require `operator`, live org admin/owner and
+  live instance admin (old and new tokens alike). `write` and `provision` do not suffice.
+  Read `krill_db_instance_placement` and `krill_db_instance_diagnostics` (CLI
+  `db-instance-placement ID` and `db-instance-diagnostics ID`) before acting.
+- **Create separately** with `krill_create_db_instance` / `create-db-instance` (JSON stdin).
+  After explicit approval send `name`, `engine`, `version`, `placement` (`manager` or
+  `node` with `node_id`), `confirm:true`. Supported pairs: postgres 17, redis 7 or 7-alpine,
+  valkey 8.1.4, dragonfly v1.29.0, minio RELEASE.2026-10-26T00-00-00Z (Silo). Do not
+  include credentials, ports or arbitrary images. The server generates credentials;
+  creating the record does not Deploy. Do not reuse a name for a different configuration.
+- For Deploy, Start or Stop, explain the impact and get explicit approval for the exact
+  org, instance and action. Send `confirm:true`, `expected_revision` from diagnostics,
+  and a new lowercase UUID `request_id` to `krill_deploy_db_instance`,
+  `krill_start_db_instance` or `krill_stop_db_instance` (also `id`). CLI:
+  `deploy-db-instance ID`, `start-db-instance ID`, `stop-db-instance ID`, JSON stdin.
+  Start/Stop do not rebuild or delete anything. Never bypass a refusal for custom,
+  public, unverified legacy, moved or concurrently changing instances.
+- `accepted` is not ready. Check `krill_db_instance_operation` (`id`, `request_id`) or
+  `db-instance-operation ID REQUEST_ID`, then current diagnostics. `succeeded` is Swarm
+  convergence, not an application readiness probe. On a lost or unknown result do not
+  automatically retry; inspect, then ask for fresh approval before a new attempt. Stop
+  on insufficient access, conflict or ingress lock; never use fixed/return-only as a bypass.
+
 [Context, approval and secret handling](../SKILL.md#four-rules)

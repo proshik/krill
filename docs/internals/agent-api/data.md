@@ -6,7 +6,16 @@ Instances belong to an organization. Logical databases and buckets belong to env
 
 | Action | Panel | REST | MCP | CLI | Access | Modes | Boundary |
 |---|---|---|---|---|---|---|---|
-| DB servers, status, logs, create, deploy, start, stop | `GET O/db-servers`, `GET O/db-servers/{instID}`, `GET O/db-servers/{instID}/status`, `GET O/db-servers/{instID}/logs`, `GET O/db-servers/{instID}/deploy-logs`, `POST O/db-servers`, `POST O/db-servers/{instID}/deploy`, `POST O/db-servers/{instID}/start`, `POST O/db-servers/{instID}/stop` | — | — | — | — | S | Gap [KRL-076] (db_instances): app logs do not include DB services. |
+| List DB instances | `GET O/db-servers` | `GET /db-instances` | `krill_list_db_instances` | `db-instances` | read | S | Covered: organization-scoped page of 100, no hostnames or credentials. |
+| Inspect instance and consumers | `GET O/db-servers/{instID}` | `GET /db-instances/{resourceID}` | `krill_get_db_instance` | `db-instance` | read | S | Covered: coarse state and placement; known same-organization dependencies. |
+| Inspect placement | `GET O/db-servers/{instID}` | `GET /db-instances/{resourceID}/placement` | `krill_db_instance_placement` | `db-instance-placement` | operator | S | Covered: selected and observed nodes only, no addresses or cluster inventory. |
+| Inspect instance diagnostics | `GET O/db-servers/{instID}/status` | `GET /db-instances/{resourceID}/diagnostics` | `krill_db_instance_diagnostics` | `db-instance-diagnostics` | operator | S | Covered: bounded Swarm observation, revision and latest receipt; no SQL, DSN or raw output. |
+| Create internal instance | `POST O/db-servers` | `POST /db-instances` | `krill_create_db_instance` | `create-db-instance` | operator | S | Covered: record only; server-generated credentials, no ports, exact replay by name. |
+| Deploy DB instance | `POST O/db-servers/{instID}/deploy` | `POST /db-instances/{resourceID}/deploy` | `krill_deploy_db_instance` | `deploy-db-instance` | operator | S | Covered: confirm current revision; verified internal image, pin and volume. |
+| Start DB instance | `POST O/db-servers/{instID}/start` | `POST /db-instances/{resourceID}/start` | `krill_start_db_instance` | `start-db-instance` | operator | S | Covered: scale existing verified service to one. |
+| Stop DB instance | `POST O/db-servers/{instID}/stop` | `POST /db-instances/{resourceID}/stop` | `krill_stop_db_instance` | `stop-db-instance` | operator | S | Covered: scale to zero; verify actual task termination. |
+| Read instance operation | — | `GET /db-instances/{resourceID}/operations/{requestID}` | `krill_db_instance_operation` | `db-instance-operation` | operator | S | Exception: API receipt has no legacy panel equivalent; never an automatic retry. |
+| Stream instance logs | `GET O/db-servers/{instID}/logs`, `GET O/db-servers/{instID}/deploy-logs` | — | — | — | — | S | Exception: raw service logs and deploy output are panel-only. |
 | Change DB image or external ports | `POST O/db-servers/{instID}/version`, `POST O/db-servers/{instID}/external-port` | — | — | — | — | S | Gap [KRL-077] (db_settings): may redeploy or expose data. |
 | Move DB and volume | `POST O/db-servers/{instID}/node` | — | — | — | — | S | Gap [KRL-078] (db_move): no source destruction. |
 | List logical databases | `GET E/databases` | `GET /environments/{project}/{env}/databases` | `krill_list_databases` | `databases` | read | S | Covered: includes unlinked databases, servers and consumers, not credentials. |
