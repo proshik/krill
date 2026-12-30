@@ -20,6 +20,32 @@ WHERE p.organization_id = @org_id AND
      (NOT @by_id::boolean AND p.name = @project_name AND e.name = @env_name AND a.name = @app_name))
 ORDER BY a.id LIMIT 2;
 
+-- name: AutoDeployTargets :many
+WITH grant_check AS MATERIALIZED (
+    SELECT (@read_token_id::bigint = 0 OR EXISTS (
+        SELECT 1 FROM api_tokens t JOIN members m ON m.user_id = t.user_id AND m.organization_id = t.org_id
+        WHERE t.id = @read_token_id AND t.user_id = @read_user_id::bigint AND t.org_id = @org_id
+          AND t.level = @read_level::text AND m.role IN ('member', 'admin', 'owner')
+          AND (t.expires_at IS NULL OR t.expires_at > clock_timestamp())
+    ))::boolean AS allowed
+)
+SELECT g.allowed, COALESCE(target.id, 0)::bigint AS id, COALESCE(target.source_type, '')::text AS source_type,
+       COALESCE(target.auto_deploy, false)::boolean AS auto_deploy,
+       COALESCE(target.credential_configured, false)::boolean AS credential_configured,
+       COALESCE(target.version, '')::text AS version
+FROM grant_check g
+LEFT JOIN LATERAL (
+    SELECT a.id, a.source_type, a.auto_deploy, (a.webhook_secret <> '') AS credential_configured,
+           json_build_array(a.id, a.xmin::text, extract(epoch from a.updated_at))::text AS version
+    FROM projects p JOIN environments e ON e.project_id = p.id
+    JOIN applications a ON a.environment_id = e.id
+    WHERE g.allowed AND p.organization_id = @org_id AND
+        ((@by_id::boolean AND a.id = @app_id) OR
+         (NOT @by_id::boolean AND p.name = @project_name AND e.name = @env_name AND a.name = @app_name))
+    ORDER BY a.id LIMIT 2
+) target ON true
+ORDER BY target.id;
+
 -- name: SourceRowVersion :one
 SELECT json_build_array(id, xmin::text, extract(epoch from updated_at))::text AS version
 FROM applications WHERE id = $1;

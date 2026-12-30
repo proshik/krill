@@ -92,6 +92,91 @@ func (q *Queries) ApplicationsByExactPath(ctx context.Context, arg ApplicationsB
 	return items, nil
 }
 
+const autoDeployTargets = `-- name: AutoDeployTargets :many
+WITH grant_check AS MATERIALIZED (
+    SELECT ($7::bigint = 0 OR EXISTS (
+        SELECT 1 FROM api_tokens t JOIN members m ON m.user_id = t.user_id AND m.organization_id = t.org_id
+        WHERE t.id = $7 AND t.user_id = $8::bigint AND t.org_id = $1
+          AND t.level = $9::text AND m.role IN ('member', 'admin', 'owner')
+          AND (t.expires_at IS NULL OR t.expires_at > clock_timestamp())
+    ))::boolean AS allowed
+)
+SELECT g.allowed, COALESCE(target.id, 0)::bigint AS id, COALESCE(target.source_type, '')::text AS source_type,
+       COALESCE(target.auto_deploy, false)::boolean AS auto_deploy,
+       COALESCE(target.credential_configured, false)::boolean AS credential_configured,
+       COALESCE(target.version, '')::text AS version
+FROM grant_check g
+LEFT JOIN LATERAL (
+    SELECT a.id, a.source_type, a.auto_deploy, (a.webhook_secret <> '') AS credential_configured,
+           json_build_array(a.id, a.xmin::text, extract(epoch from a.updated_at))::text AS version
+    FROM projects p JOIN environments e ON e.project_id = p.id
+    JOIN applications a ON a.environment_id = e.id
+    WHERE g.allowed AND p.organization_id = $1 AND
+        (($2::boolean AND a.id = $3) OR
+         (NOT $2::boolean AND p.name = $4 AND e.name = $5 AND a.name = $6))
+    ORDER BY a.id LIMIT 2
+) target ON true
+ORDER BY target.id
+`
+
+type AutoDeployTargetsParams struct {
+	OrgID       int64  `json:"org_id"`
+	ByID        bool   `json:"by_id"`
+	AppID       int64  `json:"app_id"`
+	ProjectName string `json:"project_name"`
+	EnvName     string `json:"env_name"`
+	AppName     string `json:"app_name"`
+	ReadTokenID int64  `json:"read_token_id"`
+	ReadUserID  int64  `json:"read_user_id"`
+	ReadLevel   string `json:"read_level"`
+}
+
+type AutoDeployTargetsRow struct {
+	Allowed              bool   `json:"allowed"`
+	ID                   int64  `json:"id"`
+	SourceType           string `json:"source_type"`
+	AutoDeploy           bool   `json:"auto_deploy"`
+	CredentialConfigured bool   `json:"credential_configured"`
+	Version              string `json:"version"`
+}
+
+func (q *Queries) AutoDeployTargets(ctx context.Context, arg AutoDeployTargetsParams) ([]AutoDeployTargetsRow, error) {
+	rows, err := q.db.Query(ctx, autoDeployTargets,
+		arg.OrgID,
+		arg.ByID,
+		arg.AppID,
+		arg.ProjectName,
+		arg.EnvName,
+		arg.AppName,
+		arg.ReadTokenID,
+		arg.ReadUserID,
+		arg.ReadLevel,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AutoDeployTargetsRow
+	for rows.Next() {
+		var i AutoDeployTargetsRow
+		if err := rows.Scan(
+			&i.Allowed,
+			&i.ID,
+			&i.SourceType,
+			&i.AutoDeploy,
+			&i.CredentialConfigured,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countApplicationsByProject = `-- name: CountApplicationsByProject :one
 SELECT count(*) FROM applications a
 JOIN environments e ON e.id = a.environment_id

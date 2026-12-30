@@ -204,9 +204,35 @@ The [installed service](operations.md#release-image-and-installer) runs with `Pr
 
 ## GitHub auto-deploy
 
-*(Phase 6)*
+Auto-deploy is opt-in per app (`applications.auto_deploy`, default false). One `webhook_secret` is
+kept across disable → enable. Dockerfile apps accept `POST /webhooks/github/{appID}` with
+`X-Hub-Signature-256` over the original body (limit 5 MiB). After signature verification, ping,
+unknown events, deleted branches and refs other than the configured branch are acknowledged
+without a job. Image apps accept `POST /webhooks/deploy/{appID}` with an `Authorization: Bearer`
+header; a bare header value is rejected and `?token=` is ignored. The optional `?tag=` travels
+with the admitted job; a refusal cannot retag the app. Both endpoints are public, outside
+cookie/PAT authentication: wrong application/type, disabled hooks and invalid credentials
+produce 404. A malformed authenticated push or invalid tag produces 400. An admitted job
+returns 202, not convergence. Admission refusal, including a snapshot invalidated after
+initial authentication, returns 503 with `Retry-After: 30`.
 
-per-app, opt-in (`applications.auto_deploy`, default false; migration 000026), **webhook + PAT** (no OAuth/GitHub App). One per-app secret (`webhook_secret`, `secret.Enc`) serves both mechanisms; kept across disable→enable. Two PUBLIC endpoints registered before the `RequireAuth` group (auth is the secret, not a cookie; `csrfGuard` exempts the `/webhooks/` prefix): **Dockerfile/git apps** → `POST /webhooks/github/{appID}` verifies HMAC `X-Hub-Signature-256` (`webhook.VerifyHMAC`, constant-time), matches `ref` to `git_branch`, then `deployer.Enqueue(appID,"webhook")` → build+deploy (`ping`/unknown event/non-matching branch → 200 no-op; **bad sig → 404**, same as unknown/disabled/wrong source_type → so the endpoint never leaks which app IDs have auto-deploy enabled). **Image apps** → `POST /webhooks/deploy/{appID}` checks the secret from the `Authorization: Bearer` header only — `?token=` is not read (constant-time, empty stored secret rejected explicitly; bad token → 404); when the deploy cannot be queued (a deploy of that app is already in flight, or the organization is at `KRILL_MAX_BUILDS_PER_ORG`) both webhook endpoints answer **503 with `Retry-After`** instead of a silent 202, optional `?tag=` (`webhook.ValidTag` → `UpdateApplicationImage`), then re-pull+deploy; the CI calls it after `docker push`. Both endpoints answer **503 + `Retry-After: 30`** when the deployer refuses the deploy (already in flight for the app, the per-org `KRILL_MAX_BUILDS_PER_ORG` cap, a full queue) instead of acknowledging a deploy that never happened; A `?tag=` travels with the deploy job (`Deployer.EnqueueImage`, see [Deploy jobs carry their tag](#deploy-jobs-carry-their-tag)), so a refused deploy never touches the app's tag. The pure helper package is `internal/webhook` (`VerifyHMAC`/`ParsePushEvent`/`NewSecret`/`ConstantTimeEqual`/`ValidTag`, no GitHub SDK). Admin handlers `enableAutoDeploy`/`disableAutoDeploy`/`regenerateWebhookSecret` (admin-gated, tenant-chain) + the Settings → Auto-deploy section (`?tab=settings#s-auto`) (URL + masked secret reveal/copy + Regenerate, admin-only; webhook URL built from `Config.BaseURL()` ← `KRILL_PUBLIC_URL` or `KRILL_HOST`+scheme).
+`internal/api/autodeploy.go` owns conditional settings writes. Stock agent status requires live
+membership; toggles require `operator` plus live org admin/owner and instance admin. The panel
+uses cookie authentication, CSRF and the same tenant chain, with no bearer requirement.
+Panel toggles are admin/owner; credential writes require a live org **owner** on both surfaces
+(the protected REST path still requires operator). HTTPS and storage encryption are mandatory
+for credential writes. The saved credential is never displayed, returned or logged. Installation
+and replacement require the hook to be off, reject the same value and do not enable the hook.
+Disable works even if the old value is unreadable; enabling requires a nonempty readable
+credential. Working legacy values are not rewritten.
+
+Settings writes hold `Deployer.WithSourceAdmission` across the transaction under the stock
+ingress fence, rechecking the app chain, grant and revision. The deployer also checks enabled,
+source coordinates and the credential under the admission mutex. A change that wins first
+refuses a stale delivery; a job that wins first stays admitted. Disable is not Stop, and
+re-enabling the same value is not a replay barrier. The row revision is conservative: unrelated
+application edits can require a new confirmation. See the [auto-deploy guide](../guides/agent-api/apps.md#auto-deploy)
+for the protected workflow. Krill does not configure GitHub or CI.
 
 **Same-tag re-pull fix:** `Engine.ResolveDigest` (registry `DistributionInspect`, no pull) pins image apps to `repo@sha256:…` in the deployer so a redeploy of an unchanged tag (`:latest`) actually pulls the new image (best-effort: `slog.Warn` + plain-tag fallback on error). Deferred: OAuth/GitHub App, repo/branch picker, auto-creating the webhook in GitHub, native GHCR `registry_package`, coalescing rapid pushes. See `docs/superpowers/specs/2026-06-20-krill-phase6-github-autodeploy-design.md`.
 

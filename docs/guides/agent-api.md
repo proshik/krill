@@ -413,13 +413,17 @@ under the earlier piece's time. Shorter lines are not affected. A fix is planned
 
 ## Webhooks
 
-Separately from the API, each app can opt into **auto-deploy** in its **Settings** tab, **Auto-deploy**:
+Each app can opt in under **Settings → Auto-deploy**. The panel shows the hook URL, not the
+credential. An organization owner generates it in a password manager, enters it through the
+protected form or manual [CLI workflow](agent-api/apps.md#auto-deploy), and shares it directly
+with the intended recipient. Krill does not send it to GitHub or CI.
 
-- **Dockerfile apps:** add the shown URL and secret as a GitHub webhook for `push` events. A push
-  to the configured branch builds and deploys; the signature (`X-Hub-Signature-256`) is
-  verified.
-- **Image apps:** call the deploy hook from CI after `docker push`, with the secret as a bearer
-  token and an optional `?tag=`.
+- **Dockerfile apps:** add the URL as a GitHub webhook for `push` events, with JSON content and
+  the same credential as the GitHub webhook secret. A push to the configured branch builds and
+  deploys; Krill verifies `X-Hub-Signature-256`.
+- **Image apps:** call the deploy hook from CI after `docker push`, with the credential in the
+  `Authorization: Bearer` header and an optional `?tag=`. A bare Authorization value and `?token=`
+  are not accepted. Do not pass the credential on a command line or include it in a log.
 
 When a deploy can't be queued — one is already running for that app, or the organization is at
 `KRILL_MAX_BUILDS_PER_ORG` — both endpoints answer `503` with `Retry-After`. GitHub does not

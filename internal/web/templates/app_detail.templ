@@ -59,9 +59,12 @@ type AppCtx struct {
 	BucketLinks []BucketLinkView
 	EnvBuckets  []db.ListS3BucketsByEnvironmentRow // buckets of this environment (bucket link options)
 
-	AutoDeploy    bool
-	WebhookSecret string // decrypted; set for admins only
-	WebhookURL    string // full external webhook/deploy-hook URL
+	AutoDeploy            bool
+	AutoDeployConfigured  bool
+	AutoDeployProtected   bool
+	AutoDeployKind        string
+	AutoDeployRevision    string
+	WebhookURL            string
 
 	MetricsEnabled         bool
 	MetricsTokenEnv        string

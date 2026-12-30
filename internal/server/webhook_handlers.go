@@ -87,7 +87,7 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.GitBranch == "" || ev.Deleted || ev.Branch() != a.GitBranch {
-		logFrom(r).Info("github webhook skipped", "app_id", a.ID, "ref", ev.Ref, "want_branch", a.GitBranch)
+		logFrom(r).Info("github webhook skipped", "app_id", a.ID)
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -100,64 +100,16 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-// enableAutoDeploy turns on auto-deploy, generating a secret if none exists.
 func (s *Server) enableAutoDeploy(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadAppCtx(w, r)
-	if !ok {
-		return
-	}
-	if c.App.WebhookSecret == "" {
-		if err := s.q.SetApplicationWebhookSecret(r.Context(), db.SetApplicationWebhookSecretParams{
-			ID: c.App.ID, WebhookSecret: secret.Enc(webhook.NewSecret()),
-		}); err != nil {
-			logFrom(r).Error("enableAutoDeploy: set secret failed", "err", err, "app_id", c.App.ID)
-			s.flashErrT(w, r, "flash.err.autodeploy")
-			return
-		}
-	}
-	if err := s.q.SetApplicationAutoDeploy(r.Context(), db.SetApplicationAutoDeployParams{ID: c.App.ID, AutoDeploy: true}); err != nil {
-		logFrom(r).Error("enableAutoDeploy: enable failed", "err", err, "app_id", c.App.ID)
-		s.flashErrT(w, r, "flash.err.autodeploy")
-		return
-	}
-	logFrom(r).Info("auto-deploy enabled", "app_id", c.App.ID)
-	s.flashOK(w, r, "flash.ok.autodeploy_enabled")
-	http.Redirect(w, r, appURL(c)+"?tab=settings#s-auto", http.StatusSeeOther)
+	s.panelAutoDeploy(w, r, true, false)
 }
 
-// disableAutoDeploy turns off the toggle; the secret is kept (the endpoint 404s
-// while disabled, so an inert secret is harmless and avoids re-config on re-enable).
 func (s *Server) disableAutoDeploy(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadAppCtx(w, r)
-	if !ok {
-		return
-	}
-	if err := s.q.SetApplicationAutoDeploy(r.Context(), db.SetApplicationAutoDeployParams{ID: c.App.ID, AutoDeploy: false}); err != nil {
-		logFrom(r).Error("disableAutoDeploy failed", "err", err, "app_id", c.App.ID)
-		s.flashErrT(w, r, "flash.err.autodeploy")
-		return
-	}
-	logFrom(r).Info("auto-deploy disabled", "app_id", c.App.ID)
-	s.flashOK(w, r, "flash.ok.autodeploy_disabled")
-	http.Redirect(w, r, appURL(c)+"?tab=settings#s-auto", http.StatusSeeOther)
+	s.panelAutoDeploy(w, r, false, false)
 }
 
-// regenerateWebhookSecret rotates the secret (the user must update GitHub).
 func (s *Server) regenerateWebhookSecret(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadAppCtx(w, r)
-	if !ok {
-		return
-	}
-	if err := s.q.SetApplicationWebhookSecret(r.Context(), db.SetApplicationWebhookSecretParams{
-		ID: c.App.ID, WebhookSecret: secret.Enc(webhook.NewSecret()),
-	}); err != nil {
-		logFrom(r).Error("regenerateWebhookSecret failed", "err", err, "app_id", c.App.ID)
-		s.flashErrT(w, r, "flash.err.autodeploy")
-		return
-	}
-	logFrom(r).Info("webhook secret regenerated", "app_id", c.App.ID)
-	s.flashOK(w, r, "flash.ok.autodeploy_regenerated")
-	http.Redirect(w, r, appURL(c)+"?tab=settings#s-auto", http.StatusSeeOther)
+	s.panelAutoDeploy(w, r, false, true)
 }
 
 // deployHook handles generic CI deploy hooks for image apps.
@@ -170,7 +122,7 @@ func (s *Server) deployHook(w http.ResponseWriter, r *http.Request) {
 	// query parameter is deliberately never read: query strings are recorded
 	// verbatim by reverse-proxy access logs and browser history, which would
 	// leak the secret to places nobody treats as secret.
-	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	tok, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	want, derr := secret.Dec(a.WebhookSecret)
 	if derr != nil {
 		logFrom(r).Error("deploy hook: stored secret undecryptable", "err", derr, "app_id", a.ID)
@@ -178,7 +130,7 @@ func (s *Server) deployHook(w http.ResponseWriter, r *http.Request) {
 	// An empty stored secret must never authenticate: ConstantTimeEqual("","")
 	// is true, so guard it explicitly (defence in depth — enableAutoDeploy always
 	// sets a secret, but a future path must not open a bypass).
-	if want == "" || !webhook.ConstantTimeEqual(tok, want) {
+	if !bearer || want == "" || !webhook.ConstantTimeEqual(tok, want) {
 		logFrom(r).Warn("deploy hook token mismatch", "app_id", a.ID)
 		// 404 (not 401) so a bad token is indistinguishable from an
 		// unknown/disabled app (see githubWebhook).

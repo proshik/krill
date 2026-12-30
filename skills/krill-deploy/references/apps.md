@@ -8,7 +8,32 @@ For a saved source, follow [deploy and verify](../SKILL.md#deploy-and-verify).
 Changing a tag is not editing a Git source. If the reply is lost, inspect the
 history before deciding what happened. Do not submit another build to find out.
 
+## Auto-deploy
+
+Use `krill_app_autodeploy` / `krill-cli autodeploy APP` in stock Krill. A read token
+with live organization membership is enough. The result contains `app_id`, `kind`,
+`enabled`, `credential_configured` and `revision`; it is not proof of webhook delivery.
+
+For `krill_set_app_autodeploy` / `krill-cli set-autodeploy APP`, get approval for the
+exact instance, application, `kind` and desired `enabled` value first. Include the
+fresh `expected_revision` and `confirm:true` (plus `app` for MCP). Only an operator
+token with live organization admin/owner and instance admin can write. Existing
+write/provision tokens cannot. A conflict requires a fresh read and confirmation,
+not an automatic retry. Disabling does not cancel queued jobs.
+
+Do not ask the user to provide a credential in chat, command arguments or tool
+input. For first setup or replacement, direct an organization owner to the
+protected panel on HTTPS or, with an operator token, to run
+`krill-cli --context NAME set-autodeploy-secret APP` personally in a trusted,
+unrecorded terminal. Do not run that command on their behalf. The hook must be
+off, storage encryption must be on, and transfer to the intended recipient must
+be prepared outside the agent. Krill does not publish to GitHub or CI. On an
+uncertain outcome (including exit 4), re-read, do not resubmit, and leave the hook
+off until the owner verifies setup. Never send the public hook as a credential
+probe: a valid request may deploy.
+
 ## Create a Git app or change a saved source
+
 
 Use stock Krill. `krill_app_source` (`source APP`) needs a read token with live
 membership. `krill_create_git_app` (`create-git-app ENV_ID`) and

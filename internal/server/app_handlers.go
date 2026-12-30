@@ -599,15 +599,18 @@ func (s *Server) fillAppSettings(w http.ResponseWriter, r *http.Request, c *temp
 		} else {
 			c.BuildSecretsPlain = plain
 		}
-		if ws, derr := secret.Dec(c.App.WebhookSecret); derr != nil {
-			logFrom(r).Error("appDetail: webhook secret undecryptable", "err", derr, "app_id", c.App.ID)
-		} else {
-			c.WebhookSecret = ws
-		}
 	}
-	c.AutoDeploy = c.App.AutoDeploy
+	if state, err := api.PanelAutoDeploy(ctx, s.q, c.Org.ID, c.App.ID); err != nil {
+		logFrom(r).Error("appDetail: read auto-deploy state", "app_id", c.App.ID)
+	} else {
+		c.AutoDeploy = state.Enabled
+		c.AutoDeployConfigured = state.CredentialConfigured
+		c.AutoDeployKind = state.Kind
+		c.AutoDeployRevision = state.Revision
+	}
+	c.AutoDeployProtected = api.AutoDeployProtected(r.TLS != nil || s.secureViaGateway(r)) == nil
 	endpoint := "/webhooks/github/"
-	if c.App.SourceType == "image" {
+	if c.AutoDeployKind == "ci_deploy_hook" {
 		endpoint = "/webhooks/deploy/"
 	}
 	c.WebhookURL = s.shownBaseURL(r) + endpoint + strconv.FormatInt(c.App.ID, 10)
