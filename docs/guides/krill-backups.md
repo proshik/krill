@@ -41,10 +41,17 @@ bucket or prefix for each Krill installation**: retention deletes old objects un
 and two installations sharing one would prune each other's backups. Objects land under
 `<prefix>/krill-state/` (scheduled) and `<prefix>/krill-state/pre-update/` (before updates).
 
-Saving checks the storage with a `HeadBucket` call and refuses to save if it fails, so a wrong
-bucket shows up now rather than at the first scheduled run. An empty secret-key field keeps the
-stored key only while the endpoint keeps the same scheme, host and port; otherwise Krill asks for
-the key again so a stored credential never goes to another host.
+Review the normalized endpoint, bucket, region, prefix, public age recipient and
+policy in the form, then confirm that exact revision. A stale tab must reload
+before applying. Enter replacement keys only in the confirmation form; it
+never fills in a saved key. Changing the S3 target requires a new access key
+and secret key; changing the recipient requires a different bucket or prefix.
+A new secret requires `KRILL_SECRET_KEY` and successful encryption. A destination
+or key change checks `HeadBucket` at the confirmed origin and is refused if it
+fails. With an empty endpoint, enter the AWS region explicitly; an ambient AWS
+endpoint override is not accepted for that form. Confirm the actual endpoint
+and provide new keys instead of letting a saved pair move to a different origin.
+For a protected terminal alternative see the [Agent API backup guide](agent-api/backups.md).
 
 All S3 traffic goes through the same egress guard as other storage. A private endpoint (an
 address on your own network) needs `KRILL_ALLOW_PRIVATE_EGRESS=true`; see

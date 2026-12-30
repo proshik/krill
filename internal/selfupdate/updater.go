@@ -146,6 +146,7 @@ type Updater struct {
 	mu        sync.Mutex
 	status    Status
 	claimed   bool // a Start/Rollback passed the job-active check and owns the job slot
+	stateWork bool
 	last      *Result
 	prevCache prevVersionCache
 	wg        sync.WaitGroup
@@ -251,14 +252,34 @@ func (u *Updater) LastResult() (Result, bool) {
 // about to be replaced). Holding the slot through the remaining refusal
 // checks — instead of flipping the phase early — keeps Status from showing a
 // job that is then refused.
-func (u *Updater) claim() bool {
+func (u *Updater) claim() bool { return u.claimJob() == nil }
+
+func (u *Updater) claimJob() error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.claimed || u.status.Phase.Active() {
-		return false
+		return ErrJobRunning
+	}
+	if u.stateWork {
+		return &BusyError{Reason: "state_backup"}
 	}
 	u.claimed = true
-	return true
+	return nil
+}
+
+// ReserveStateBackup shares admission with install/rollback before a phase is visible.
+func (u *Updater) ReserveStateBackup() (func(), bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.claimed || u.stateWork || u.status.Phase.Active() || updatePending(u.runDir) {
+		return nil, false
+	}
+	u.stateWork = true
+	return func() {
+		u.mu.Lock()
+		u.stateWork = false
+		u.mu.Unlock()
+	}, true
 }
 
 func (u *Updater) release() {
@@ -323,8 +344,8 @@ func (u *Updater) begin(ctx context.Context, op Operation, admit Admission) erro
 	if ok, reason := u.Supported(); !ok {
 		return fmt.Errorf("%w: %s", ErrUnsupported, reason)
 	}
-	if !u.claim() {
-		return ErrJobRunning
+	if err := u.claimJob(); err != nil {
+		return err
 	}
 	lock, err := lockHostUpdates(u.runDir)
 	if err != nil {

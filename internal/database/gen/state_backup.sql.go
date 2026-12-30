@@ -67,6 +67,47 @@ func (q *Queries) GetStateBackupSettings(ctx context.Context) (StateBackupSettin
 	return i, err
 }
 
+const getVersionedStateBackupSettings = `-- name: GetVersionedStateBackupSettings :one
+SELECT id, enabled, endpoint, bucket, region, access_key, secret_key, prefix, recipient, schedule, retention, updated_at, xmin::text::bigint AS revision FROM state_backup_settings WHERE id = 1
+`
+
+type GetVersionedStateBackupSettingsRow struct {
+	ID        int16     `json:"id"`
+	Enabled   bool      `json:"enabled"`
+	Endpoint  string    `json:"endpoint"`
+	Bucket    string    `json:"bucket"`
+	Region    string    `json:"region"`
+	AccessKey string    `json:"access_key"`
+	SecretKey string    `json:"secret_key"`
+	Prefix    string    `json:"prefix"`
+	Recipient string    `json:"recipient"`
+	Schedule  string    `json:"schedule"`
+	Retention int32     `json:"retention"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Revision  int64     `json:"revision"`
+}
+
+func (q *Queries) GetVersionedStateBackupSettings(ctx context.Context) (GetVersionedStateBackupSettingsRow, error) {
+	row := q.db.QueryRow(ctx, getVersionedStateBackupSettings)
+	var i GetVersionedStateBackupSettingsRow
+	err := row.Scan(
+		&i.ID,
+		&i.Enabled,
+		&i.Endpoint,
+		&i.Bucket,
+		&i.Region,
+		&i.AccessKey,
+		&i.SecretKey,
+		&i.Prefix,
+		&i.Recipient,
+		&i.Schedule,
+		&i.Retention,
+		&i.UpdatedAt,
+		&i.Revision,
+	)
+	return i, err
+}
+
 const insertStateBackupRun = `-- name: InsertStateBackupRun :exec
 INSERT INTO state_backup_runs (trigger, status, object_key, size_bytes, from_version, to_version, error, started_at, finished_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -97,6 +138,42 @@ func (q *Queries) InsertStateBackupRun(ctx context.Context, arg InsertStateBacku
 		arg.FinishedAt,
 	)
 	return err
+}
+
+const insertStateBackupSettingsIfAbsent = `-- name: InsertStateBackupSettingsIfAbsent :execrows
+INSERT INTO state_backup_settings (id, endpoint, bucket, region, access_key, secret_key, prefix, recipient, schedule, retention)
+VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (id) DO NOTHING
+`
+
+type InsertStateBackupSettingsIfAbsentParams struct {
+	Endpoint  string `json:"endpoint"`
+	Bucket    string `json:"bucket"`
+	Region    string `json:"region"`
+	AccessKey string `json:"access_key"`
+	SecretKey string `json:"secret_key"`
+	Prefix    string `json:"prefix"`
+	Recipient string `json:"recipient"`
+	Schedule  string `json:"schedule"`
+	Retention int32  `json:"retention"`
+}
+
+func (q *Queries) InsertStateBackupSettingsIfAbsent(ctx context.Context, arg InsertStateBackupSettingsIfAbsentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertStateBackupSettingsIfAbsent,
+		arg.Endpoint,
+		arg.Bucket,
+		arg.Region,
+		arg.AccessKey,
+		arg.SecretKey,
+		arg.Prefix,
+		arg.Recipient,
+		arg.Schedule,
+		arg.Retention,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const lastSuccessfulStateBackupRun = `-- name: LastSuccessfulStateBackupRun :one
@@ -231,6 +308,83 @@ UPDATE state_backup_settings SET enabled = $1, updated_at = now() WHERE id = 1
 
 func (q *Queries) SetStateBackupEnabled(ctx context.Context, enabled bool) (int64, error) {
 	result, err := q.db.Exec(ctx, setStateBackupEnabled, enabled)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setStateBackupEnabledAt = `-- name: SetStateBackupEnabledAt :execrows
+UPDATE state_backup_settings SET enabled = $1, updated_at = now()
+WHERE id = 1 AND xmin::text::bigint = $2::bigint
+`
+
+type SetStateBackupEnabledAtParams struct {
+	Enabled  bool  `json:"enabled"`
+	Revision int64 `json:"revision"`
+}
+
+func (q *Queries) SetStateBackupEnabledAt(ctx context.Context, arg SetStateBackupEnabledAtParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setStateBackupEnabledAt, arg.Enabled, arg.Revision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setStateBackupPolicyAt = `-- name: SetStateBackupPolicyAt :execrows
+UPDATE state_backup_settings SET schedule = $1, retention = $2, updated_at = now()
+WHERE id = 1 AND xmin::text::bigint = $3::bigint
+`
+
+type SetStateBackupPolicyAtParams struct {
+	Schedule  string `json:"schedule"`
+	Retention int32  `json:"retention"`
+	Revision  int64  `json:"revision"`
+}
+
+func (q *Queries) SetStateBackupPolicyAt(ctx context.Context, arg SetStateBackupPolicyAtParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setStateBackupPolicyAt, arg.Schedule, arg.Retention, arg.Revision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateStateBackupSettingsAt = `-- name: UpdateStateBackupSettingsAt :execrows
+UPDATE state_backup_settings SET endpoint = $1, bucket = $2,
+    region = $3, access_key = $4,
+    secret_key = COALESCE(NULLIF($5::text, ''), secret_key), prefix = $6,
+    recipient = $7, schedule = $8, retention = $9, updated_at = now()
+WHERE id = 1 AND xmin::text::bigint = $10::bigint
+`
+
+type UpdateStateBackupSettingsAtParams struct {
+	Endpoint  string `json:"endpoint"`
+	Bucket    string `json:"bucket"`
+	Region    string `json:"region"`
+	AccessKey string `json:"access_key"`
+	SecretKey string `json:"secret_key"`
+	Prefix    string `json:"prefix"`
+	Recipient string `json:"recipient"`
+	Schedule  string `json:"schedule"`
+	Retention int32  `json:"retention"`
+	Revision  int64  `json:"revision"`
+}
+
+func (q *Queries) UpdateStateBackupSettingsAt(ctx context.Context, arg UpdateStateBackupSettingsAtParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateStateBackupSettingsAt,
+		arg.Endpoint,
+		arg.Bucket,
+		arg.Region,
+		arg.AccessKey,
+		arg.SecretKey,
+		arg.Prefix,
+		arg.Recipient,
+		arg.Schedule,
+		arg.Retention,
+		arg.Revision,
+	)
 	if err != nil {
 		return 0, err
 	}

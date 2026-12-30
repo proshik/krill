@@ -41,6 +41,28 @@ func newStateBackupCmd() *cobra.Command {
 				return printJSON(out)
 			}
 			fmt.Printf("ready: %s · enabled: %s · busy: %s\n", yesNo(out.Ready), yesNo(out.Enabled), yesNo(out.Busy))
+			if out.Revision != "" {
+				fmt.Printf("schedule: %s · keep: %d · pre-update snapshot: %s\n", out.Schedule, out.Retention, out.PreUpdateSnapshot)
+				if out.NextRunAt != nil {
+					fmt.Println("next scheduled run:", out.NextRunAt.Format(time.RFC3339))
+				}
+				if out.LastSuccess != nil {
+					fmt.Println("last success:", out.LastSuccess.FinishedAt.Format(time.RFC3339))
+				}
+				for _, run := range out.RecentRuns {
+					fmt.Printf("%s %s: %s", run.FinishedAt.Format(time.RFC3339), run.Trigger, run.Status)
+					if run.SizeBytes != nil {
+						fmt.Printf(" (%d bytes)", *run.SizeBytes)
+					}
+					if run.Error != "" {
+						fmt.Printf(" · %s", run.Error)
+					}
+					if run.Warning != "" {
+						fmt.Printf(" · %s", run.Warning)
+					}
+					fmt.Println()
+				}
+			}
 			return nil
 		},
 	})
@@ -79,6 +101,7 @@ func newStateBackupCmd() *cobra.Command {
 	run.Flags().BoolVar(&wait, "wait", false, "wait for this run's result")
 	run.Flags().DurationVar(&timeout, "timeout", 31*time.Minute, "how long --wait waits")
 	cmd.AddCommand(run)
+	addStateBackupSettings(cmd)
 	return cmd
 }
 

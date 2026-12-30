@@ -7,12 +7,41 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/proshik/krill/internal/backup"
 	"github.com/proshik/krill/internal/netguard"
 	"github.com/proshik/krill/internal/testutil"
 )
+
+func TestStateS3OriginDoesNotFollowRedirect(t *testing.T) {
+	var first, second atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		second.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer sink.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead && r.URL.Path == "/base/fixture-bucket" && strings.Contains(r.Header.Get("Authorization"), "Credential=fixture-access/") {
+			first.Add(1)
+		}
+		w.Header().Set("Location", sink.URL)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+	t.Setenv("AWS_ENDPOINT_URL_S3", sink.URL)
+	d := backup.Destination{Endpoint: origin.URL + "/base", Bucket: "fixture-bucket", Region: "us-east-1", AccessKey: "fixture-access", SecretKey: "fixture-secret", GuardOrigin: true}
+	if err := backup.CheckAccess(t.Context(), d, true); err == nil {
+		t.Fatal("redirect was not refused")
+	}
+	if first.Load() == 0 || second.Load() != 0 {
+		t.Fatalf("probe did not stay on the explicit origin: %d, %d", first.Load(), second.Load())
+	}
+	if err := backup.CheckAccess(t.Context(), d, false); !errors.Is(err, netguard.ErrBlocked) {
+		t.Fatal("origin guard bypassed netguard")
+	}
+}
 
 func TestS3Roundtrip(t *testing.T) {
 	ctx := context.Background()

@@ -206,8 +206,12 @@ func TestScheduledStateRunSkipsDuringUpdate(t *testing.T) {
 	updating := true
 	f.svc.SetUpdateActive(func() bool { mu.Lock(); defer mu.Unlock(); return updating })
 	run := scheduledStateRun(f.svc)
+	view, err := f.svc.View(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	run(context.Background(), 1)
+	run(context.Background(), view.Version)
 	if n := f.svc.InFlight(); n != 0 {
 		t.Fatalf("a run started during an update (InFlight = %d)", n)
 	}
@@ -221,7 +225,7 @@ func TestScheduledStateRunSkipsDuringUpdate(t *testing.T) {
 	mu.Lock()
 	updating = false
 	mu.Unlock()
-	run(context.Background(), 1)
+	run(context.Background(), view.Version)
 	if n := f.svc.InFlight(); n != 1 {
 		t.Fatalf("the scheduled run did not start (InFlight = %d)", n)
 	}

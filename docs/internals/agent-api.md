@@ -731,8 +731,15 @@ applies to previously opened MCP sessions and repeats of accepted requests.
 | `krill_state_backup_run` | `POST /state-backup/runs` | `state-backup run UUID [--wait]` |
 | `krill_state_backup_status` | `GET /state-backup/runs/{id}` | `state-backup status UUID` |
 
-The overview shows only `ready` (storage and recipient are set), `enabled`
-(automatic backups are on) and `busy` (the shared run slot is held). A manual
+The overview includes `ready` (storage and recipient are set), `enabled`
+(automatic backups are on), `busy`, an opaque settings `revision`, the saved
+`schedule` and `retention`, `next_run_at` (a prediction, null if none), and
+`pre_update_snapshot`. `last_success` and the ten most recent finished runs
+report UTC times, trigger, verified bytes when known and fixed error/warning
+categories. They omit storage paths and raw diagnostics. History can refer to
+a previous target; it is not a substitute for the result of a UUID run.
+
+A manual
 run uses the saved settings and applies retention, even while automatic runs
 are paused. A start refused because of a busy slot, an update in progress or
 missing settings is a `conflict` (REST 409); it does not reserve an ID.
@@ -753,4 +760,34 @@ status request turns an unknown operation into a confirmed snapshot. With
 `--wait`, the CLI polls this exact ID. Both a wait and a standalone status
 lookup exit 1 for `failed` and 4 if the outcome is unknown or cannot be read;
 3 and 6 keep their usual conflict and auth meanings. No restore, download,
-storage configuration or raw diagnostics are exposed.
+or raw diagnostics are exposed.
+
+### Conditional state backup settings (KRL-086)
+
+- `PUT /state-backup/settings` / `krill_state_backup_set_settings`: `kind: policy`
+  sets `schedule` (cron or `off`) and `retention` (1–1000); `kind: preview` requires
+  a complete public `target` (`endpoint`, `bucket`, `region`, `prefix`, `recipient`,
+  `schedule`, `retention`). Both require `expected_revision`. A preview normalizes
+  only the submitted candidate, performs no S3 request, and does not save anything.
+- `PUT /state-backup/enabled` / `krill_state_backup_set_enabled`: send `enabled`
+  and `expected_revision`. Changing to paused requires `confirm_skip_snapshot: true`.
+  Pausing stops scheduled and pre-update snapshots but keeps manual UUID runs.
+  `schedule: off` alone does not skip the pre-update snapshot.
+- `PUT /state-backup/target` is a protected REST apply, used by the local CLI after
+  operator review. It requires a confirmation from a TLS preview, the complete
+  normalized candidate and its revision, and a new S3 pair supplied by the person
+  out of the model. The confirmation is short-lived and token-bound, not auth or
+  attestation of a person at a TTY. Server-side TLS is direct TLS or Krill's
+  authenticated HTTPS gateway. MCP never accepts credentials; `kind: apply` on
+  the settings surface returns `protected_input_required` without write or probe.
+  Changing the age recipient requires a different bucket or prefix.
+
+These routes are stock only; none is added to active ingress or return-only.
+New writes take the stock writer fence and recheck the live token, expiry and
+both admin roles after waiting. Apply rechecks before sending the S3 probe and
+again in the save transaction; no grant transaction spans the probe. HTTP 409 and
+MCP `conflict` distinguish stale revision, busy, confirmation and protected-input
+refusals using fixed messages. The CLI requires one complete, bounded JSON receipt
+with unique fields. A redirect, timeout, or ambiguous write response exits 4;
+read status before taking further action rather than repeating the write.
+See [the backup guide](../guides/agent-api/backups.md) for the operator-only CLI.

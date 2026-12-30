@@ -123,7 +123,27 @@ failed result write) reports `unknown`, and a repeated start never requeues it.
 The operation is `stored` only once the existing upload and size check have
 succeeded. A missing upload acknowledgement or an unreadable stored size can
 leave the result `unknown`; callers must not substitute an earlier snapshot.
-See [Instance state backups](agent-api.md#instance-state-backups-krl-054).
+KRL-086 shares admission between settings writes, scheduled/manual runs and
+self-update from its claim (before its first active phase). Its own pre-update
+snapshot holds the run slot within the update, without reacquiring the outer
+update fence. Scheduler callbacks check the saved row generation after entry
+admission. Conditional writes compare an opaque boot-bound revision derived
+from the row's `xmin`; SQL compares `xmin` again on the write (or inserts only
+if the singleton is absent), without a migration. The panel submits its own
+revision and reviews the normalized candidate before credentials are entered;
+its authorization does not change. Agent API writes use the stock writer fence
+and check the live token, expiry and both admin roles. The target probe runs
+once, outside any grant transaction, with a fresh check just before dispatch.
+The final grant check and conditional save share a separate transaction. Protected
+TLS REST apply and cookie-panel confirmation share the backend validation but
+have separate actor bindings. State backup S3
+requests use the network guard and a fixed effective origin, with no redirect or
+ambient AWS endpoint override. For a legacy blank endpoint, refuse a missing
+region or an AWS configuration that would select a different origin instead of
+silently taking the regional default. Explicit endpoints remain path-style.
+A target change cannot keep the old pair; age
+rotation needs a separate object namespace. The operator overview does not
+serialize settings or raw run rows. See [Instance state backups](agent-api.md#instance-state-backups-krl-054).
 
 ## Observability agent
 

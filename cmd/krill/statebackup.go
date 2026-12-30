@@ -115,8 +115,8 @@ func snapshotHook(svc *statebackup.Service) selfupdate.SnapshotFunc {
 // snapshot covers the moment) and when it finds the slot taken; neither is
 // alerted or journalled.
 func scheduledStateRun(svc *statebackup.Service) backup.RunFunc {
-	return func(context.Context, int64) {
-		switch err := svc.Start(statebackup.TriggerSchedule); {
+	return func(_ context.Context, version int64) {
+		switch err := svc.StartScheduled(version); {
 		case err == nil:
 		case errors.Is(err, statebackup.ErrUpdateInProgress):
 			slog.Info("scheduled state backup skipped: an update is in progress")

@@ -11,4 +11,7 @@ func (s *Server) mountStockStateBackups(r chi.Router) {
 	r.Get("/state-backup", linkRead(s.stateBackupAPI.Overview))
 	r.Get("/state-backup/runs/{id}", s.apiStateBackupStatus)
 	r.Post("/state-backup/runs", s.apiStateBackupStart)
+	r.Put("/state-backup/settings", s.apiStateBackupSettings)
+	r.Put("/state-backup/enabled", s.apiStateBackupEnabled)
+	r.Put("/state-backup/target", s.apiStateBackupTarget)
 }

@@ -32,6 +32,7 @@ type Settings struct {
 	Prefix, Recipient, Schedule         string
 	Retention                           int
 	UpdatedAt                           time.Time
+	Version                             int64
 }
 
 // Ready reports whether storage and a recipient are set, so a manual run can
@@ -46,7 +47,7 @@ func (s Settings) Configured() bool { return s.Enabled && s.Ready() }
 func (s Settings) Destination() backup.Destination {
 	return backup.Destination{
 		Endpoint: s.Endpoint, Bucket: s.Bucket, Region: s.Region,
-		AccessKey: s.AccessKey, SecretKey: s.SecretKey,
+		AccessKey: s.AccessKey, SecretKey: s.SecretKey, GuardOrigin: true,
 	}
 }
 

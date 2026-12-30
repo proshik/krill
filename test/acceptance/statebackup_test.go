@@ -4,6 +4,7 @@ package acceptance
 
 import (
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"os"
@@ -64,6 +65,15 @@ func (b *sbk) envPath() string {
 }
 func (b *sbk) appPath() string { return fmt.Sprintf("%s/apps/%d", b.envPath(), b.app) }
 func (b *sbk) dbPath() string  { return fmt.Sprintf("%s/databases/%d", b.envPath(), b.ldb) }
+func stateBackupFormValue(t *testing.T, resp Response, name string) string {
+	t.Helper()
+	match := regexp.MustCompile(`name="` + regexp.QuoteMeta(name) + `" value="([^"]*)"`).FindStringSubmatch(resp.Text())
+	if len(match) != 2 {
+		t.Fatalf("state backup form did not provide %s", name)
+	}
+	return html.UnescapeString(match[1])
+}
+
 func (b *sbk) sbkPath() string { return b.orgPath() + "/krill-backups" }
 
 // --- runbook commands ---------------------------------------------------------
@@ -981,10 +991,18 @@ func (b *sbk) populate(t *testing.T, ev *Evidence) {
 	}
 	b.appBackupKey = keys[0]
 
-	b.postOK(t, ev, b.sbkPath(), url.Values{"endpoint": {s3Endpoint}, "bucket": {stateBucket}, "region": {"us-east-1"},
-		"access_key": {b.fx.S3User}, "secret_key": {b.fx.S3Secret}, "prefix": {statePrefix}, "recipient": {b.recipient},
-		"schedule_preset": {"daily"}, "schedule_custom": {""}, "retention": {"14"}}, "")
-	b.post(t, ev, b.sbkPath()+"/enabled", url.Values{"enabled": {"1"}})
+	page, err := b.client.Get(b.ctx, b.sbkPath())
+	must(t, err, "GET state backup form")
+	revision := stateBackupFormValue(t, page, "expected_revision")
+	preview := b.postOK(t, ev, b.sbkPath(), url.Values{"stage": {"preview"}, "expected_revision": {revision},
+		"endpoint": {s3Endpoint}, "bucket": {stateBucket}, "region": {"us-east-1"}, "prefix": {statePrefix},
+		"recipient": {b.recipient}, "schedule_preset": {"daily"}, "schedule_custom": {""}, "retention": {"14"}}, "name=\"confirmation\"")
+	confirmed := url.Values{"stage": {"apply"}, "access_key": {b.fx.S3User}, "secret_key": {b.fx.S3Secret}, "expected_revision": {revision}}
+	for _, field := range []string{"confirmation", "endpoint", "bucket", "region", "prefix", "recipient", "schedule", "retention"} {
+		confirmed.Set(field, stateBackupFormValue(t, preview, field))
+	}
+	saved := b.postOK(t, ev, b.sbkPath(), confirmed, ui("flash.ok.sbk_saved"))
+	b.post(t, ev, b.sbkPath()+"/enabled", url.Values{"enabled": {"1"}, "expected_revision": {stateBackupFormValue(t, saved, "expected_revision")}})
 	if v := b.q(t, "select enabled::text||' '||bucket from state_backup_settings"); v != "true "+stateBucket {
 		t.Fatalf("state backup settings: %q", v)
 	}

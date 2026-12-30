@@ -1141,6 +1141,34 @@ func TestConfirmStartup_ExcludesJobs(t *testing.T) {
 // A request that holds the job slot while a pending marker exists is only
 // validating and about to be refused; confirmation waits for it rather than
 // skipping and leaving the revert timer to undo a good update.
+func TestStateBackupFenceExcludesUpdateAdmission(t *testing.T) {
+	h := newHarness(t)
+	if !h.u.claim() {
+		t.Fatal("cannot claim update")
+	}
+	if h.u.Status().Phase.Active() {
+		t.Fatal("claim should precede visible phase")
+	}
+	if release, ok := h.u.ReserveStateBackup(); ok {
+		release()
+		t.Fatal("state work admitted during update claim")
+	}
+	h.u.release()
+	release, ok := h.u.ReserveStateBackup()
+	if !ok {
+		t.Fatal("state work not admitted after update release")
+	}
+	var busy *BusyError
+	if err := h.u.claimJob(); !errors.As(err, &busy) || busy.Reason != "state_backup" {
+		t.Fatalf("update admitted during state work: %v", err)
+	}
+	release()
+	if !h.u.claim() {
+		t.Fatal("update did not regain admission")
+	}
+	h.u.release()
+}
+
 func TestConfirmStartup_WaitsForTheSlot(t *testing.T) {
 	h := newHarness(t)
 	h.u.current = testTag

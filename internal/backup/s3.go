@@ -4,11 +4,17 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/url"
+	"os"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
@@ -17,11 +23,12 @@ import (
 
 // Destination is the S3 target (mapped from the destinations row).
 type Destination struct {
-	Endpoint  string
-	Bucket    string
-	Region    string
-	AccessKey string
-	SecretKey string
+	Endpoint    string
+	Bucket      string
+	Region      string
+	AccessKey   string
+	SecretKey   string
+	GuardOrigin bool
 }
 
 // Object is one stored backup.
@@ -36,6 +43,9 @@ type Object struct {
 // private/loopback/link-local destinations (including a spoofed Endpoint) are
 // refused.
 func clientFor(ctx context.Context, d Destination, allowPrivate bool) (*s3.Client, error) {
+	if d.GuardOrigin {
+		return originBoundS3(ctx, d, allowPrivate)
+	}
 	cfg, err := awsconfig.LoadDefaultConfig(ctx,
 		awsconfig.WithRegion(d.Region),
 		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(d.AccessKey, d.SecretKey, "")),
@@ -52,13 +62,110 @@ func clientFor(ctx context.Context, d Destination, allowPrivate bool) (*s3.Clien
 	}), nil
 }
 
+type s3OriginClient struct {
+	client *http.Client
+	origin url.URL
+}
+
+func (c s3OriginClient) Do(r *http.Request) (*http.Response, error) {
+	if c.client == nil || r.URL.User != nil || !strings.EqualFold(r.URL.Scheme, c.origin.Scheme) ||
+		!strings.EqualFold(r.URL.Host, c.origin.Host) || (r.Host != "" && !strings.EqualFold(r.Host, c.origin.Host)) {
+		return nil, errors.New("unexpected S3 request origin")
+	}
+	res, err := c.client.Do(r)
+	if err == nil && res.StatusCode >= 300 && res.StatusCode < 400 {
+		_ = res.Body.Close()
+		return nil, errors.New("S3 redirect refused")
+	}
+	return res, err
+}
+
+func originBoundS3(ctx context.Context, d Destination, allowPrivate bool) (*s3.Client, error) {
+	opt := s3.Options{Region: d.Region, Credentials: credentials.NewStaticCredentialsProvider(d.AccessKey, d.SecretKey, "")}
+	if opt.Region == "" {
+		opt.Region = "us-east-1"
+	}
+	var origin url.URL
+	if d.Endpoint != "" {
+		u, err := url.Parse(d.Endpoint)
+		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") ||
+			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return nil, errors.New("invalid S3 request origin")
+		}
+		origin = *u
+		opt.BaseEndpoint, opt.UsePathStyle = &d.Endpoint, true
+	} else {
+		// A legacy blank endpoint could have used an ambient override. Do not
+		// silently send the stored pair to the regional AWS default instead.
+		if err := requireUnambiguousAWS(ctx, d.Region, d.Bucket); err != nil {
+			return nil, err
+		}
+		resolved, err := s3.NewDefaultEndpointResolverV2().ResolveEndpoint(ctx, s3.EndpointParameters{Region: &opt.Region, Bucket: &d.Bucket})
+		if err != nil || resolved.URI.Scheme != "https" || resolved.URI.Hostname() == "" {
+			return nil, errors.New("invalid AWS S3 origin")
+		}
+		origin = resolved.URI
+	}
+	hc := netguard.HTTPClient(allowPrivate)
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	opt.HTTPClient = s3OriginClient{client: hc, origin: origin}
+	return s3.New(opt), nil
+}
+
+func requireUnambiguousAWS(ctx context.Context, region, bucket string) error {
+	if region == "" {
+		return errors.New("an implicit AWS S3 origin requires an explicit region")
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(ctx,
+		awsconfig.WithRegion(region),
+		awsconfig.WithCredentialsProvider(aws.AnonymousCredentials{}),
+		awsconfig.WithSharedCredentialsFiles([]string{os.DevNull}),
+		awsconfig.WithDefaultsMode(aws.DefaultsModeStandard),
+		awsconfig.WithEC2IMDSClientEnableState(imds.ClientDisabled),
+		awsconfig.WithHTTPClient(s3OriginClient{}),
+	)
+	if err != nil {
+		return errors.New("could not determine the configured AWS S3 origin")
+	}
+	opt := s3.NewFromConfig(cfg).Options()
+	if opt.BaseEndpoint != nil || opt.EndpointOptions.UseFIPSEndpoint == aws.FIPSEndpointStateEnabled ||
+		opt.EndpointOptions.UseDualStackEndpoint == aws.DualStackEndpointStateEnabled ||
+		(opt.UseARNRegion && strings.HasPrefix(bucket, "arn:")) {
+		return errors.New("the AWS configuration overrides the S3 origin; specify a confirmed endpoint")
+	}
+	return nil
+}
+
 // CheckAccess verifies credentials + bucket via HeadBucket.
 func CheckAccess(ctx context.Context, d Destination, allowPrivate bool) error {
+	return checkAccess(ctx, d, allowPrivate)
+}
+
+type s3RequestGuard struct {
+	next  s3.HTTPClient
+	check func(context.Context) error
+}
+
+func (g s3RequestGuard) Do(r *http.Request) (*http.Response, error) {
+	if err := g.check(r.Context()); err != nil {
+		return nil, err
+	}
+	return g.next.Do(r)
+}
+
+func CheckAccessGuarded(ctx context.Context, d Destination, allowPrivate bool, check func(context.Context) error) error {
+	return checkAccess(ctx, d, allowPrivate, func(o *s3.Options) {
+		o.HTTPClient = s3RequestGuard{next: o.HTTPClient, check: check}
+		o.Retryer = aws.NopRetryer{}
+	})
+}
+
+func checkAccess(ctx context.Context, d Destination, allowPrivate bool, options ...func(*s3.Options)) error {
 	cl, err := clientFor(ctx, d, allowPrivate)
 	if err != nil {
 		return err
 	}
-	_, err = cl.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &d.Bucket})
+	_, err = cl.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &d.Bucket}, options...)
 	return err
 }
 
