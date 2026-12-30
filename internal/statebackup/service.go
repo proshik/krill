@@ -82,6 +82,8 @@ type Service struct {
 	notifier     Notifier
 	onChange     func()
 	updateActive func() bool
+	updateFence  func() (func(), bool)
+	revisionKey  string
 	// head reads a stored object's size (backup.Head; a test hook).
 	head func(ctx context.Context, d backup.Destination, key string, allowPrivate bool) (int64, error)
 
@@ -103,7 +105,7 @@ type Service struct {
 // New builds the service. A nil runner is allowed; every run then fails with
 // ErrNoRunner.
 func New(q Querier, runner docker.OneOffRunner, store Store, dsn string, allowPrivate bool) *Service {
-	return &Service{q: q, runner: runner, store: store, dsn: dsn, allowPrivate: allowPrivate, caBundles: DefaultCABundles, head: backup.Head, now: time.Now, labelValue: StateDumpLabelValue}
+	return &Service{q: q, runner: runner, store: store, dsn: dsn, allowPrivate: allowPrivate, caBundles: DefaultCABundles, head: backup.Head, now: time.Now, labelValue: StateDumpLabelValue, revisionKey: rand.Text()}
 }
 
 // SetNotifier wires failure alerts (no-op if never set).
@@ -114,6 +116,8 @@ func (s *Service) SetNotifier(n Notifier) { s.notifier = n }
 // busy check may already be behind it, and its restart would cut the run
 // short. The update's own Snapshot is not affected.
 func (s *Service) SetUpdateActive(f func() bool) { s.updateActive = f }
+
+func (s *Service) SetUpdateFence(f func() (func(), bool)) { s.updateFence = f }
 
 // SetOnChange registers f, called after the settings were saved or the
 // feature was turned on or off (the scheduler's Reload).
@@ -198,11 +202,18 @@ func (s *Service) claimRun() (release func(), err error) {
 	if s.inFlight {
 		return nil, ErrStateBackupRunning
 	}
-	if s.updateActive != nil && s.updateActive() {
+	var releaseUpdate func()
+	if s.updateFence != nil {
+		var ok bool
+		releaseUpdate, ok = s.updateFence()
+		if !ok {
+			return nil, ErrUpdateInProgress
+		}
+	} else if s.updateActive != nil && s.updateActive() {
 		return nil, ErrUpdateInProgress
 	}
 	s.inFlight = true
-	return s.releaseFunc(), nil
+	return s.releaseFunc(releaseUpdate), nil
 }
 
 // claim reserves the service's single slot; release must be called when the
@@ -214,14 +225,17 @@ func (s *Service) claim() (release func(), ok bool) {
 		return nil, false
 	}
 	s.inFlight = true
-	return s.releaseFunc(), true
+	return s.releaseFunc(nil), true
 }
 
-func (s *Service) releaseFunc() func() {
+func (s *Service) releaseFunc(releaseUpdate func()) func() {
 	return func() {
 		s.mu.Lock()
 		s.inFlight = false
 		s.activeOperation = pgtype.UUID{}
+		if releaseUpdate != nil {
+			releaseUpdate()
+		}
 		s.mu.Unlock()
 	}
 }
@@ -277,7 +291,11 @@ func (s *Service) configured(ctx context.Context, t Trigger) (bool, error) {
 // ErrStateBackupRunning when the slot is taken, ErrUpdateInProgress while a
 // self-update is active and ErrNotConfigured when there is nothing to run,
 // and nil once the run has started.
-func (s *Service) Start(trigger Trigger) error {
+func (s *Service) Start(trigger Trigger) error { return s.start(trigger, 0) }
+
+func (s *Service) StartScheduled(version int64) error { return s.start(TriggerSchedule, version) }
+
+func (s *Service) start(trigger Trigger, scheduleVersion int64) error {
 	if err := checkTrigger(trigger); err != nil {
 		return err
 	}
@@ -286,8 +304,8 @@ func (s *Service) Start(trigger Trigger) error {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), RunTimeout)
-	ok, err := s.configured(ctx, trigger)
-	if err == nil && !ok {
+	view, err := s.store.LoadView(ctx)
+	if err == nil && (!allows(view, trigger) || scheduleVersion != 0 && (view.Version != scheduleVersion || view.Schedule == "")) {
 		err = ErrNotConfigured
 	}
 	if err != nil {
@@ -417,7 +435,8 @@ func DumpArgs() []string {
 // NextRun is the next time schedule fires after now, in now's location; false
 // for an empty or invalid schedule.
 func NextRun(schedule string, now time.Time) (time.Time, bool) {
-	if schedule == "" {
+	schedule, err := normalizePolicy(schedule, DefaultRetention)
+	if err != nil || schedule == "" {
 		return time.Time{}, false
 	}
 	sched, err := cron.ParseStandard(schedule)
@@ -441,7 +460,7 @@ func (a schedStore) ListEnabledBackups(ctx context.Context) ([]backup.SchedBacku
 	if !v.Configured() || v.Schedule == "" {
 		return nil, nil
 	}
-	return []backup.SchedBackup{{ID: 1, Schedule: v.Schedule}}, nil
+	return []backup.SchedBackup{{ID: v.Version, Schedule: v.Schedule}}, nil
 }
 
 // run takes one backup. The caller holds the slot. ErrNotConfigured is
@@ -458,6 +477,9 @@ func (s *Service) run(ctx context.Context, trigger Trigger, from, to string) err
 		msg = redact(msg)
 		e := &runError{msg: msg, sentinel: sentinel}
 		rec.Status, rec.Error, rec.FinishedAt = "error", msg, time.Now()
+		if errors.Is(sentinel, errUnverified) {
+			rec.Error = unverifiedRun + rec.Error
+		}
 		s.finish(ctx, rec)
 		slog.Error("state backup failed", "trigger", string(trigger), "err", msg)
 		if s.notifier != nil {
@@ -490,7 +512,7 @@ func (s *Service) run(ctx context.Context, trigger Trigger, from, to string) err
 	if !allows(st, trigger) {
 		return ErrNotConfigured // changed since the check above
 	}
-	secrets = append(secrets, st.SecretKey)
+	secrets = append(secrets, st.SecretKey, st.AccessKey)
 	if s.runner == nil {
 		return fail(ErrNoRunner, ErrNoRunner.Error())
 	}

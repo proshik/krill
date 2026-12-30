@@ -47,6 +47,8 @@ func TestResponseTypesMatchTheServer(t *testing.T) {
 		{"Placement", client.Placement{}, api.PlacementResult{}},
 		{"BackupInfo", client.BackupInfo{}, api.BackupInfo{}},
 		{"BackupStarted", client.BackupStarted{}, api.BackupStarted{}},
+		{"StateBackupOverview", client.StateBackupOverview{}, api.StateBackupOverview{}},
+		{"StateBackupResult", client.StateBackupResult{}, api.StateBackupResult{}},
 		{"DomainStatus", client.DomainStatus{}, api.DomainStatusResult{}},
 		{"DomainSettings", client.DomainSettings{}, api.DomainSettingsResult{}},
 		{"RollbackAccepted", client.RollbackAccepted{}, api.RollbackAccepted{}},

@@ -696,7 +696,7 @@ func run() error {
 
 	if stateSvc != nil {
 		updater.SetSnapshot(snapshotHook(stateSvc))
-		stateSvc.SetUpdateActive(func() bool { return updater.Status().Phase.Active() })
+		stateSvc.SetUpdateFence(updater.ReserveStateBackup)
 		stateSched := backup.NewScheduler(stateSvc.SchedStore(), scheduledStateRun(stateSvc))
 		// A failed reload is retried in the background until it succeeds;
 		// the retry ends when run returns.

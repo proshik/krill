@@ -13,9 +13,16 @@ import (
 const stateBackupPath = "/api/v1/state-backup"
 
 type StateBackupOverview struct {
-	Ready   bool `json:"ready"`
-	Enabled bool `json:"enabled"`
-	Busy    bool `json:"busy"`
+	Ready             bool                 `json:"ready"`
+	Enabled           bool                 `json:"enabled"`
+	Busy              bool                 `json:"busy"`
+	Revision          string               `json:"revision"`
+	Schedule          string               `json:"schedule"`
+	NextRunAt         *time.Time           `json:"next_run_at"`
+	Retention         int                  `json:"retention"`
+	PreUpdateSnapshot string               `json:"pre_update_snapshot"`
+	LastSuccess       *StateBackupRunView  `json:"last_success"`
+	RecentRuns        []StateBackupRunView `json:"recent_runs"`
 }
 
 type StateBackupResult struct {

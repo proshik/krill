@@ -22,7 +22,7 @@ func stateBackupTools(svc *api.StateBackups) []toolRegistration {
 	}
 	const operator = " Requires an operator token with live organization and instance admin rights."
 	return []toolRegistration{
-		stateBackupTool(toolStateBackupOverview, "Read readiness and whether the instance state backup slot is busy."+operator, false,
+		stateBackupTool(toolStateBackupOverview, "Read readiness, schedule and recent history for instance state backups."+operator, false,
 			func(ctx context.Context, id api.Identity, _ emptyArgs) (api.StateBackupOverview, error) {
 				return svc.Overview(ctx, id)
 			}),
@@ -32,7 +32,36 @@ func stateBackupTools(svc *api.StateBackups) []toolRegistration {
 				out, _, err := svc.Start(ctx, id, in)
 				return out, err
 			}),
+		stateBackupSettingsTool(svc, "krill_state_backup_set_settings", "Save a non-secret policy or preview a proposed target. Applying a target requires protected operator input outside MCP."+operator, api.DecodeStateBackupSettings,
+			func(writes api.StateBackupWrites, ctx context.Context, id api.Identity, in api.StateBackupSettingsInput) (api.StateBackupSettingsResult, error) {
+				return writes.Settings(ctx, id, in, false)
+			}),
+		stateBackupSettingsTool(svc, "krill_state_backup_set_enabled", "Set the desired enabled state at the supplied revision. Pausing skips the pre-update snapshot; manual UUID runs remain available."+operator,
+			api.DecodeStateBackupEnabled, api.StateBackupWrites.Enabled),
 	}
+}
+
+func stateBackupSettingsTool[In any](svc *api.StateBackups, name, description string, decode func([]byte) (In, error),
+	call func(api.StateBackupWrites, context.Context, api.Identity, In) (api.StateBackupSettingsResult, error)) toolRegistration {
+	return toolRegistration{name, func(srv *mcp.Server, stock *api.Service) {
+		schema, err := jsonschema.For[In](nil)
+		if err != nil {
+			panic(err)
+		}
+		srv.AddTool(&mcp.Tool{Name: name, Description: description, InputSchema: schema},
+			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return runAgentTool(ctx, req, name, true, func(ctx context.Context, id api.Identity) (api.StateBackupSettingsResult, error) {
+					if err := svc.AuthorizeSettings(id); err != nil {
+						return api.StateBackupSettingsResult{}, err
+					}
+					in, err := decode(req.Params.Arguments)
+					if err != nil {
+						return api.StateBackupSettingsResult{}, err
+					}
+					return call(svc.Writes(stock), ctx, id, in)
+				}), nil
+			})
+	}}
 }
 
 func stateBackupTool[In, Out any](name, description string, mutates bool, call func(context.Context, api.Identity, In) (Out, error)) toolRegistration {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,6 +34,12 @@ type Run struct {
 	StartedAt, FinishedAt         time.Time
 }
 
+const unverifiedRun = "[unverified] "
+
+func (r Run) OutcomeUnknown() bool {
+	return r.Status == "error" && strings.HasPrefix(r.Error, unverifiedRun)
+}
+
 // Store persists the settings and the runs journal.
 type Store interface {
 	Load(ctx context.Context) (Settings, error)     // decrypts SecretKey; secret.ErrUndecryptable surfaces
@@ -41,6 +48,9 @@ type Store interface {
 	// SecretKey with HasSecretKey set keeps the stored (still encrypted) value.
 	Save(ctx context.Context, s Settings) error
 	SetEnabled(ctx context.Context, on bool) error
+	SaveAt(context.Context, Settings) error
+	SetPolicyAt(context.Context, Settings) error
+	SetEnabledAt(context.Context, int64, bool) error
 	RecordRun(ctx context.Context, r Run) error
 	ListRuns(ctx context.Context, limit int) ([]Run, error)    // newest first
 	RunsSince(ctx context.Context, t time.Time) ([]Run, error) // oldest first
@@ -59,18 +69,18 @@ type DBStore struct{ q *db.Queries }
 
 func NewDBStore(q *db.Queries) *DBStore { return &DBStore{q: q} }
 
-func fromRow(r db.StateBackupSetting) Settings {
+func fromRow(r db.GetVersionedStateBackupSettingsRow) Settings {
 	return Settings{
 		Enabled:  r.Enabled,
 		Endpoint: r.Endpoint, Bucket: r.Bucket, Region: r.Region, AccessKey: r.AccessKey,
 		HasSecretKey: r.SecretKey != "",
 		Prefix:       r.Prefix, Recipient: r.Recipient, Schedule: r.Schedule,
-		Retention: int(r.Retention), UpdatedAt: r.UpdatedAt,
+		Retention: int(r.Retention), UpdatedAt: r.UpdatedAt, Version: r.Revision,
 	}
 }
 
 func (s *DBStore) row(ctx context.Context) (Settings, string, error) {
-	r, err := s.q.GetStateBackupSettings(ctx)
+	r, err := s.q.GetVersionedStateBackupSettings(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Settings{Retention: DefaultRetention}, "", nil
 	}
@@ -132,6 +142,43 @@ func (s *DBStore) SetEnabled(ctx context.Context, on bool) error {
 		return ErrNotSaved
 	}
 	return nil
+}
+
+func (s *DBStore) SaveAt(ctx context.Context, v Settings) error {
+	var enc string
+	if v.SecretKey != "" {
+		enc = secret.Enc(v.SecretKey)
+		if enc == v.SecretKey {
+			return ErrProtectedInput
+		}
+	}
+	if v.Version == 0 {
+		return changedRow(s.q.InsertStateBackupSettingsIfAbsent(ctx, db.InsertStateBackupSettingsIfAbsentParams{
+			Endpoint: v.Endpoint, Bucket: v.Bucket, Region: v.Region, AccessKey: v.AccessKey,
+			SecretKey: enc, Prefix: v.Prefix, Recipient: v.Recipient, Schedule: v.Schedule, Retention: int32(v.Retention),
+		}))
+	}
+	return changedRow(s.q.UpdateStateBackupSettingsAt(ctx, db.UpdateStateBackupSettingsAtParams{
+		Endpoint: v.Endpoint, Bucket: v.Bucket, Region: v.Region, AccessKey: v.AccessKey,
+		SecretKey: enc, Prefix: v.Prefix, Recipient: v.Recipient, Schedule: v.Schedule, Retention: int32(v.Retention), Revision: v.Version,
+	}))
+}
+
+func (s *DBStore) SetPolicyAt(ctx context.Context, v Settings) error {
+	return changedRow(s.q.SetStateBackupPolicyAt(ctx, db.SetStateBackupPolicyAtParams{
+		Schedule: v.Schedule, Retention: int32(v.Retention), Revision: v.Version,
+	}))
+}
+
+func (s *DBStore) SetEnabledAt(ctx context.Context, rev int64, on bool) error {
+	return changedRow(s.q.SetStateBackupEnabledAt(ctx, db.SetStateBackupEnabledAtParams{Enabled: on, Revision: rev}))
+}
+
+func changedRow(n int64, err error) error {
+	if err == nil && n != 1 {
+		return ErrStaleRevision
+	}
+	return err
 }
 
 func (s *DBStore) RecordRun(ctx context.Context, r Run) error {

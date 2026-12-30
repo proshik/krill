@@ -1145,8 +1145,21 @@ func TestSchedStore(t *testing.T) {
 	f.configure(t, func(s *Settings) { s.Schedule = "0 3 * * *" })
 	ctx := context.Background()
 	got, err := f.svc.SchedStore().ListEnabledBackups(ctx)
-	if err != nil || len(got) != 1 || got[0].ID != 1 || got[0].Schedule != "0 3 * * *" {
+	if err != nil || len(got) != 1 || got[0].ID <= 0 || got[0].Schedule != "0 3 * * *" {
 		t.Fatalf("enabled: %+v, %v", got, err)
+	}
+	v, err := f.svc.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.SetPolicy(ctx, f.svc.Revision(v), "0 4 * * *", v.Retention); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.StartScheduled(got[0].ID); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("stale scheduled callback: %v", err)
+	}
+	if f.svc.InFlight() != 0 {
+		t.Fatal("stale scheduler callback held the run slot")
 	}
 	if err := f.svc.SetEnabled(ctx, false); err != nil {
 		t.Fatal(err)

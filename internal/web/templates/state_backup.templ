@@ -4,6 +4,7 @@ import (
 	"time"
 
 	db "github.com/proshik/krill/internal/database/gen"
+	"github.com/proshik/krill/internal/statebackup"
 	"github.com/proshik/krill/internal/web/i18n"
 	"github.com/proshik/krill/internal/web/templates/ui"
 )
@@ -29,7 +30,9 @@ type StateBackupView struct {
 	Endpoint     string
 	Bucket       string
 	Region       string
-	AccessKey    string
+	Revision        string
+	PreviewRevision string
+	Preview         *statebackup.TargetPreview
 	HasSecret    bool
 	Prefix       string
 	Recipient    string
@@ -78,7 +81,11 @@ templ StateBackupPage(org db.Organization, role string, v StateBackupView) {
 				</div>
 			</div>
 			@stateBackupStatus(org.ID, v)
-			@stateBackupForm(org.ID, v)
+			if v.Preview != nil {
+				@stateBackupConfirm(org.ID, v)
+			} else {
+				@stateBackupForm(org.ID, v)
+			}
 			@stateBackupRuns(v)
 		}
 	}
@@ -89,8 +96,11 @@ templ stateBackupStatus(orgID int64, v StateBackupView) {
 		<div class="sec-head">
 			<h3 id="kb-h">{ i18n.T(ctx, "sbk.schedule_title") }</h3>
 			if v.Ready {
-				<form method="post" action={ templ.SafeURL(stateBackupPath(orgID) + "/enabled") }>
+				<form method="post" hx-boost="false" action={ templ.SafeURL(stateBackupPath(orgID) + "/enabled") }
+					data-confirm={ i18n.T(ctx, stateBackupChangeKey(v.Enabled)) } onsubmit="return krillConfirm(this)">
+					<input type="hidden" name="expected_revision" value={ v.Revision }/>
 					if v.Enabled {
+						<input type="hidden" name="confirm_pause" value="1"/>
 						<input type="hidden" name="enabled" value="0"/>
 					} else {
 						<input type="hidden" name="enabled" value="1"/>
@@ -127,8 +137,15 @@ templ stateBackupStatus(orgID int64, v StateBackupView) {
 	</section>
 }
 
+func stateBackupChangeKey(enabled bool) string {
+	if enabled { return "sbk.confirm_pause" }
+	return "sbk.confirm_resume"
+}
+
 templ stateBackupForm(orgID int64, v StateBackupView) {
-	<form class="sec bk-settings" method="post" action={ templ.SafeURL(stateBackupPath(orgID)) } autocomplete="off" aria-labelledby="kbs-h">
+	<form class="sec bk-settings" method="post" hx-boost="false" hx-history="false" action={ templ.SafeURL(stateBackupPath(orgID)) } autocomplete="off" aria-labelledby="kbs-h">
+		<input type="hidden" name="stage" value="preview"/>
+		<input type="hidden" name="expected_revision" value={ v.Revision }/>
 		<h3 id="kbs-h">{ i18n.T(ctx, "sbk.settings_title") }</h3>
 		@schedulePresets("sbk", v.Preset, v.CustomCron)
 		<div class="field">
@@ -151,21 +168,6 @@ templ stateBackupForm(orgID int64, v StateBackupView) {
 				<input class="input input--mono" id="sbk_region" name="region" value={ v.Region } placeholder="us-east-1"/>
 			</div>
 		</div>
-		<div class="row row--even">
-			<div class="field">
-				<label for="sbk_access_key">{ i18n.T(ctx, "dest.access_key") }</label>
-				<input class="input input--mono" id="sbk_access_key" name="access_key" value={ v.AccessKey } spellcheck="false"/>
-			</div>
-			<div class="field">
-				<label for="sbk_secret_key">{ i18n.T(ctx, "dest.secret_key") }</label>
-				if v.HasSecret {
-					<input class="input input--mono" id="sbk_secret_key" name="secret_key" type="password" autocomplete="new-password" placeholder={ i18n.T(ctx, "sbk.secret_stored") } aria-describedby="sbk_secret_hint"/>
-				} else {
-					<input class="input input--mono" id="sbk_secret_key" name="secret_key" type="password" autocomplete="new-password" aria-describedby="sbk_secret_hint"/>
-				}
-				<p class="field-hint" id="sbk_secret_hint">{ i18n.T(ctx, "sbk.secret_hint") }</p>
-			</div>
-		</div>
 		<details class="adv">
 			<summary>{ i18n.T(ctx, "backup.advanced") }</summary>
 			<div class="field">
@@ -180,8 +182,51 @@ templ stateBackupForm(orgID int64, v StateBackupView) {
 			<p class="field-hint" id="sbk_recipient_hint">{ i18n.T(ctx, "sbk.recipient_help") }</p>
 			<p class="field-hint">{ i18n.T(ctx, "sbk.rotation_note") }</p>
 		</div>
-		<div class="sec-add"><button type="submit" class="btn btn--primary">{ i18n.T(ctx, "sbk.save") }</button></div>
+		<div class="sec-add"><button type="submit" class="btn btn--primary">{ i18n.T(ctx, "sbk.preview") }</button></div>
 	</form>
+}
+
+templ stateBackupConfirm(orgID int64, v StateBackupView) {
+	<form class="sec bk-settings" method="post" hx-boost="false" hx-history="false" action={ templ.SafeURL(stateBackupPath(orgID)) } autocomplete="off" aria-labelledby="kbs-h">
+		<h3 id="kbs-h">{ i18n.T(ctx, "sbk.confirm_target") }</h3>
+		<input type="hidden" name="stage" value="apply"/>
+		<input type="hidden" name="expected_revision" value={ v.PreviewRevision }/>
+		<input type="hidden" name="confirmation" value={ v.Preview.Confirmation }/>
+		@stateBackupConfirmedField("endpoint", "dest.endpoint", v.Preview.Target.Endpoint)
+		@stateBackupConfirmedField("bucket", "dest.bucket", v.Preview.Target.Bucket)
+		@stateBackupConfirmedField("region", "dest.region", v.Preview.Target.Region)
+		@stateBackupConfirmedField("prefix", "sbk.prefix", v.Preview.Target.Prefix)
+		@stateBackupConfirmedField("recipient", "sbk.recipient", v.Preview.Target.Recipient)
+		@stateBackupConfirmedField("schedule", "sbk.schedule_title", v.Preview.Target.Schedule)
+		@stateBackupConfirmedField("retention", "backup.keep_last", itoa(int64(v.Preview.Target.Retention)))
+		<p class="field-hint">{ i18n.T(ctx, "sbk.confirm_hint") }</p>
+		if v.Preview.RequiresCredentials {
+			<p class="field-hint">{ i18n.T(ctx, "sbk.new_pair") }</p>
+		} else {
+			<p class="field-hint">{ i18n.T(ctx, "sbk.keep_pair") }</p>
+		}
+		<div class="row row--even">
+			<div class="field">
+				<label for="sbk_access_key">{ i18n.T(ctx, "dest.access_key") }</label>
+				<input class="input input--mono" id="sbk_access_key" name="access_key" type="password" autocomplete="new-password" required?={ v.Preview.RequiresCredentials }/>
+			</div>
+			<div class="field">
+				<label for="sbk_secret_key">{ i18n.T(ctx, "dest.secret_key") }</label>
+				<input class="input input--mono" id="sbk_secret_key" name="secret_key" type="password" autocomplete="new-password" required?={ v.Preview.RequiresCredentials }/>
+			</div>
+		</div>
+		<div class="sec-add">
+			<a class="btn" href={ templ.SafeURL(stateBackupPath(orgID)) }>{ i18n.T(ctx, "sbk.cancel_preview") }</a>
+			<button type="submit" class="btn btn--primary">{ i18n.T(ctx, "sbk.confirm_save") }</button>
+		</div>
+	</form>
+}
+
+templ stateBackupConfirmedField(name, label, value string) {
+	<div class="field">
+		<label for={ "sbk-confirm-" + name }>{ i18n.T(ctx, label) }</label>
+		<input id={ "sbk-confirm-" + name } class="input input--mono" name={ name } value={ value } readonly/>
+	</div>
 }
 
 templ stateBackupRuns(v StateBackupView) {

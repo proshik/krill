@@ -19,9 +19,16 @@ type StateBackups struct {
 }
 
 type StateBackupOverview struct {
-	Ready   bool `json:"ready"`
-	Enabled bool `json:"enabled"`
-	Busy    bool `json:"busy"`
+	Ready             bool                 `json:"ready"`
+	Enabled           bool                 `json:"enabled"`
+	Busy              bool                 `json:"busy"`
+	Revision          string               `json:"revision"`
+	Schedule          string               `json:"schedule"`
+	NextRunAt         *time.Time           `json:"next_run_at"`
+	Retention         int                  `json:"retention"`
+	PreUpdateSnapshot string               `json:"pre_update_snapshot"`
+	LastSuccess       *StateBackupRunView  `json:"last_success"`
+	RecentRuns        []StateBackupRunView `json:"recent_runs"`
 }
 
 type StateBackupInput struct {
@@ -53,7 +60,7 @@ func (s StateBackups) Overview(ctx context.Context, id Identity) (StateBackupOve
 	if err != nil {
 		return StateBackupOverview{}, err
 	}
-	return StateBackupOverview{Ready: view.Ready(), Enabled: view.Enabled, Busy: s.Service.InFlight() != 0}, nil
+	return s.backupOverview(ctx, view)
 }
 
 func (s StateBackups) Status(ctx context.Context, id Identity, in StateBackupInput) (StateBackupResult, error) {

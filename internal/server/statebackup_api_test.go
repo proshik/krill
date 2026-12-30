@@ -190,8 +190,12 @@ func TestStateBackupAgentAPI(t *testing.T) {
 	}
 	checkREST(e, op, "POST", stateBackupRuns, operationInput(stateBackupSecond), 409)
 	busy := checkREST(e, op, "GET", stateBackupPath, "", 200)
-	if busy != `{"ready":true,"enabled":false,"busy":true}` {
-		t.Fatalf("unexpected busy summary (or fields)")
+	wantBusy, err := json.Marshal(api.StateBackupOverview{
+		Ready: true, Busy: true, Revision: stateBackupRevision(t, busy), Schedule: "off", Retention: 14,
+		PreUpdateSnapshot: "skipped_paused", RecentRuns: []api.StateBackupRunView{},
+	})
+	if err != nil || busy != string(wantBusy) {
+		t.Fatal("unexpected busy summary (or fields)")
 	}
 	if text, failed := call("krill_state_backup_overview", `{}`); failed || text != busy {
 		t.Fatal("MCP overview did not match the REST summary")

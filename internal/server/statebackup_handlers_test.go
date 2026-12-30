@@ -25,31 +25,49 @@ import (
 const sbkSecret = "s3cr3t-s3-key-DO-NOT-SHOW"
 
 type fakeSbk struct {
-	mu       sync.Mutex
-	view     statebackup.Settings
-	viewErr  error
-	saveErr  error
-	saved    []statebackup.Input
-	enabled  []bool
-	startErr error
-	starts   []statebackup.Trigger
-	inFlight int
-	runs     []statebackup.Run
-	last     statebackup.Run
-	hasLast  bool
+	mu             sync.Mutex
+	view           statebackup.Settings
+	viewErr        error
+	saveErr        error
+	saved          []statebackup.Target
+	access, secret string
+	enabled        []bool
+	startErr       error
+	starts         []statebackup.Trigger
+	inFlight       int
+	runs           []statebackup.Run
+	last           statebackup.Run
+	hasLast        bool
 }
 
 func (f *fakeSbk) View(context.Context) (statebackup.Settings, error) { return f.view, f.viewErr }
-func (f *fakeSbk) Save(_ context.Context, in statebackup.Input) error {
+func (f *fakeSbk) Revision(statebackup.Settings) string               { return "revision" }
+func (f *fakeSbk) PreviewTarget(_ context.Context, _, rev string, in statebackup.Target, _ bool) (statebackup.TargetPreview, error) {
+	if rev != "revision" {
+		return statebackup.TargetPreview{}, statebackup.ErrStaleRevision
+	}
+	return statebackup.TargetPreview{Target: in, Confirmation: "confirmed"}, nil
+}
+func (f *fakeSbk) ApplyTarget(_ context.Context, _, rev, confirm string, in statebackup.Target, access, secret string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if rev != "revision" || confirm != "confirmed" {
+		return statebackup.ErrConfirmation
+	}
 	if f.saveErr != nil {
 		return f.saveErr
 	}
 	f.saved = append(f.saved, in)
+	f.access, f.secret = access, secret
 	return nil
 }
-func (f *fakeSbk) SetEnabled(_ context.Context, on bool) error {
+func (f *fakeSbk) ChangeEnabled(_ context.Context, rev string, on, confirmed bool) error {
+	if rev != "revision" {
+		return statebackup.ErrStaleRevision
+	}
+	if !on && !confirmed {
+		return statebackup.ErrConfirmation
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.enabled = append(f.enabled, on)
@@ -136,7 +154,8 @@ func sbkForm() url.Values {
 	return url.Values{
 		"endpoint": {"https://s3.example.com"}, "bucket": {"b"}, "region": {"r"}, "access_key": {"ak"},
 		"secret_key": {sbkSecret}, "prefix": {"p"}, "recipient": {"age1xyz"},
-		"schedule_preset": {"daily"}, "retention": {"14"},
+		"stage": {"apply"}, "expected_revision": {"revision"}, "confirmation": {"confirmed"},
+		"schedule": {"0 3 * * *"}, "schedule_preset": {"daily"}, "retention": {"14"},
 	}
 }
 
@@ -173,7 +192,15 @@ func TestStateBackupPageNeverRendersSecret(t *testing.T) {
 	env := newSbkEnv(t, true, true)
 	env.ctl.view = readySettings()
 	env.ctl.view.SecretKey = sbkSecret // even if a service leaked it, the page must not print it
-	body := env.page(t)
+	form := sbkForm()
+	form.Del("access_key")
+	form.Del("secret_key")
+	form.Set("stage", "preview")
+	rec := env.do(t, http.MethodPost, env.base, form, env.cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview = %d", rec.Code)
+	}
+	body := rec.Body.String()
 	if strings.Contains(body, sbkSecret) {
 		t.Fatal("page renders the secret key")
 	}
@@ -186,7 +213,7 @@ func TestStateBackupPageNeverRendersSecret(t *testing.T) {
 	if strings.Contains(tag, "value=") {
 		t.Errorf("secret input has a value: %s", tag)
 	}
-	if !strings.Contains(body, "stored") {
+	if !strings.Contains(body, "saved pair") {
 		t.Error("no stored hint")
 	}
 }
@@ -310,8 +337,14 @@ func TestSaveStateBackupPassesForm(t *testing.T) {
 		t.Fatalf("save = %d %q saved=%d", rec.Code, flashText(rec), len(env.ctl.saved))
 	}
 	in := env.ctl.saved[0]
-	if in.Bucket != "b" || in.SecretKey != sbkSecret || in.Preset != "daily" || in.Retention != 14 || in.Recipient != "age1xyz" {
-		t.Errorf("input = %+v", in)
+	if in.Bucket != "b" || env.ctl.access != "ak" || env.ctl.secret != sbkSecret || in.Schedule != "0 3 * * *" || in.Retention != 14 || in.Recipient != "age1xyz" {
+		t.Error("confirmed form was not passed through")
+	}
+	legacy := sbkForm()
+	legacy.Del("expected_revision")
+	legacy.Del("confirmation")
+	if rec := env.do(t, http.MethodPost, env.base, legacy, env.cookie); !hasErrFlash(rec) || len(env.ctl.saved) != 1 {
+		t.Fatal("unconfirmed legacy submission was not rejected")
 	}
 }
 
@@ -343,11 +376,11 @@ func TestRunStateBackupNow(t *testing.T) {
 func TestSetStateBackupEnabledDesiredState(t *testing.T) {
 	env := newSbkEnv(t, true, true)
 	for i := 0; i < 2; i++ {
-		if rec := env.do(t, http.MethodPost, env.base+"/enabled", url.Values{"enabled": {"1"}}, env.cookie); hasErrFlash(rec) {
+		if rec := env.do(t, http.MethodPost, env.base+"/enabled", url.Values{"enabled": {"1"}, "expected_revision": {"revision"}}, env.cookie); hasErrFlash(rec) {
 			t.Fatalf("enable: %q", flashText(rec))
 		}
 	}
-	env.do(t, http.MethodPost, env.base+"/enabled", url.Values{"enabled": {"0"}}, env.cookie)
+	env.do(t, http.MethodPost, env.base+"/enabled", url.Values{"enabled": {"0"}, "expected_revision": {"revision"}, "confirm_pause": {"1"}}, env.cookie)
 	got := env.ctl.enabled
 	if len(got) != 3 || !got[0] || !got[1] || got[2] {
 		t.Errorf("SetEnabled calls = %v, want [true true false]", got)

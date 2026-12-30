@@ -22,6 +22,29 @@ ON CONFLICT (id) DO UPDATE SET
 -- name: SetStateBackupEnabled :execrows
 UPDATE state_backup_settings SET enabled = $1, updated_at = now() WHERE id = 1;
 
+-- name: GetVersionedStateBackupSettings :one
+SELECT *, xmin::text::bigint AS revision FROM state_backup_settings WHERE id = 1;
+
+-- name: InsertStateBackupSettingsIfAbsent :execrows
+INSERT INTO state_backup_settings (id, endpoint, bucket, region, access_key, secret_key, prefix, recipient, schedule, retention)
+VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9)
+ON CONFLICT (id) DO NOTHING;
+
+-- name: UpdateStateBackupSettingsAt :execrows
+UPDATE state_backup_settings SET endpoint = sqlc.arg(endpoint), bucket = sqlc.arg(bucket),
+    region = sqlc.arg(region), access_key = sqlc.arg(access_key),
+    secret_key = COALESCE(NULLIF(sqlc.arg(secret_key)::text, ''), secret_key), prefix = sqlc.arg(prefix),
+    recipient = sqlc.arg(recipient), schedule = sqlc.arg(schedule), retention = sqlc.arg(retention), updated_at = now()
+WHERE id = 1 AND xmin::text::bigint = sqlc.arg(revision)::bigint;
+
+-- name: SetStateBackupPolicyAt :execrows
+UPDATE state_backup_settings SET schedule = $1, retention = $2, updated_at = now()
+WHERE id = 1 AND xmin::text::bigint = sqlc.arg(revision)::bigint;
+
+-- name: SetStateBackupEnabledAt :execrows
+UPDATE state_backup_settings SET enabled = $1, updated_at = now()
+WHERE id = 1 AND xmin::text::bigint = sqlc.arg(revision)::bigint;
+
 -- name: InsertStateBackupRun :exec
 INSERT INTO state_backup_runs (trigger, status, object_key, size_bytes, from_version, to_version, error, started_at, finished_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
