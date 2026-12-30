@@ -5,6 +5,11 @@ import "github.com/go-chi/chi/v5"
 func (s *Server) mountStockBackups(r chi.Router) {
 	r.Get("/backups", s.apiListBackups)
 	r.Post("/backups/{kind}/{backupID}/run", s.apiBackupNow)
+	r.Get("/backup-destinations", s.apiDestinationViews)
+	r.Get("/backup-destinations/{resourceID}", s.apiDestinationViews)
+	r.Post("/backup-destinations/preview", s.apiPreviewDestination)
+	r.Post("/backup-destinations", s.apiApplyDestination)
+	r.Post("/backup-destinations/{resourceID}/delete", s.apiDeleteDestination)
 }
 
 func (s *Server) mountStockStateBackups(r chi.Router) {

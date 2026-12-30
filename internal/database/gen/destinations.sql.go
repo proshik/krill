@@ -90,6 +90,126 @@ func (q *Queries) DeleteDestination(ctx context.Context, id int64) error {
 	return err
 }
 
+const deleteOrgDestination = `-- name: DeleteOrgDestination :one
+DELETE FROM destinations WHERE organization_id = $1 AND id = $2 RETURNING id
+`
+
+type DeleteOrgDestinationParams struct {
+	OrganizationID int64 `json:"organization_id"`
+	ID             int64 `json:"id"`
+}
+
+func (q *Queries) DeleteOrgDestination(ctx context.Context, arg DeleteOrgDestinationParams) (int64, error) {
+	row := q.db.QueryRow(ctx, deleteOrgDestination, arg.OrganizationID, arg.ID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const destinationCatalog = `-- name: DestinationCatalog :many
+SELECT destinations.id, destinations.organization_id, destinations.name, destinations.endpoint, destinations.bucket, destinations.region, destinations.access_key, destinations.secret_key, destinations.created_at,
+    (SELECT count(*) FROM backups b WHERE b.destination_id = destinations.id) AS databases,
+    (SELECT count(*) FROM volume_backups b WHERE b.destination_id = destinations.id) AS volumes,
+    (SELECT count(*) FROM bucket_backups b WHERE b.destination_id = destinations.id) AS buckets,
+    (EXISTS (SELECT 1 FROM backups b JOIN logical_databases l ON l.id = b.logical_database_id
+             JOIN db_instances i ON i.id = l.instance_id JOIN environments e ON e.id = l.environment_id
+             JOIN projects p ON p.id = e.project_id WHERE b.destination_id = destinations.id
+             AND (p.organization_id <> destinations.organization_id OR i.organization_id <> destinations.organization_id))
+    OR EXISTS (SELECT 1 FROM volume_backups b JOIN app_volumes v ON v.id = b.app_volume_id
+               JOIN applications a ON a.id = v.application_id JOIN environments e ON e.id = a.environment_id
+               JOIN projects p ON p.id = e.project_id WHERE b.destination_id = destinations.id
+               AND p.organization_id <> destinations.organization_id)
+    OR EXISTS (SELECT 1 FROM bucket_backups b JOIN s3_buckets k ON k.id = b.bucket_id
+               JOIN db_instances i ON i.id = k.instance_id JOIN environments e ON e.id = k.environment_id
+               JOIN projects p ON p.id = e.project_id WHERE b.destination_id = destinations.id
+               AND (p.organization_id <> destinations.organization_id OR i.organization_id <> destinations.organization_id)))::boolean AS foreign_reference
+FROM destinations
+WHERE destinations.organization_id = $1
+    AND ($2::bigint = 0 OR destinations.id = $2::bigint)
+    AND ($3::text = '' OR destinations.name = $3::text)
+ORDER BY destinations.name
+`
+
+type DestinationCatalogParams struct {
+	OrgID           int64  `json:"org_id"`
+	ResourceID      int64  `json:"resource_id"`
+	DestinationName string `json:"destination_name"`
+}
+
+type DestinationCatalogRow struct {
+	Destination      Destination `json:"destination"`
+	Databases        int64       `json:"databases"`
+	Volumes          int64       `json:"volumes"`
+	Buckets          int64       `json:"buckets"`
+	ForeignReference bool        `json:"foreign_reference"`
+}
+
+func (q *Queries) DestinationCatalog(ctx context.Context, arg DestinationCatalogParams) ([]DestinationCatalogRow, error) {
+	rows, err := q.db.Query(ctx, destinationCatalog, arg.OrgID, arg.ResourceID, arg.DestinationName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DestinationCatalogRow
+	for rows.Next() {
+		var i DestinationCatalogRow
+		if err := rows.Scan(
+			&i.Destination.ID,
+			&i.Destination.OrganizationID,
+			&i.Destination.Name,
+			&i.Destination.Endpoint,
+			&i.Destination.Bucket,
+			&i.Destination.Region,
+			&i.Destination.AccessKey,
+			&i.Destination.SecretKey,
+			&i.Destination.CreatedAt,
+			&i.Databases,
+			&i.Volumes,
+			&i.Buckets,
+			&i.ForeignReference,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const destinationReadGrantLive = `-- name: DestinationReadGrantLive :one
+WITH grant_rows AS MATERIALIZED (
+    SELECT t.expires_at
+    FROM api_tokens t
+    JOIN members m ON m.user_id = t.user_id AND m.organization_id = t.org_id
+    WHERE t.id = $1 AND t.user_id = $2
+        AND t.org_id = $3 AND t.level = $4
+        AND m.role IN ('owner', 'admin', 'member')
+    FOR SHARE OF t, m
+)
+SELECT EXISTS (SELECT 1 FROM grant_rows WHERE expires_at IS NULL OR expires_at > clock_timestamp())
+`
+
+type DestinationReadGrantLiveParams struct {
+	TokenID    int64  `json:"token_id"`
+	UserID     int64  `json:"user_id"`
+	OrgID      int64  `json:"org_id"`
+	TokenLevel string `json:"token_level"`
+}
+
+func (q *Queries) DestinationReadGrantLive(ctx context.Context, arg DestinationReadGrantLiveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, destinationReadGrantLive,
+		arg.TokenID,
+		arg.UserID,
+		arg.OrgID,
+		arg.TokenLevel,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const getDestination = `-- name: GetDestination :one
 SELECT id, organization_id, name, endpoint, bucket, region, access_key, secret_key, created_at
 FROM destinations WHERE id = $1
@@ -145,4 +265,30 @@ func (q *Queries) ListDestinationsByOrg(ctx context.Context, organizationID int6
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockOrgDestination = `-- name: LockOrgDestination :one
+SELECT id, organization_id, name, endpoint, bucket, region, access_key, secret_key, created_at FROM destinations WHERE organization_id = $1 AND id = $2 FOR UPDATE
+`
+
+type LockOrgDestinationParams struct {
+	OrganizationID int64 `json:"organization_id"`
+	ID             int64 `json:"id"`
+}
+
+func (q *Queries) LockOrgDestination(ctx context.Context, arg LockOrgDestinationParams) (Destination, error) {
+	row := q.db.QueryRow(ctx, lockOrgDestination, arg.OrganizationID, arg.ID)
+	var i Destination
+	err := row.Scan(
+		&i.ID,
+		&i.OrganizationID,
+		&i.Name,
+		&i.Endpoint,
+		&i.Bucket,
+		&i.Region,
+		&i.AccessKey,
+		&i.SecretKey,
+		&i.CreatedAt,
+	)
+	return i, err
 }

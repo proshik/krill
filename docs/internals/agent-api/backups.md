@@ -4,9 +4,17 @@
 
 `api.Backups` covers tenant schedules. `api.StateBackups` has a separate operator gate and request IDs. Do not infer restore privileges from either read or a successful run.
 
+The destination catalog omits rows referenced through a schedule that breaks the organization chain. Looking up such a row by ID or name returns not found, including preview and apply with a confirmation issued before the broken reference appeared. The cookie panel and bearer API share pending confirmations: deleting a destination invalidates every pending confirmation for that name in the organization, even one created when the name was free. Safe legacy origins compare canonically on exact repeats; control characters in old display names are escaped without changing stored names.
+
+Bearer reads recheck the exact PAT and current organization membership after loading the catalog and before returning a result. The cookie panel keeps its separate membership check.
+
 | Action | Panel | REST | MCP | CLI | Access | Modes | Boundary |
 |---|---|---|---|---|---|---|---|
-| S3 destinations | `GET O/destinations`, `POST O/destinations`, `POST O/destinations/{destID}/delete` | — | — | — | — | S | Gap [KRL-082] (destinations): backups show referenced names only. |
+| List S3 destinations | `GET O/destinations` | `GET /backup-destinations` | `krill_list_backup_destinations` | `backups destinations list` | read | S | Covered: safe metadata, readiness and counts by schedule kind. |
+| Inspect S3 destination | `GET O/destinations` | `GET /backup-destinations/{resourceID}` | `krill_get_backup_destination` | `backups destinations show` | read | S | Covered: exact organization-scoped ID and removal revision. |
+| Preview S3 destination | — | `POST /backup-destinations/preview` | `krill_preview_backup_destination` | `backups destinations create` | operator | S | Exception: the CLI previews before prompting; the panel submits directly. No credentials, S3 traffic or destination write in preview. |
+| Create S3 destination | `POST O/destinations` | `POST /backup-destinations` | — | `backups destinations create` | operator | S | Exception: protected REST input by a live organization owner; panel keeps admin/owner session access. `HeadBucket` only. |
+| Delete unused S3 destination | `POST O/destinations/{destID}/delete` | `POST /backup-destinations/{resourceID}/delete` | `krill_delete_backup_destination` | `backups destinations delete` | operator | S | Covered: confirm ID and revision; all three schedule types block delete, no object removal. |
 | List backups and results | `GET E/databases/{dbID}`, `GET A/`, `GET E/buckets/{bucketID}` | `GET /backups` | `krill_list_backups` | `backups` | read | S | Covered: database, volume and bucket schedules and last results, not objects. |
 | Run configured backup | `POST E/databases/{dbID}/backups/{backupID}/run`, `POST A/volumes/backups/{vbID}/run`, `POST E/buckets/{bucketID}/backups/{bbID}/run` | `POST /backups/{kind}/{backupID}/run` | `krill_backup_now` | `backups run` | write | S | Covered: retention applies; compare started_at with final last_run_at. |
 | Schedule, prefix, retention, enable and delete | `POST E/databases/{dbID}/backups`, `POST E/databases/{dbID}/backups/{backupID}/toggle`, `POST E/databases/{dbID}/backups/{backupID}/delete`, `POST A/volumes/{volID}/backups`, `POST A/volumes/backups/{vbID}/toggle`, `POST A/volumes/backups/{vbID}/delete`, `POST E/buckets/{bucketID}/backups`, `POST E/buckets/{bucketID}/backups/{bbID}/toggle`, `POST E/buckets/{bucketID}/backups/{bbID}/delete` | — | — | — | — | S | Gap [KRL-083] (backup_schedules): no schedule writes. |
@@ -20,7 +28,6 @@
 | Pause or resume state backup | `POST O/krill-backups/enabled` | `PUT /state-backup/enabled` | `krill_state_backup_set_enabled` | `state-backup pause`, `state-backup resume` | operator | S | Covered: explicit desired state and revision; pause acknowledges skipping the pre-update snapshot, but manual UUID runs remain available. |
 | Confirm state backup target and replace keys | `POST O/krill-backups` | `PUT /state-backup/target` | — | `state-backup target` | operator | S | Exception: protected operator input only; no credentials in MCP. No restore or download. |
 
-[KRL-082]: ../../../tasks/KRL-082-backup-destinations-api.md
 [KRL-083]: ../../../tasks/KRL-083-backup-schedules-api.md
 [KRL-084]: ../../../tasks/KRL-084-backup-recovery-api.md
 [KRL-085]: ../../../tasks/KRL-085-bucket-restore-api.md

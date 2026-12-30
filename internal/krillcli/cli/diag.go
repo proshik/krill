@@ -362,7 +362,7 @@ backup's page in the web UI.`,
 	}
 	cmd.Flags().StringVar(&app, "app", "", "only this app's backups: numeric id or project/environment/app")
 	cmd.Flags().StringVar(&env, "env", "", "only this environment's backups: project/environment")
-	cmd.AddCommand(newBackupRunCmd())
+	cmd.AddCommand(newBackupRunCmd(), newDestinationsCmd())
 	return cmd
 }
 

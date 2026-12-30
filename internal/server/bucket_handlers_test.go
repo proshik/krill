@@ -13,6 +13,7 @@ import (
 
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/secret"
+	"github.com/proshik/krill/internal/web/i18n"
 )
 
 // bucketFixture is an org with an S3 server, two environments and an app in
@@ -431,9 +432,31 @@ func TestBucketBackupStorageIdentity(t *testing.T) {
 	if rec := postForm(t, f.h, base, f.cookie, url.Values{"destination_id": {i64(d2.ID)}, "schedule_preset": {"daily"}, "retention": {"1"}}); !hasErrFlash(rec) {
 		t.Fatal("a second destination naming the same storage must be refused")
 	}
-	rec := postForm(t, f.h, "/orgs/"+i64(f.org.ID)+"/destinations/"+i64(d1.ID)+"/delete", f.cookie, url.Values{})
-	if msg, _ := url.QueryUnescape(flashCookieValue(rec)); !hasErrFlash(rec) || strings.Contains(msg, "violates") {
-		t.Fatalf("deleting storage in use must be refused cleanly, got %q", msg)
+	destinations := "/orgs/" + i64(f.org.ID) + "/destinations"
+	deletePath := destinations + "/" + i64(d1.ID) + "/delete"
+	req := httptest.NewRequest(http.MethodGet, destinations, nil)
+	req.AddCookie(f.cookie)
+	page := httptest.NewRecorder()
+	f.h.ServeHTTP(page, req)
+	_, form, found := strings.Cut(page.Body.String(), `action="`+deletePath+`"`)
+	if page.Code != http.StatusOK || !found {
+		t.Fatalf("destination delete form not found: HTTP %d", page.Code)
+	}
+	form, _, _ = strings.Cut(form, "</form>")
+	revision := destinationRevisionField.FindStringSubmatch(form)
+	if len(revision) != 2 {
+		t.Fatal("destination delete form has no revision")
+	}
+	rec := postForm(t, f.h, deletePath, f.cookie, url.Values{
+		"confirm_id": {i64(d1.ID)}, "expected_revision": {revision[1]},
+	})
+	msg, err := url.QueryUnescape(flashCookieValue(rec))
+	want := "err:" + i18n.T(ctx, "flash.err.dest_in_use")
+	if err != nil || rec.Code != http.StatusSeeOther || msg != want {
+		t.Fatalf("delete storage in use: got HTTP %d and flash %q, want HTTP 303 and %q", rec.Code, msg, want)
+	}
+	if stored, err := f.q.GetDestination(ctx, d1.ID); err != nil || stored != d1 {
+		t.Fatal("deleting storage in use removed or changed the destination")
 	}
 }
 
