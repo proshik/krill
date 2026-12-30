@@ -20,6 +20,7 @@ touches:
   - internal/server/destination_handlers.go
   - internal/server/destination_handlers_test.go
   - internal/server/backup_ux_test.go
+  - internal/server/bucket_handlers_test.go
   - internal/web/templates/destinations.templ
   - internal/web/templates/destinations_templ.go
   - internal/web/templates/backup_block.templ

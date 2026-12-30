@@ -17,6 +17,7 @@ touches:
   - internal/server/webhook_handlers.go
   - internal/server/webhook_admin_test.go
   - internal/server/webhook_handlers_test.go
+  - internal/server/panel_navigation_test.go
   - internal/server/app_handlers.go
   - internal/web/templates/app_detail.templ
   - internal/web/templates/app_detail_templ.go
