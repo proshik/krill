@@ -22,6 +22,9 @@ func lifecycleTools() []toolRegistration {
 func runtimeTools() []toolRegistration {
 	return []toolRegistration{
 		{toolAppConfig, registerAppConfig},
+		sourceTool("krill_app_autodeploy", "Read auto-deploy status and revision, never its credential. Stock only.", false,
+			[]string{"app"}, nil, registerAutoDeployRead),
+		{toolSetAutoDeploy, registerSetAutoDeploy},
 		sourceTool("krill_app_source", "Read saved source and revision, not the live release. Stock only.", false,
 			[]string{"app"}, nil, registerSourceRead),
 		sourceTool("krill_create_git_app", "Operator: create an internal Dockerfile app without deploying. Obtain explicit approval before sending confirm:true. Never send credentials. Stock only.", true,

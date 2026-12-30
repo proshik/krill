@@ -2,12 +2,15 @@ package server_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/proshik/krill/internal/api"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/docker"
+	"github.com/proshik/krill/internal/secret"
 )
 
 func TestPanelSettingsReturnToSection(t *testing.T) {
@@ -19,9 +22,6 @@ func TestPanelSettingsReturnToSection(t *testing.T) {
 	}{
 		{"registry", "s-source", url.Values{}},
 		{"git-credential", "s-source", url.Values{}},
-		{"autodeploy/enable", "s-auto", url.Values{}},
-		{"autodeploy/regenerate", "s-auto", url.Values{}},
-		{"autodeploy/disable", "s-auto", url.Values{}},
 		{"ports", "s-ports", url.Values{"host_port": {"2345"}, "container_port": {"80"}, "protocol": {"tcp"}}},
 		{"placement", "s-place", url.Values{"placement_mode": {"any"}}},
 		{"volumes", "s-vol", url.Values{"name": {"data"}, "mount_path": {"/data"}}},
@@ -34,6 +34,50 @@ func TestPanelSettingsReturnToSection(t *testing.T) {
 			t.Errorf("%s: redirected to %q instead of %s", tc.action, got, tc.section)
 		}
 	}
+
+	t.Run("auto-deploy", func(t *testing.T) {
+		f := lifecycleServer(t, noopEngine{}, noopBuilder{}, false)
+		secret.Init("panel-navigation-test-key")
+		t.Cleanup(func() { secret.Init("") })
+		for _, tc := range []struct {
+			name, action string
+			enabled      bool
+		}{
+			{"install", "regenerate", false},
+			{"enable", "enable", true},
+			{"disable", "disable", false},
+		} {
+			if !t.Run(tc.name, func(t *testing.T) {
+				ctx := t.Context()
+				before, err := api.PanelAutoDeploy(ctx, f.q, f.orgID, f.id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				form := url.Values{"kind": {before.Kind}, "expected_revision": {before.Revision}, "confirm": {"true"}}
+				if tc.name == "install" {
+					form.Set("secret", strings.Repeat("5b", 32))
+					form.Set("secure_channel_ready", "true")
+				}
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "https://example.com"+f.ui+"/autodeploy/"+tc.action, strings.NewReader(form.Encode()))
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req.AddCookie(f.cookie)
+				w := httptest.NewRecorder()
+				f.Config.Handler.ServeHTTP(w, req)
+				if w.Code != http.StatusSeeOther || hasErrFlash(w) {
+					t.Fatalf("%s failed: %d", tc.action, w.Code)
+				}
+				if got := w.Header().Get("Location"); got != f.ui+"?tab=settings#s-auto" {
+					t.Errorf("%s: redirected to %q instead of auto-deploy settings", tc.action, got)
+				}
+				after, err := api.PanelAutoDeploy(ctx, f.q, f.orgID, f.id)
+				if err != nil || !after.CredentialConfigured || after.Enabled != tc.enabled || after.Revision == before.Revision {
+					t.Fatalf("%s did not save the expected auto-deploy state: %v", tc.action, err)
+				}
+			}) {
+				return
+			}
+		}
+	})
 }
 
 func TestPanelBackupReturnWithoutReferer(t *testing.T) {

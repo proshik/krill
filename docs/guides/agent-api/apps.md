@@ -72,4 +72,49 @@ image, including a new digest under the same tag. Follow the accepted deployment
 ID to convergence. If the write receipt is lost (CLI exit 4), re-read the saved
 source or verify the exact create intent instead of automatically resubmitting.
 
+## Auto-deploy
+
+| Operation | Stock REST (under `/api/v1`) | MCP | `krill-cli` |
+|---|---|---|---|
+| Read status | `GET /apps/{ref}/autodeploy` | `krill_app_autodeploy` (`app`) | `autodeploy APP` |
+| Set enabled | `PUT /apps/{ref}/autodeploy` | `krill_set_app_autodeploy` (body plus `app`) | `set-autodeploy APP` (one JSON object on stdin) |
+| Install or replace a credential | `PUT /apps/{ref}/autodeploy-secret` (manual protected client only) | not available | `--context NAME set-autodeploy-secret APP` |
+
+Status requires a valid token with live organization membership. It returns `app_id`, `kind`,
+`enabled`, `credential_configured` and `revision`; presence does not prove readability or
+setup at the recipient. The kinds are `github_push` (Dockerfile) and `ci_deploy_hook` (image).
+Writes require `operator` plus live org admin/owner and instance admin; credential writes also
+require org owner. Existing tokens keep their levels: `write` and `provision` do not gain these
+writes. Insufficient rights are refused before application lookup; a foreign app with sufficient
+rights is not found. Neither operation is exposed in fixed or return-only ingress.
+
+For a toggle, confirm the instance, application, mechanism and desired value before submitting:
+
+```json
+{"kind":"ci_deploy_hook","enabled":false,"expected_revision":"<revision from status>","confirm":true}
+```
+
+A repeated toggle with the current revision and matching state returns `changed:false` and keeps
+the revision and credential. A stale revision is refused, including a replay after a changed
+write. Turning the hook off does not cancel jobs already accepted. It can be re-enabled with the
+same credential; it cannot be enabled without a usable stored credential.
+
+For installation or replacement, leave the hook off, generate 32 random bytes as 64 hex characters
+in a password manager, and arrange protected transfer directly to the webhook recipient. Use
+**Settings → Auto-deploy** as the organization owner or the dedicated command with an explicit saved
+HTTPS context in a trusted, unrecorded foreground terminal. Do not put a value in flags, shell
+environment, command arguments, redirected input, transcripts or MCP. The command reads it with
+terminal echo off. It submits `kind`, `expected_revision`, `confirm:true`,
+`secure_channel_ready:true` and the protected value to the write-only endpoint. The server requires
+HTTPS and storage encryption; a flag is not proof of a person or of remote setup. Saving does not
+turn the hook on, and Krill does not change any GitHub or CI settings for you. Set the same value
+at the recipient outside the agent and enable only after checking setup. Replacing the credential
+invalidates the old one.
+
+On a stale revision, review a fresh status before confirming a new request. On CLI exit 4 or
+an unconfirmed panel save, read status and keep the hook off if the credential is uncertain.
+The panel redirects to Settings to refresh the state. A newer revision is not proof that the
+intended value was installed. Do not replay, transmit another credential or enable blindly.
+See [webhook delivery rules](../agent-api.md#webhooks) separately.
+
 [Actions, access and modes](../../internals/agent-api/apps.md) · [API setup](../agent-api.md) · [CLI setup](../krill-cli.md)

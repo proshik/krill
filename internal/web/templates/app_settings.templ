@@ -272,34 +272,73 @@ templ buildSection(c AppCtx) {
 }
 
 templ autoDeploySection(c AppCtx) {
-	<section class="sec" id="s-auto" aria-labelledby="auto-h">
+	<section class="sec" id="s-auto" aria-labelledby="auto-h" hx-history="false">
 		<div class="sec-head">
 			<h3 id="auto-h">{ i18n.T(ctx, "autodeploy.title") }</h3>
-			if c.AutoDeploy {
-				<form method="post" action={ templ.SafeURL(c.base() + "/autodeploy/disable") }>
-					@SwitchButton(true, i18n.T(ctx, "common.on"), i18n.T(ctx, "common.off"))
-				</form>
-			} else {
-				<form method="post" action={ templ.SafeURL(c.base() + "/autodeploy/enable") }>
-					@SwitchButton(false, i18n.T(ctx, "common.on"), i18n.T(ctx, "common.off"))
-				</form>
+			if c.AutoDeployRevision != "" && (c.AutoDeploy || c.AutoDeployConfigured) {
+				if c.AutoDeploy {
+					<form method="post" hx-boost="false" action={ templ.SafeURL(c.base() + "/autodeploy/disable") } data-confirm={ i18n.T(ctx, "autodeploy.confirm_disable") } onsubmit="return krillConfirm(this)">
+						@autoDeployIntent(c)
+						@SwitchButton(true, i18n.T(ctx, "common.on"), i18n.T(ctx, "common.off"))
+					</form>
+				} else {
+					<form method="post" hx-boost="false" action={ templ.SafeURL(c.base() + "/autodeploy/enable") } data-confirm={ i18n.T(ctx, "autodeploy.confirm_enable") } onsubmit="return krillConfirm(this)">
+						@autoDeployIntent(c)
+						@SwitchButton(false, i18n.T(ctx, "common.on"), i18n.T(ctx, "common.off"))
+					</form>
+				}
 			}
 		</div>
-		if c.AutoDeploy {
+		if c.AutoDeployRevision != "" {
 			@ui.CopyField("hook", i18n.T(ctx, "autodeploy.url"), c.WebhookURL, false, i18n.T(ctx, "common.copy"), i18n.T(ctx, "common.reveal"))
-			@ui.CopyField("hsec", i18n.T(ctx, "autodeploy.secret"), c.WebhookSecret, true, i18n.T(ctx, "common.copy"), i18n.T(ctx, "common.reveal"))
-			if c.App.SourceType == "image" {
-				<p class="hint">{ i18n.T(ctx, "autodeploy.hint_image") }</p>
+			if c.AutoDeployKind == "ci_deploy_hook" {
+				<p class="hint">{ i18n.T(ctx, "autodeploy.ci_setup") }</p>
 			} else {
-				<p class="hint">{ i18n.T(ctx, "autodeploy.hint_dockerfile") }</p>
+				<p class="hint">{ i18n.T(ctx, "autodeploy.github_setup") }</p>
 			}
-			<form method="post" hx-boost="false" action={ templ.SafeURL(c.base() + "/autodeploy/regenerate") } data-confirm={ i18n.T(ctx, "autodeploy.regenerate_q") } data-more={ i18n.T(ctx, "autodeploy.regenerate_warn") } data-ok={ i18n.T(ctx, "autodeploy.regenerate") } onsubmit="return krillConfirm(this)">
-				<button type="submit" class="pill">{ i18n.T(ctx, "autodeploy.regenerate") }</button>
-			</form>
+			if c.AutoDeploy {
+				<p class="hint">{ i18n.T(ctx, "autodeploy.disable_first") }</p>
+			} else if c.Role != "owner" {
+				<p class="hint">{ i18n.T(ctx, "autodeploy.owner_only") }</p>
+			} else if !c.AutoDeployProtected {
+				<p class="hint">{ i18n.T(ctx, "flash.err.autodeploy_protected") }</p>
+			} else {
+				if c.AutoDeployConfigured {
+					<p class="hint">{ i18n.T(ctx, "autodeploy.secret_saved") }</p>
+				}
+				<form method="post" hx-boost="false" autocomplete="off" action={ templ.SafeURL(c.base() + "/autodeploy/regenerate") } data-confirm={ i18n.T(ctx, autoDeployConfirmKey(c.AutoDeployConfigured)) } onsubmit="return krillConfirm(this)">
+					@autoDeployIntent(c)
+					<p class="hint" id="auto-secret-help">{ i18n.T(ctx, "autodeploy.secret_help") }</p>
+					<label for="auto-secret">{ i18n.T(ctx, "autodeploy.secret") }</label>
+					<input type="password" id="auto-secret" name="secret" required pattern="[0-9a-fA-F]{64}" minlength="64" maxlength="64" autocomplete="new-password" aria-describedby="auto-secret-help"/>
+					<label><input type="checkbox" name="secure_channel_ready" value="true" required/> { i18n.T(ctx, "autodeploy.secure_channel") }</label>
+					<button type="submit" class="pill">{ i18n.T(ctx, autoDeployActionKey(c.AutoDeployConfigured)) }</button>
+				</form>
+			}
 		} else {
-			<p class="hint">{ i18n.T(ctx, "autodeploy.desc") }</p>
+			<p class="hint">{ i18n.T(ctx, "flash.err.autodeploy") }</p>
 		}
 	</section>
+}
+
+templ autoDeployIntent(c AppCtx) {
+	<input type="hidden" name="kind" value={ c.AutoDeployKind }/>
+	<input type="hidden" name="expected_revision" value={ c.AutoDeployRevision }/>
+	<input type="hidden" name="confirm" value="true"/>
+}
+
+func autoDeployConfirmKey(configured bool) string {
+	if configured {
+		return "autodeploy.confirm_replace"
+	}
+	return "autodeploy.install_secret"
+}
+
+func autoDeployActionKey(configured bool) string {
+	if configured {
+		return "autodeploy.replace_secret"
+	}
+	return "autodeploy.install_secret"
 }
 
 // appPortsSection is the raw host-port publications, past the gateway.

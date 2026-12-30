@@ -94,6 +94,17 @@ values, including values split across output chunks, before storing or streaming
 the output. This cannot recognize values transformed or encoded by your command.
 Do not print secrets or put them in the command text; use environment variables.
 
+## Auto-deploy
+
+In **Settings → Auto-deploy**, Dockerfile apps use a signed GitHub push; image apps
+use a CI deploy hook. Both are off by default. The panel shows the hook URL but
+never its credential. The organization owner prepares the credential and enters
+it through an HTTPS form or the protected [manual CLI command](agent-api/apps.md#auto-deploy)
+while the hook is off. Transfer the same credential to the recipient separately,
+then enable the hook. A CI request must use `Authorization: Bearer`, not a bare
+Authorization value, a command-line secret, or a token in the URL. Disabling
+keeps the credential and does not stop deployments already admitted.
+
 ## Roll back an application release
 
 In **Deployments**, organization admins can choose **Rollback** on a confirmed
