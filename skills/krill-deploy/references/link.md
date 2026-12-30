@@ -1,8 +1,13 @@
 # Link sessions, pairing and egress
 
-Stock CLI supports `link inventory`, `link traffic PEER` and `link ingress`, not status of
-the Link instance, pairing, role, peer, destination, grant or app egress controls.
-Use a protected operator channel for credentials; never request a code through a model.
+Stock CLI supports `link status`, `set-role`, `remove-peer`, `unpair`,
+`set-destinations`, `set-org-grants`, `link app status` and `link app set-egress`,
+alongside inventory, traffic and ingress. The controls require an explicit
+saved context; use the existing API reads if no CLI context has been set up.
+Do not run `link pair` or request, issue, accept or handle a pairing code through
+a model. The human operator runs `link pair --relay-context RELAY --client-context CLIENT --peer-name PEER`
+locally in a trusted foreground terminal, with two explicitly named HTTPS
+contexts. Only the operator can confirm both installations and the channel.
 
 1. Check `krill_whoami` against the intended installation, then read
    `krill_link_status` for the role, connection state, certificate
@@ -13,30 +18,25 @@ Use a protected operator channel for credentials; never request a code through a
    `krill_link_set_role` with `role` (`off`, `client`, `relay`) and, for a relay,
    `link_host`. `krill_link_remove_peer` takes the relay peer's `name` and
    closes its session. `krill_link_unpair` forgets only the local client pair.
-3. On the relay, `krill_link_pairing_code` takes `peer_name` and returns
-   `{code, expires_at}`. The intended client must be able to reach **`link_host:443`**,
-   the address embedded by the API. If it needs a different dial address, the relay
-   operator can set an address override in Settings → Link when issuing the code;
-   the certificate name and CA pin stay tied to the relay. On the client,
-   `krill_link_pair` takes `{code}`. Use a channel that keeps the credential out
-   of model transcripts, prompts, logs and chat, or let the operator pair directly.
-   Issuance is not idempotent: **never retry it automatically** after a timeout
-   or lost response. If redemption is uncertain, read status on both sides: check
-   the client's saved pair and the relay's peer and open-code metadata. A saved
-   pair, including `already_paired`, is not a reason to retry; that refusal does
-   not prove which code was used. For an unpaired client with a retryable failure,
-   retry only with the same still-live code in the same client process while it
-   retains the original pending key. If that key or code is gone and either side
-   has state left over, agree on the exact cleanup with the operator before
-   removing a peer, unpairing or issuing a replacement.
+3. For pairing, hand off to the operator. The client must reach **`link_host:443`**
+   from its network; status is not a route probe. The operator must also verify
+   that the API endpoints and TLS terminators do not record bodies. The CLI has
+   no code output or input, and no redirect, proxy, address override, or repeat.
+   After an uncertain result check status on both sides: the client saved pair
+   and the relay peer and open invitations. `already_paired` does not identify the
+   request that took effect. Let a residual invitation expire (ten minutes).
+   Do not retry, issue a replacement, remove a peer, or unpair as automatic recovery.
 4. To change an instance list, read its current value first and confirm the
    complete desired set, including any removals. On a relay call
    `krill_link_set_destinations` with `destinations` (an array of `host:port`
    strings); on a client call `krill_link_set_org_grants` with `orgs` (an array
    of numeric organization IDs). `[]` clears the whole list. Both replace
-   atomically; invalid input leaves the current set intact. The rollback gate
-   can refuse additions to `orgs` but never blocks revocation alone. Read
-   status back; narrowing a list affects new egress connections.
+   atomically; invalid input leaves the current set intact. The CLI requires
+   `--clear` for an empty set, previews removals and waits for an explicit terminal
+   confirmation. It does not provide a compare-and-swap guarantee: use a window
+   without concurrent edits. The rollback gate can refuse grant additions but
+   does not block revocation alone; an ingress guard may still refuse it. Re-read
+   after refusal or loss, never resend blindly. Narrowing affects new connections.
 5. In a granted client organization, use `krill_app_link` to read the saved
    and offered destinations. **Get explicit production confirmation before
    saving**, not just before deploying: a save can change routes for an app
