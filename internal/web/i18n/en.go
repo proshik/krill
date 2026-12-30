@@ -867,6 +867,7 @@ var en = map[string]string{
 	"dest.confirm_delete_more":             "objects in S3 will not be deleted.",
 	"dest.secure_hint":                     "checking bucket access does not guarantee that backups can be written or restored.",
 	"flash.err.autodeploy_protected":       "saving a webhook secret requires HTTPS and storage encryption.",
+	"flash.err.autodeploy_unknown":         "could not confirm whether auto-deploy settings were saved. Reload and check the current settings before trying again.",
 	"flash.ok.autodeploy_secret":           "webhook secret saved. Auto-deploy is still off.",
 	"autodeploy.install_secret":            "set secret",
 	"autodeploy.replace_secret":            "replace secret",
