@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"path"
@@ -16,6 +17,7 @@ import (
 )
 
 type backupServices struct {
+	scheduleReload      map[string]func(context.Context) error
 	backupSvc           *backup.Service
 	reloadBackups       func()
 	volumeSvc           *volume.VolumeService
@@ -93,143 +95,23 @@ func (s *Server) dbBase(r *http.Request, ldbID int64) string {
 
 // addBackup creates a backup config for a logical database (admin-only).
 func (s *Server) addBackup(w http.ResponseWriter, r *http.Request) {
-	o, _, ok := s.loadOrg(w, r)
-	if !ok {
-		return
-	}
-	ld, ok := s.loadLogicalDB(w, r)
-	if !ok {
-		return
-	}
-	dbID := ld.ID
-
-	destID, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("destination_id")), 10, 64)
-	if err != nil {
-		s.flashErrT(w, r, "flash.err.invalid_destination")
-		return
-	}
-	schedule, serr := backup.CronForPreset(strings.TrimSpace(r.FormValue("schedule_preset")), strings.TrimSpace(r.FormValue("schedule_custom")))
-	if serr != nil {
-		s.flashErrT(w, r, "flash.err.invalid_schedule")
-		return
-	}
-	retention, err := strconv.Atoi(strings.TrimSpace(r.FormValue("retention")))
-	if err != nil || retention < 1 {
-		s.flashErrT(w, r, "flash.err.retention_min")
-		return
-	}
-	prefix := strings.TrimSpace(r.FormValue("prefix"))
-
-	dest, err := s.q.GetDestination(r.Context(), destID)
-	if err != nil || dest.OrganizationID != o.ID {
-		logFrom(r).Info("addBackup: destination not found or org mismatch", "destination_id", destID, "org_id", o.ID, "db_id", dbID)
-		s.flashErrT(w, r, "flash.err.invalid_destination")
-		return
-	}
-
-	// Two configs writing to the same destination and prefix share one S3
-	// directory: their dumps land side by side and each one's retention deletes
-	// the other's. A double-submitted form is the usual way to get a second.
-	s.createMu.Lock()
-	defer s.createMu.Unlock()
-	existing, err := s.q.ListBackupsByLogicalDB(r.Context(), dbID)
-	if err != nil {
-		logFrom(r).Error("addBackup: list backups failed", "err", err, "db_id", dbID)
-		s.flashErrT(w, r, "flash.err.internal")
-		return
-	}
-	for _, e := range existing {
-		if e.DestinationID == destID && e.Prefix == prefix {
-			s.flashErrT(w, r, "flash.err.backup_duplicate")
-			return
-		}
-	}
-
-	b, err := s.q.CreateBackup(r.Context(), db.CreateBackupParams{
-		LogicalDatabaseID: dbID,
-		DestinationID:     destID,
-		Schedule:          schedule,
-		Prefix:            prefix,
-		Retention:         int32(retention),
-		Enabled:           true,
-	})
-	if err != nil {
-		logFrom(r).Error("addBackup: create failed", "err", err, "db_id", dbID, "destination_id", destID)
-		s.flashErrErr(w, r, "flash.err.create_backup", err)
-		return
-	}
-	logFrom(r).Info("backup created", "backup_id", b.ID, "db_id", dbID, "destination_id", destID, "schedule", schedule, "retention", retention)
-	if s.reloadBackups != nil {
-		s.reloadBackups()
-	}
-	s.flashOK(w, r, "flash.ok.backup_created")
-	http.Redirect(w, r, s.dbBase(r, ld.ID)+"#backups", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "database", "create")
 }
 
 // deleteBackup removes a backup config (admin-only).
 func (s *Server) deleteBackup(w http.ResponseWriter, r *http.Request) {
-	b, base, ok := s.loadBackupChain(w, r)
-	if !ok {
-		return
-	}
-	if err := s.q.DeleteBackup(r.Context(), b.ID); err != nil {
-		logFrom(r).Error("deleteBackup: delete failed", "err", err, "backup_id", b.ID)
-		s.flashErrT(w, r, "flash.err.delete_backup")
-		return
-	}
-	logFrom(r).Info("backup deleted", "backup_id", b.ID, "db_id", b.LogicalDatabaseID)
-	if s.reloadBackups != nil {
-		s.reloadBackups()
-	}
-	s.flashOK(w, r, "flash.ok.backup_deleted")
-	http.Redirect(w, r, base+"#backups", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "database", "delete")
 }
 
 // toggleBackup pauses or resumes a backup config (admin-only).
 func (s *Server) toggleBackup(w http.ResponseWriter, r *http.Request) {
-	b, base, ok := s.loadBackupChain(w, r)
-	if !ok {
-		return
-	}
-	enabled, ok := s.desiredState(w, r, "enabled")
-	if !ok {
-		return
-	}
-	if err := s.q.SetBackupEnabled(r.Context(), db.SetBackupEnabledParams{ID: b.ID, Enabled: enabled}); err != nil {
-		logFrom(r).Error("toggleBackup: update failed", "err", err, "backup_id", b.ID)
-		s.flashErrT(w, r, "flash.err.update_backup")
-		return
-	}
-	logFrom(r).Info("backup toggled", "backup_id", b.ID, "db_id", b.LogicalDatabaseID, "enabled", enabled)
-	if s.reloadBackups != nil {
-		s.reloadBackups()
-	}
-	s.flashOK(w, r, "flash.ok.backup_updated")
-	http.Redirect(w, r, base+"#backups", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "database", "enabled")
 }
 
 // runBackupNow triggers an immediate backup run (admin-only). The outcome is
 // recorded on the row's last_status; the handler always redirects.
 func (s *Server) runBackupNow(w http.ResponseWriter, r *http.Request) {
-	b, base, ok := s.loadBackupChain(w, r)
-	if !ok {
-		return
-	}
-	if s.backupSvc == nil {
-		s.flashErrT(w, r, "flash.err.backups_unavailable")
-		return
-	}
-	// Runs in the background on a detached context: a backup can take minutes,
-	// so it must not tie up the request and must finish even if the client
-	// disconnects. The outcome is recorded on the row's last_status.
-	if err := s.backupSvc.StartBackup(b.ID, time.Now(), 30*time.Minute); err != nil {
-		logFrom(r).Info("backup run refused", "err", err, "backup_id", b.ID)
-		s.flashErrT(w, r, "flash.err.backup_running")
-		return
-	}
-	logFrom(r).Info("backup run started", "backup_id", b.ID, "db_id", b.LogicalDatabaseID)
-	s.flashOK(w, r, "flash.ok.backup_started")
-	http.Redirect(w, r, base+"#backups", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "database", "run")
 }
 
 // restoreBackup restores a stored object into the DB (admin-only).

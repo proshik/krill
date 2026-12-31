@@ -1,19 +1,16 @@
 -- name: CreateVolumeBackup :one
 INSERT INTO volume_backups (app_volume_id, destination_id, schedule, prefix, retention, enabled)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at;
+RETURNING *;
 
 -- name: GetVolumeBackup :one
-SELECT id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at
-FROM volume_backups WHERE id = $1;
+SELECT * FROM volume_backups WHERE id = $1;
 
 -- name: ListVolumeBackupsByVolume :many
-SELECT id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at
-FROM volume_backups WHERE app_volume_id = $1 ORDER BY created_at;
+SELECT * FROM volume_backups WHERE app_volume_id = $1 ORDER BY created_at;
 
 -- name: ListEnabledVolumeBackups :many
-SELECT id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at
-FROM volume_backups WHERE enabled = true;
+SELECT * FROM volume_backups WHERE enabled = true;
 
 -- name: SetVolumeBackupEnabled :exec
 UPDATE volume_backups SET enabled = $2 WHERE id = $1;

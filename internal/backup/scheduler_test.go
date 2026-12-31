@@ -9,6 +9,18 @@ import (
 
 type fakeSchedStore struct{ backups []SchedBackup }
 
+func TestReloadSkipsLegacyBareTimezone(t *testing.T) {
+	store := &fakeSchedStore{backups: []SchedBackup{
+		{ID: 1, Schedule: "CRON_TZ=UTC"},
+		{ID: 2, Schedule: "0 3 * * *"},
+	}}
+	s := NewScheduler(store, func(context.Context, int64) {})
+	defer s.Stop()
+	if err := s.Reload(); err != nil || s.entryCount() != 1 {
+		t.Fatalf("reload with a malformed legacy schedule = %v, entries = %d", err, s.entryCount())
+	}
+}
+
 func (f *fakeSchedStore) ListEnabledBackups(ctx context.Context) ([]SchedBackup, error) {
 	return f.backups, nil
 }

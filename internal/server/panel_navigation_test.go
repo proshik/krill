@@ -84,7 +84,7 @@ func TestPanelBackupReturnWithoutReferer(t *testing.T) {
 	h, q, svc := newServer(t)
 	org, project, env, id := seedBackupFixture(t, q, svc, "owner@example.org")
 	base := "/orgs/" + i64(org) + "/projects/" + i64(project) + "/environments/" + i64(env) + "/databases/" + i64(id)
-	r := postForm(t, h, base+"/backups", loginAs(t, q, "owner@example.org"), url.Values{
+	r := postSchedulePolicy(t, h, base+"/backups", loginAs(t, q, "owner@example.org"), url.Values{
 		"destination_id": {i64(destID(t, q, org))}, "schedule_preset": {"off"}, "retention": {"7"},
 	})
 	if hasErrFlash(r) || r.Header().Get("Location") != base+"#backups" {

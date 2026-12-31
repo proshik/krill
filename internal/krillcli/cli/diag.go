@@ -362,7 +362,7 @@ backup's page in the web UI.`,
 	}
 	cmd.Flags().StringVar(&app, "app", "", "only this app's backups: numeric id or project/environment/app")
 	cmd.Flags().StringVar(&env, "env", "", "only this environment's backups: project/environment")
-	cmd.AddCommand(newBackupRunCmd(), newDestinationsCmd())
+	cmd.AddCommand(newBackupRunCmd(), newDestinationsCmd(), newBackupSchedulesCmd())
 	return cmd
 }
 
@@ -424,6 +424,20 @@ running when --timeout ran out or a later run overwrote the result.`,
 			s, err := connect(false)
 			if err != nil {
 				return err
+			}
+			keep := int32(0)
+			if list, err := s.api.Backups(cmd.Context(), client.BackupFilter{}); err == nil {
+				for _, entry := range list {
+					if entry.Kind == kind && entry.ID == id {
+						keep = entry.Retention
+						break
+					}
+				}
+			}
+			if keep > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Retention: configured to keep %d copies; a successful manual run can prune older owned copies even when paused or manual-only.\n", keep)
+			} else {
+				fmt.Fprintln(cmd.ErrOrStderr(), "Retention count unavailable. A successful manual run can prune older owned copies even when paused or manual-only.")
 			}
 			started, err := s.api.RunBackup(cmd.Context(), kind, id)
 			if err != nil {

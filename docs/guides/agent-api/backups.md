@@ -73,3 +73,60 @@ An exact creation repeat while the original row and confirmation exist does not
 change the keys; other values conflict. A deleted destination needs a new preview.
 
 [Actions, access and modes](../../internals/agent-api/backups.md) · [API setup](../agent-api.md) · [CLI setup](../krill-cli.md)
+
+## Configure tenant schedules
+
+Use a live operator PAT in stock Krill, including a previously issued one whose
+owner still has **both** the organization admin/owner role and instance admin
+rights. The panel uses its existing admin/owner cookie and works with Agent API
+off. No new write/provision or installed ingress permissions.
+
+Choose `database`, `volume` or `bucket` and the exact source ID (logical database,
+app volume or managed bucket). Pick an existing destination in the same org.
+The following request is for preview only; send it to `POST /api/v1/backups/schedules/preview`,
+`krill_preview_backup_schedule`, or `krill-cli backups schedules preview` on stdin:
+
+```json
+{"action":"create","kind":"database","source_id":17,"destination_id":3,"prefix":"daily","retention":7,"preset":"daily"}
+```
+
+Use `preset` (`off`, `hourly`, `daily`, `weekly`, `monthly`) **or** `cron` (a
+standard five-field cron expression), not both. `off` is manual-only, not a pause.
+Retention is 1–1000 copies, not days. An empty prefix must be explicit; the
+returned effective scope includes a private-to-the-schedule namespace. Examine the
+exact source, destination, scope and consequences before confirming. Preview does
+not list objects, test permissions or start any backup.
+
+Send the returned `operation_id`, `confirmation`, and `policy_hash` to `POST /api/v1/backups/schedules`
+or `krill_create_backup_schedule`. For CLI, give `backups schedules create` the complete
+preview JSON on stdin. It sends no policy fields again and verifies the receipt
+against the preview. The confirmation expires after five minutes and is bound to
+the caller, target and reviewed policy hash, not proof of human presence. Do not share confirmation data.
+
+For pause, resume or delete, get the saved revision with `backups schedules show KIND ID`
+(`GET /api/v1/backups/schedules/{kind}/{resourceID}` or `krill_get_backup_schedule`).
+These IDs identify schedules, not sources. Preview `{"action":"enabled","kind":"database","id":9,"enabled":false,"expected_revision":"REV"}`
+or `{"action":"delete","kind":"database","id":9,"expected_revision":"REV"}`.
+Apply through `PUT .../{kind}/{resourceID}/enabled` or `POST .../{kind}/{resourceID}/delete`
+(or `krill_set_backup_schedule_enabled` / `krill_delete_backup_schedule`, which also
+take `kind` and `id`). Delete repeats the schedule ID as `confirm_id`. In CLI feed
+the complete matching preview to `backups schedules pause`, `resume`, or `delete ID`.
+A manual or scheduled run or restore in progress refuses a mutation. Delete
+never removes S3 objects.
+
+A 403 is an authorization refusal, 404 is a missing or foreign target, and 409
+distinguishes stale intent, storage conflict and busy. Re-read and review, do
+not substitute a fresh revision automatically. A saved policy with `scheduler:
+pending` has committed, but installing it has not been confirmed; Krill retries
+only scheduler reload. The receipt records the original outcome; it is not a
+live scheduler health check. For an interrupted or ambiguous apply, read its exact
+`operation_id` using `GET .../schedules/operations/{operationID}`,
+`krill_backup_schedule_operation` or `backups schedules operation ID`. Do not
+automatically resubmit a mutation. A missing receipt is not approval to retry.
+
+Manual runs still use existing `backups run KIND ID --wait` / `krill_backup_now`
+and require the existing write grant. Before running, read the retention count:
+it applies after successful manual runs even when paused or off. Krill skips
+automatic cleanup of legacy scopes without provable ownership; monitor storage
+growth. Use a dedicated S3 space with versioning and prefix-isolated permissions
+for version-aware cleanup. No credentials or object access are granted here.

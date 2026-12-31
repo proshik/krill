@@ -231,6 +231,87 @@ func Upload(ctx context.Context, d Destination, key string, r io.Reader, allowPr
 	return storageError(d, err)
 }
 
+type createOnlyUploader struct{ *s3.Client }
+
+func (c createOnlyUploader) CompleteMultipartUpload(ctx context.Context, input *s3.CompleteMultipartUploadInput, options ...func(*s3.Options)) (*s3.CompleteMultipartUploadOutput, error) {
+	condition := "*"
+	input.IfNoneMatch = &condition
+	return c.Client.CompleteMultipartUpload(ctx, input, options...)
+}
+
+func UploadScheduleObject(ctx context.Context, d Destination, key string, r io.Reader, owner string, allowPrivate bool) error {
+	cl, err := clientFor(ctx, d, allowPrivate)
+	if err != nil {
+		return err
+	}
+	condition := "*"
+	input := &s3.PutObjectInput{Bucket: &d.Bucket, Key: &key, Body: r, IfNoneMatch: &condition}
+	if owner != "" {
+		input.Metadata = map[string]string{"krill-backup-owner": owner}
+	}
+	_, err = manager.NewUploader(createOnlyUploader{cl}).Upload(ctx, input)
+	return storageError(d, err)
+}
+
+type OwnedScheduleObject struct {
+	Key, Version string
+	LastModified time.Time
+}
+
+func OwnedScheduleObjects(ctx context.Context, d Destination, scope RuntimeScope, filter func(string) bool, allowPrivate bool) ([]OwnedScheduleObject, error) {
+	cl, err := clientFor(ctx, d, allowPrivate)
+	if err != nil {
+		return nil, err
+	}
+	objects, err := List(ctx, d, scope.Dir, allowPrivate)
+	if err != nil {
+		return nil, err
+	}
+	var owned []OwnedScheduleObject
+	for _, o := range objects {
+		key, ok := strings.CutPrefix(o.Key, scope.Dir)
+		if !ok || !filter(key) {
+			continue
+		}
+		h, err := cl.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &d.Bucket, Key: &o.Key})
+		if err != nil {
+			return nil, storageError(d, err)
+		}
+		if scope.Owner == "" || h.Metadata["krill-backup-owner"] != scope.Owner {
+			continue
+		}
+		if h.VersionId == nil || *h.VersionId == "" || *h.VersionId == "null" || h.LastModified == nil {
+			return nil, errors.New("backup retention: owned object version is unavailable")
+		}
+		owned = append(owned, OwnedScheduleObject{o.Key, *h.VersionId, *h.LastModified})
+	}
+	return owned, nil
+}
+
+func DeleteOwnedScheduleObject(ctx context.Context, d Destination, o OwnedScheduleObject, allowPrivate bool) error {
+	cl, err := clientFor(ctx, d, allowPrivate)
+	if err != nil {
+		return err
+	}
+	_, err = cl.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &d.Bucket, Key: &o.Key, VersionId: &o.Version})
+	return storageError(d, err)
+}
+
+func ScheduleObjectAbsent(ctx context.Context, d Destination, key string, allowPrivate bool) (bool, error) {
+	cl, err := clientFor(ctx, d, allowPrivate)
+	if err != nil {
+		return false, err
+	}
+	_, err = cl.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &d.Bucket, Key: &key})
+	if status, ok := errors.AsType[interface {
+		error
+		HTTPStatusCode() int
+	}](err); ok && status.HTTPStatusCode() == http.StatusNotFound {
+		return true, nil
+	}
+	return false, storageError(d, err)
+}
+
 // Head returns the stored size (ContentLength) of the object at key.
 func Head(ctx context.Context, d Destination, key string, allowPrivate bool) (int64, error) {
 	cl, err := clientFor(ctx, d, allowPrivate)

@@ -29,5 +29,6 @@ func (s *Server) configureStockData(svc *api.Service) {
 		svc.SetDBInstanceService(s.dbsvc)
 	}
 	svc.SetBackups(apiBackups{s: s})
+	svc.SetBackupSchedules(s.schedules())
 	svc.SetDestinations(api.NewDestinations(s.q, s.draftTx, svc.LockResourceWrite, s.cfg.AllowPrivateEgress))
 }

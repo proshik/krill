@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/proshik/krill/internal/backup"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/web/i18n"
 	"github.com/proshik/krill/internal/web/templates"
@@ -31,12 +30,12 @@ func (s *Server) fillVolumeBackupBlocks(r *http.Request, c *templates.AppCtx) {
 		}
 		for _, bk := range bks {
 			id := strconv.FormatInt(bk.ID, 10)
-			b.Configs = append(b.Configs, templates.BackupConfig{
+			b.Configs = append(b.Configs, s.backupConfigPolicy(r, "volume", c.Org.ID, templates.BackupConfig{
 				ID: bk.ID, Storage: destNameOf(c.Destinations, bk.DestinationID), Schedule: bk.Schedule, Retention: bk.Retention,
 				Enabled: bk.Enabled, LastRun: bk.LastRunAt.Time, Ran: bk.LastRunAt.Valid, LastStatus: bk.LastStatus, LastError: bk.LastError,
 				RunURL: base + "/volumes/backups/" + id + "/run", ToggleURL: base + "/volumes/backups/" + id + "/toggle",
 				DeleteURL: base + "/volumes/backups/" + id + "/delete", ObjectsURL: base + "/volumes/backups/" + id + "/objects",
-			})
+			}))
 		}
 		c.VolumeBlocks[v.ID] = b
 	}
@@ -71,129 +70,23 @@ func (s *Server) loadVolumeBackupChain(w http.ResponseWriter, r *http.Request) (
 
 // addVolumeBackup creates a backup config for an app volume (admin-only).
 func (s *Server) addVolumeBackup(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadAppCtx(w, r)
-	if !ok {
-		return
-	}
-	v, ok := s.loadVolume(w, r, c.App.ID)
-	if !ok {
-		return
-	}
-	destID, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("destination_id")), 10, 64)
-	if err != nil {
-		s.flashErrT(w, r, "flash.err.invalid_destination")
-		return
-	}
-	schedule, serr := backup.CronForPreset(strings.TrimSpace(r.FormValue("schedule_preset")), strings.TrimSpace(r.FormValue("schedule_custom")))
-	if serr != nil {
-		s.flashErrT(w, r, "flash.err.invalid_schedule")
-		return
-	}
-	retention, err := strconv.Atoi(strings.TrimSpace(r.FormValue("retention")))
-	if err != nil || retention < 1 {
-		s.flashErrT(w, r, "flash.err.retention_min")
-		return
-	}
-	prefix := strings.TrimSpace(r.FormValue("prefix"))
-	dest, err := s.q.GetDestination(r.Context(), destID)
-	if err != nil || dest.OrganizationID != c.Org.ID {
-		logFrom(r).Info("addVolumeBackup: destination not found or org mismatch", "destination_id", destID, "org_id", c.Org.ID)
-		s.flashErrT(w, r, "flash.err.invalid_destination")
-		return
-	}
-	// Same destination and prefix = the same S3 directory, where each config's
-	// retention would delete the other's archives (see addBackup).
-	s.createMu.Lock()
-	defer s.createMu.Unlock()
-	existing, err := s.q.ListVolumeBackupsByVolume(r.Context(), v.ID)
-	if err != nil {
-		logFrom(r).Error("addVolumeBackup: list backups failed", "err", err, "volume_id", v.ID)
-		s.flashErrT(w, r, "flash.err.internal")
-		return
-	}
-	for _, e := range existing {
-		if e.DestinationID == destID && e.Prefix == prefix {
-			s.flashErrT(w, r, "flash.err.backup_duplicate")
-			return
-		}
-	}
-	vb, err := s.q.CreateVolumeBackup(r.Context(), db.CreateVolumeBackupParams{
-		AppVolumeID: v.ID, DestinationID: destID, Schedule: schedule, Prefix: prefix, Retention: int32(retention), Enabled: true,
-	})
-	if err != nil {
-		logFrom(r).Error("addVolumeBackup: create failed", "err", err, "volume_id", v.ID)
-		s.flashErrErr(w, r, "flash.err.create_backup", err)
-		return
-	}
-	logFrom(r).Info("volume backup created", "vb_id", vb.ID, "volume_id", v.ID, "destination_id", destID, "schedule", schedule)
-	if s.reloadVolumeBackups != nil {
-		s.reloadVolumeBackups()
-	}
-	s.flashOK(w, r, "flash.ok.backup_created")
-	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "volume", "create")
 }
 
 // deleteVolumeBackup removes a backup config (admin-only).
 func (s *Server) deleteVolumeBackup(w http.ResponseWriter, r *http.Request) {
-	c, vb, ok := s.loadVolumeBackupChain(w, r)
-	if !ok {
-		return
-	}
-	if err := s.q.DeleteVolumeBackup(r.Context(), vb.ID); err != nil {
-		logFrom(r).Error("deleteVolumeBackup: delete failed", "err", err, "vb_id", vb.ID)
-		s.flashErrT(w, r, "flash.err.delete_backup")
-		return
-	}
-	logFrom(r).Info("volume backup deleted", "vb_id", vb.ID)
-	if s.reloadVolumeBackups != nil {
-		s.reloadVolumeBackups()
-	}
-	s.flashOK(w, r, "flash.ok.backup_deleted")
-	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "volume", "delete")
 }
 
 // toggleVolumeBackup pauses or resumes a backup config (admin-only).
 func (s *Server) toggleVolumeBackup(w http.ResponseWriter, r *http.Request) {
-	c, vb, ok := s.loadVolumeBackupChain(w, r)
-	if !ok {
-		return
-	}
-	enabled, ok := s.desiredState(w, r, "enabled")
-	if !ok {
-		return
-	}
-	if err := s.q.SetVolumeBackupEnabled(r.Context(), db.SetVolumeBackupEnabledParams{ID: vb.ID, Enabled: enabled}); err != nil {
-		logFrom(r).Error("toggleVolumeBackup: update failed", "err", err, "vb_id", vb.ID)
-		s.flashErrT(w, r, "flash.err.update_backup")
-		return
-	}
-	logFrom(r).Info("volume backup toggled", "vb_id", vb.ID, "enabled", enabled)
-	if s.reloadVolumeBackups != nil {
-		s.reloadVolumeBackups()
-	}
-	s.flashOK(w, r, "flash.ok.backup_updated")
-	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "volume", "enabled")
 }
 
 // runVolumeBackupNow triggers an immediate backup run (admin-only). The run is
 // async on a detached context; the outcome is recorded on the row's last_status.
 func (s *Server) runVolumeBackupNow(w http.ResponseWriter, r *http.Request) {
-	c, vb, ok := s.loadVolumeBackupChain(w, r)
-	if !ok {
-		return
-	}
-	if s.volumeSvc == nil {
-		s.flashErrT(w, r, "flash.err.backups_unavailable")
-		return
-	}
-	if err := s.volumeSvc.StartVolumeBackup(vb.ID, time.Now(), 30*time.Minute); err != nil {
-		logFrom(r).Info("volume backup run refused", "err", err, "vb_id", vb.ID)
-		s.flashErrT(w, r, "flash.err.backup_running")
-		return
-	}
-	logFrom(r).Info("volume backup run started", "vb_id", vb.ID)
-	s.flashOK(w, r, "flash.ok.backup_started")
-	http.Redirect(w, r, appURL(c)+"?tab=settings#s-vol", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "volume", "run")
 }
 
 // restoreVolumeBackup restores a stored object into the volume (admin-only). The

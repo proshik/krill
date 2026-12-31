@@ -124,17 +124,19 @@ type Application struct {
 }
 
 type Backup struct {
-	ID                int64              `json:"id"`
-	DestinationID     int64              `json:"destination_id"`
-	Schedule          string             `json:"schedule"`
-	Prefix            string             `json:"prefix"`
-	Retention         int32              `json:"retention"`
-	Enabled           bool               `json:"enabled"`
-	LastRunAt         pgtype.Timestamptz `json:"last_run_at"`
-	LastStatus        string             `json:"last_status"`
-	LastError         string             `json:"last_error"`
-	CreatedAt         time.Time          `json:"created_at"`
-	LogicalDatabaseID int64              `json:"logical_database_id"`
+	ID                 int64              `json:"id"`
+	DestinationID      int64              `json:"destination_id"`
+	Schedule           string             `json:"schedule"`
+	Prefix             string             `json:"prefix"`
+	Retention          int32              `json:"retention"`
+	Enabled            bool               `json:"enabled"`
+	LastRunAt          pgtype.Timestamptz `json:"last_run_at"`
+	LastStatus         string             `json:"last_status"`
+	LastError          string             `json:"last_error"`
+	CreatedAt          time.Time          `json:"created_at"`
+	LogicalDatabaseID  int64              `json:"logical_database_id"`
+	ScheduleGeneration int64              `json:"schedule_generation"`
+	RequestedPrefix    *string            `json:"requested_prefix"`
 }
 
 type BackupRun struct {
@@ -151,21 +153,67 @@ type BackupRun struct {
 	FinishedAt time.Time `json:"finished_at"`
 }
 
+type BackupSchedulePreview struct {
+	ID            string    `json:"id"`
+	OrgID         int64     `json:"org_id"`
+	Actor         string    `json:"actor"`
+	Proof         string    `json:"proof"`
+	Action        string    `json:"action"`
+	Kind          string    `json:"kind"`
+	SourceID      int64     `json:"source_id"`
+	DestinationID int64     `json:"destination_id"`
+	Prefix        string    `json:"prefix"`
+	Plan          []byte    `json:"plan"`
+	Receipt       []byte    `json:"receipt"`
+	ExpiresAt     time.Time `json:"expires_at"`
+}
+
+type BackupScheduleSetting struct {
+	Kind               string  `json:"kind"`
+	ID                 int64   `json:"id"`
+	SourceID           int64   `json:"source_id"`
+	DestinationID      int64   `json:"destination_id"`
+	Schedule           string  `json:"schedule"`
+	Prefix             string  `json:"prefix"`
+	RequestedPrefix    *string `json:"requested_prefix"`
+	Retention          int32   `json:"retention"`
+	Enabled            bool    `json:"enabled"`
+	ScheduleGeneration int64   `json:"schedule_generation"`
+}
+
+type BackupScheduleSource struct {
+	Kind        string `json:"kind"`
+	SourceID    int64  `json:"source_id"`
+	OrgID       int64  `json:"org_id"`
+	ProjectID   int64  `json:"project_id"`
+	EnvID       int64  `json:"env_id"`
+	AppID       int64  `json:"app_id"`
+	ProjectName string `json:"project_name"`
+	EnvName     string `json:"env_name"`
+	SourceName  string `json:"source_name"`
+	Suffix      string `json:"suffix"`
+	OwnerID     int64  `json:"owner_id"`
+	OwnerName   string `json:"owner_name"`
+	Valid       bool   `json:"valid"`
+}
+
 type BucketBackup struct {
-	ID                int64              `json:"id"`
-	BucketID          int64              `json:"bucket_id"`
-	DestinationID     int64              `json:"destination_id"`
-	Schedule          string             `json:"schedule"`
-	Prefix            string             `json:"prefix"`
-	Retention         int32              `json:"retention"`
-	Enabled           bool               `json:"enabled"`
-	LastRunAt         pgtype.Timestamptz `json:"last_run_at"`
-	LastStatus        string             `json:"last_status"`
-	LastError         string             `json:"last_error"`
-	LastRestoreAt     pgtype.Timestamptz `json:"last_restore_at"`
-	LastRestoreStatus string             `json:"last_restore_status"`
-	LastRestoreError  string             `json:"last_restore_error"`
-	CreatedAt         time.Time          `json:"created_at"`
+	ID                 int64              `json:"id"`
+	BucketID           int64              `json:"bucket_id"`
+	DestinationID      int64              `json:"destination_id"`
+	Schedule           string             `json:"schedule"`
+	Prefix             string             `json:"prefix"`
+	Retention          int32              `json:"retention"`
+	Enabled            bool               `json:"enabled"`
+	LastRunAt          pgtype.Timestamptz `json:"last_run_at"`
+	LastStatus         string             `json:"last_status"`
+	LastError          string             `json:"last_error"`
+	LastRestoreAt      pgtype.Timestamptz `json:"last_restore_at"`
+	LastRestoreStatus  string             `json:"last_restore_status"`
+	LastRestoreError   string             `json:"last_restore_error"`
+	CreatedAt          time.Time          `json:"created_at"`
+	ScheduleGeneration int64              `json:"schedule_generation"`
+	RequestedPrefix    *string            `json:"requested_prefix"`
 }
 
 type ClusterNode struct {
@@ -618,15 +666,17 @@ type User struct {
 }
 
 type VolumeBackup struct {
-	ID            int64              `json:"id"`
-	AppVolumeID   int64              `json:"app_volume_id"`
-	DestinationID int64              `json:"destination_id"`
-	Schedule      string             `json:"schedule"`
-	Prefix        string             `json:"prefix"`
-	Retention     int32              `json:"retention"`
-	Enabled       bool               `json:"enabled"`
-	LastRunAt     pgtype.Timestamptz `json:"last_run_at"`
-	LastStatus    string             `json:"last_status"`
-	LastError     string             `json:"last_error"`
-	CreatedAt     time.Time          `json:"created_at"`
+	ID                 int64              `json:"id"`
+	AppVolumeID        int64              `json:"app_volume_id"`
+	DestinationID      int64              `json:"destination_id"`
+	Schedule           string             `json:"schedule"`
+	Prefix             string             `json:"prefix"`
+	Retention          int32              `json:"retention"`
+	Enabled            bool               `json:"enabled"`
+	LastRunAt          pgtype.Timestamptz `json:"last_run_at"`
+	LastStatus         string             `json:"last_status"`
+	LastError          string             `json:"last_error"`
+	CreatedAt          time.Time          `json:"created_at"`
+	ScheduleGeneration int64              `json:"schedule_generation"`
+	RequestedPrefix    *string            `json:"requested_prefix"`
 }

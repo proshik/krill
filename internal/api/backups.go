@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	db "github.com/proshik/krill/internal/database/gen"
 )
 
 // Backup kinds, the names backup_runs.kind uses.
@@ -241,8 +243,13 @@ func (s *Service) BackupNow(ctx context.Context, id Identity, kind string, backu
 	default:
 		return BackupStarted{}, Invalid(fmt.Sprintf("unknown backup kind %q: use database, volume or bucket", kind))
 	}
-	if err := s.backupInOrg(ctx, id.OrgID, kind, backupID); err != nil {
-		return BackupStarted{}, err
+	guarded, checked := s.backups.(interface {
+		StartChecked(context.Context, string, int64, time.Time, func(context.Context) error) error
+	})
+	if !checked {
+		if err := s.backupInOrg(ctx, id.OrgID, kind, backupID); err != nil {
+			return BackupStarted{}, err
+		}
 	}
 	if s.backups == nil {
 		return BackupStarted{}, Unavailable("backups are unavailable on this server")
@@ -250,12 +257,36 @@ func (s *Service) BackupNow(ctx context.Context, id Identity, kind string, backu
 	// Microsecond precision: the stored last_run_at of this run is this
 	// value exactly, which is how a caller recognizes its result.
 	now := time.Now().Truncate(time.Microsecond)
-	if err := s.backups.Start(kind, backupID, now); err != nil {
+	var err error
+	if checked {
+		check := func(ctx context.Context) error {
+			return s.backupSchedules.transaction(ctx, func(tx pgx.Tx) error {
+				_, targetErr := db.New(tx).GetScopedBackupSchedule(ctx, db.GetScopedBackupScheduleParams{Kind: kind, ID: backupID, OrgID: id.OrgID})
+				if err := lockRuntimeGrant(ctx, tx, id); err != nil {
+					return err
+				}
+				return targetErr
+			})
+		}
+		if err := s.backupSchedules.transaction(ctx, func(tx pgx.Tx) error { return lockRuntimeGrant(ctx, tx, id) }); err != nil {
+			return BackupStarted{}, err
+		}
+		if err := check(ctx); err != nil {
+			return BackupStarted{}, err
+		}
+		err = guarded.StartChecked(ctx, kind, backupID, now, check)
+	} else {
+		err = s.backups.Start(kind, backupID, now)
+	}
+	if err != nil {
 		switch {
 		case errors.Is(err, ErrBackupBusy):
 			return BackupStarted{}, Conflict("a backup or restore of it is already running; follow it with krill_list_backups")
 		case errors.Is(err, ErrBackupUnavailable):
 			return BackupStarted{}, Unavailable("backups of this kind are unavailable on this server")
+		}
+		if public, ok := errors.AsType[*Error](err); ok {
+			return BackupStarted{}, public
 		}
 		return BackupStarted{}, fmt.Errorf("backup now: %w", err)
 	}
@@ -357,7 +388,9 @@ func backupErrorSummary(msg string) string {
 		return false
 	}
 	switch {
-	case strings.HasPrefix(m, "backup stored, but"):
+	case strings.HasPrefix(m, "backup retention: legacy"):
+		return "the backup was stored without pruning an unverified legacy scope: the destination keeps growing"
+	case strings.HasPrefix(m, "backup stored, but"), strings.HasPrefix(m, "backup retention:"):
 		return "the backup was stored, but old backups could not be pruned: the destination keeps growing"
 	case has("migrating"):
 		return "the database server was migrating; the backup was not taken"

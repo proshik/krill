@@ -266,13 +266,13 @@ func TestBucketBackupConfig(t *testing.T) {
 	base := f.envBase + "/buckets/" + i64(b.ID)
 
 	form := url.Values{"destination_id": {i64(dest.ID)}, "schedule_preset": {"daily"}, "retention": {"5"}}
-	if rec := postForm(t, f.h, base+"/backups", f.cookie, form); hasErrFlash(rec) {
+	if rec := postSchedulePolicy(t, f.h, base+"/backups", f.cookie, form); !scheduleSaved(rec) {
 		t.Fatalf("create: %q", flashCookieValue(rec))
 	}
-	if rec := postForm(t, f.h, base+"/backups", f.cookie, form); !hasErrFlash(rec) {
+	if rec := postSchedulePolicy(t, f.h, base+"/backups", f.cookie, form); !hasErrFlash(rec) {
 		t.Fatal("the same storage and prefix twice must be refused")
 	}
-	if rec := postForm(t, f.h, base+"/backups", f.cookie, url.Values{"destination_id": {i64(foreign.ID)}, "schedule_preset": {"daily"}, "retention": {"5"}}); !hasErrFlash(rec) {
+	if rec := postSchedulePolicy(t, f.h, base+"/backups", f.cookie, url.Values{"destination_id": {i64(foreign.ID)}, "schedule_preset": {"daily"}, "retention": {"5"}}); rec.Code != http.StatusNotFound {
 		t.Fatal("another organization's storage must be refused")
 	}
 	rows, _ := f.q.ListBucketBackupsByBucket(ctx, b.ID)
@@ -280,7 +280,7 @@ func TestBucketBackupConfig(t *testing.T) {
 		t.Fatalf("rows: %+v", rows)
 	}
 	bb := base + "/backups/" + i64(rows[0].ID)
-	postForm(t, f.h, bb+"/toggle", f.cookie, url.Values{"enabled": {"0"}})
+	postSchedulePolicy(t, f.h, bb+"/toggle", f.cookie, url.Values{"enabled": {"0"}})
 	if r, _ := f.q.GetBucketBackup(ctx, rows[0].ID); r.Enabled {
 		t.Fatal("pause did not stick")
 	}
@@ -303,7 +303,7 @@ func TestBucketBackupConfig(t *testing.T) {
 		}
 	}
 	// Deleting the bucket takes its backup configurations with it.
-	if rec := postForm(t, f.h, bb+"/delete", f.cookie, url.Values{}); hasErrFlash(rec) {
+	if rec := postSchedulePolicy(t, f.h, bb+"/delete", f.cookie, url.Values{}); !scheduleSaved(rec) {
 		t.Fatalf("delete: %q", flashCookieValue(rec))
 	}
 	if rows, _ := f.q.ListBucketBackupsByBucket(ctx, b.ID); len(rows) != 0 {
@@ -426,10 +426,10 @@ func TestBucketBackupStorageIdentity(t *testing.T) {
 	d1, _ := f.q.CreateDestination(ctx, db.CreateDestinationParams{OrganizationID: f.org.ID, Name: "b2", Endpoint: "https://s3.example.com", Bucket: "bk", Region: "us-east-1", AccessKey: "a", SecretKey: "s"})
 	d2, _ := f.q.CreateDestination(ctx, db.CreateDestinationParams{OrganizationID: f.org.ID, Name: "b2-again", Endpoint: "HTTPS://s3.example.com/", Bucket: "bk", Region: "us-east-1", AccessKey: "a", SecretKey: "s"})
 	base := f.envBase + "/buckets/" + i64(b.ID) + "/backups"
-	if rec := postForm(t, f.h, base, f.cookie, url.Values{"destination_id": {i64(d1.ID)}, "schedule_preset": {"daily"}, "retention": {"3"}}); hasErrFlash(rec) {
+	if rec := postSchedulePolicy(t, f.h, base, f.cookie, url.Values{"destination_id": {i64(d1.ID)}, "schedule_preset": {"daily"}, "retention": {"3"}}); !scheduleSaved(rec) {
 		t.Fatalf("first: %q", flashCookieValue(rec))
 	}
-	if rec := postForm(t, f.h, base, f.cookie, url.Values{"destination_id": {i64(d2.ID)}, "schedule_preset": {"daily"}, "retention": {"1"}}); !hasErrFlash(rec) {
+	if rec := postSchedulePolicy(t, f.h, base, f.cookie, url.Values{"destination_id": {i64(d2.ID)}, "schedule_preset": {"daily"}, "retention": {"1"}}); !hasErrFlash(rec) {
 		t.Fatal("a second destination naming the same storage must be refused")
 	}
 	destinations := "/orgs/" + i64(f.org.ID) + "/destinations"

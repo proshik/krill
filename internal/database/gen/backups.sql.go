@@ -166,22 +166,23 @@ func (q *Queries) ListBackupsByLogicalDB(ctx context.Context, logicalDatabaseID 
 }
 
 const listEnabledBackups = `-- name: ListEnabledBackups :many
-SELECT id, logical_database_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at
+SELECT id, logical_database_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at, schedule_generation
 FROM backups WHERE enabled = true
 `
 
 type ListEnabledBackupsRow struct {
-	ID                int64              `json:"id"`
-	LogicalDatabaseID int64              `json:"logical_database_id"`
-	DestinationID     int64              `json:"destination_id"`
-	Schedule          string             `json:"schedule"`
-	Prefix            string             `json:"prefix"`
-	Retention         int32              `json:"retention"`
-	Enabled           bool               `json:"enabled"`
-	LastRunAt         pgtype.Timestamptz `json:"last_run_at"`
-	LastStatus        string             `json:"last_status"`
-	LastError         string             `json:"last_error"`
-	CreatedAt         time.Time          `json:"created_at"`
+	ID                 int64              `json:"id"`
+	LogicalDatabaseID  int64              `json:"logical_database_id"`
+	DestinationID      int64              `json:"destination_id"`
+	Schedule           string             `json:"schedule"`
+	Prefix             string             `json:"prefix"`
+	Retention          int32              `json:"retention"`
+	Enabled            bool               `json:"enabled"`
+	LastRunAt          pgtype.Timestamptz `json:"last_run_at"`
+	LastStatus         string             `json:"last_status"`
+	LastError          string             `json:"last_error"`
+	CreatedAt          time.Time          `json:"created_at"`
+	ScheduleGeneration int64              `json:"schedule_generation"`
 }
 
 func (q *Queries) ListEnabledBackups(ctx context.Context) ([]ListEnabledBackupsRow, error) {
@@ -205,6 +206,7 @@ func (q *Queries) ListEnabledBackups(ctx context.Context) ([]ListEnabledBackupsR
 			&i.LastStatus,
 			&i.LastError,
 			&i.CreatedAt,
+			&i.ScheduleGeneration,
 		); err != nil {
 			return nil, err
 		}

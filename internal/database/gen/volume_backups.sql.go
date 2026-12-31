@@ -14,7 +14,7 @@ import (
 const createVolumeBackup = `-- name: CreateVolumeBackup :one
 INSERT INTO volume_backups (app_volume_id, destination_id, schedule, prefix, retention, enabled)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at
+RETURNING id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at, schedule_generation, requested_prefix
 `
 
 type CreateVolumeBackupParams struct {
@@ -48,6 +48,8 @@ func (q *Queries) CreateVolumeBackup(ctx context.Context, arg CreateVolumeBackup
 		&i.LastStatus,
 		&i.LastError,
 		&i.CreatedAt,
+		&i.ScheduleGeneration,
+		&i.RequestedPrefix,
 	)
 	return i, err
 }
@@ -87,8 +89,7 @@ func (q *Queries) GetVolTarget(ctx context.Context, id int64) (GetVolTargetRow, 
 }
 
 const getVolumeBackup = `-- name: GetVolumeBackup :one
-SELECT id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at
-FROM volume_backups WHERE id = $1
+SELECT id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at, schedule_generation, requested_prefix FROM volume_backups WHERE id = $1
 `
 
 func (q *Queries) GetVolumeBackup(ctx context.Context, id int64) (VolumeBackup, error) {
@@ -106,13 +107,14 @@ func (q *Queries) GetVolumeBackup(ctx context.Context, id int64) (VolumeBackup, 
 		&i.LastStatus,
 		&i.LastError,
 		&i.CreatedAt,
+		&i.ScheduleGeneration,
+		&i.RequestedPrefix,
 	)
 	return i, err
 }
 
 const listEnabledVolumeBackups = `-- name: ListEnabledVolumeBackups :many
-SELECT id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at
-FROM volume_backups WHERE enabled = true
+SELECT id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at, schedule_generation, requested_prefix FROM volume_backups WHERE enabled = true
 `
 
 func (q *Queries) ListEnabledVolumeBackups(ctx context.Context) ([]VolumeBackup, error) {
@@ -136,6 +138,8 @@ func (q *Queries) ListEnabledVolumeBackups(ctx context.Context) ([]VolumeBackup,
 			&i.LastStatus,
 			&i.LastError,
 			&i.CreatedAt,
+			&i.ScheduleGeneration,
+			&i.RequestedPrefix,
 		); err != nil {
 			return nil, err
 		}
@@ -216,8 +220,7 @@ func (q *Queries) ListOrgVolumeBackups(ctx context.Context, organizationID int64
 }
 
 const listVolumeBackupsByVolume = `-- name: ListVolumeBackupsByVolume :many
-SELECT id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at
-FROM volume_backups WHERE app_volume_id = $1 ORDER BY created_at
+SELECT id, app_volume_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at, schedule_generation, requested_prefix FROM volume_backups WHERE app_volume_id = $1 ORDER BY created_at
 `
 
 func (q *Queries) ListVolumeBackupsByVolume(ctx context.Context, appVolumeID int64) ([]VolumeBackup, error) {
@@ -241,6 +244,8 @@ func (q *Queries) ListVolumeBackupsByVolume(ctx context.Context, appVolumeID int
 			&i.LastStatus,
 			&i.LastError,
 			&i.CreatedAt,
+			&i.ScheduleGeneration,
+			&i.RequestedPrefix,
 		); err != nil {
 			return nil, err
 		}

@@ -238,11 +238,11 @@ func (s *Server) logicalDatabaseDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, b := range backups {
 			id := base + "/backups/" + strconv.FormatInt(b.ID, 10)
-			c.Backup.Configs = append(c.Backup.Configs, templates.BackupConfig{
+			c.Backup.Configs = append(c.Backup.Configs, s.backupConfigPolicy(r, "database", o.ID, templates.BackupConfig{
 				ID: b.ID, Storage: destNameOf(dests, b.DestinationID), Schedule: b.Schedule, Retention: b.Retention, Enabled: b.Enabled,
 				LastRun: b.LastRunAt.Time, Ran: b.LastRunAt.Valid, LastStatus: b.LastStatus, LastError: b.LastError,
 				RunURL: id + "/run", ToggleURL: id + "/toggle", DeleteURL: id + "/delete", ObjectsURL: id + "/objects",
-			})
+			}))
 		}
 	}
 	render(w, r, http.StatusOK, templates.DatabaseDetail(c))

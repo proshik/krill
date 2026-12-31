@@ -67,7 +67,7 @@ func TestAddVolumeBackupHappyPath(t *testing.T) {
 
 	base := appBase(o.ID, appID, q)
 	form := url.Values{"destination_id": {i64(destID)}, "schedule_preset": {"custom"}, "schedule_custom": {"0 3 * * *"}, "retention": {"7"}, "prefix": {"daily"}}
-	rec := postForm(t, h, base+"/volumes/"+i64(volID)+"/backups", cookie, form)
+	rec := postSchedulePolicy(t, h, base+"/volumes/"+i64(volID)+"/backups", cookie, form)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("add volume backup want 303, got %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -90,13 +90,10 @@ func TestAddVolumeBackupHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create other destination: %v", err)
 	}
-	form2 := url.Values{"destination_id": {i64(otherDest.ID)}, "schedule": {"0 3 * * *"}, "retention": {"7"}}
-	rec2 := postForm(t, h, base+"/volumes/"+i64(volID)+"/backups", cookie, form2)
-	if rec2.Code != http.StatusSeeOther {
-		t.Fatalf("cross-org destination want 303, got %d", rec2.Code)
-	}
-	if !hasErrFlash(rec2) {
-		t.Fatalf("cross-org destination want err flash, got %q", flashCookieValue(rec2))
+	form2 := url.Values{"destination_id": {i64(otherDest.ID)}, "schedule_preset": {"daily"}, "retention": {"7"}}
+	rec2 := postSchedulePolicy(t, h, base+"/volumes/"+i64(volID)+"/backups", cookie, form2)
+	if rec2.Code != http.StatusNotFound {
+		t.Fatalf("cross-org destination want 404, got %d", rec2.Code)
 	}
 	if bks, _ := q.ListVolumeBackupsByVolume(ctx, volID); len(bks) != 1 {
 		t.Fatalf("expected still one volume backup after cross-org attempt, got %d", len(bks))
@@ -109,7 +106,7 @@ func TestAddVolumeBackupHappyPath(t *testing.T) {
 	if vb.Enabled {
 		want = "0"
 	}
-	toggleRec := postForm(t, h, base+"/volumes/backups/"+i64(vb.ID)+"/toggle", cookie, url.Values{"enabled": {want}})
+	toggleRec := postSchedulePolicy(t, h, base+"/volumes/backups/"+i64(vb.ID)+"/toggle", cookie, url.Values{"enabled": {want}})
 	if toggleRec.Code != http.StatusSeeOther {
 		t.Fatalf("toggle volume backup want 303, got %d (%s)", toggleRec.Code, toggleRec.Body.String())
 	}

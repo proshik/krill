@@ -2,8 +2,11 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +24,11 @@ import (
 // context, no krill.yaml) and stdout/stderr captured.
 func runCLI(t *testing.T, h http.HandlerFunc, args ...string) (code int, stdout, stderr string, requests int) {
 	t.Helper()
+	return runCLIWithInput(t, h, nil, args...)
+}
+
+func runCLIWithInput(t *testing.T, h http.HandlerFunc, stdin io.Reader, args ...string) (code int, stdout, stderr string, requests int) {
+	t.Helper()
 	var n atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n.Add(1)
@@ -37,6 +45,9 @@ func runCLI(t *testing.T, h http.HandlerFunc, args ...string) (code int, stdout,
 	oldOut, oldErr := os.Stdout, os.Stderr
 	os.Stdout, os.Stderr = outF, errF
 	root := newRoot()
+	if stdin != nil {
+		root.SetIn(stdin)
+	}
 	root.SetArgs(args)
 	err := root.ExecuteContext(context.Background())
 	os.Stdout, os.Stderr = oldOut, oldErr
@@ -189,6 +200,41 @@ func TestBackupsFiltersContradict(t *testing.T) {
 		"backups", "--app", "17", "--env", "acme/production")
 	if code != deployflow.ExitUsage || n != 0 {
 		t.Fatalf("exit %d after %d requests", code, n)
+	}
+}
+
+func TestBackupScheduleSubmissionUnknownNeverRetries(t *testing.T) {
+	const op = "0123456789abcdef0123456789abcdef"
+	const policy = `{"kind":"database","id":0,"source_id":2,"destination_id":3,"project":"proj","environment":"prod","source":"db","owner":"pg","destination":"archive","bucket":"archive","scope":".krill-` + op + `/pg/db/","prefix":"","schedule":"","retention":7,"enabled":true,"legacy":false,"revision":"` + op + op + `"}`
+	preview := fmt.Sprintf(`{"operation_id":%q,"confirmation":"00000000000000000000000000000000","expires_at":"2099-01-01T00:00:00Z","policy_hash":"%x","action":"create","policy":%s}`, op, sha256.Sum256([]byte(policy)), policy)
+	for _, status := range []int{200, 307, 408, 499, 500} {
+		code, out, errOut, n := runCLIWithInput(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/v1/backups/schedules" {
+				t.Errorf("unintended request: %s %s", r.Method, r.URL.Path)
+			}
+			w.Header().Set("Location", "/sensitive-target")
+			writeJSON(w, status, `{"operation_id":"`+op+`","message":"sensitive-response"}`)
+		}, strings.NewReader(preview), "backups", "schedules", "create")
+		if code != deployflow.ExitTimeout || n != 1 || out != "" || !strings.Contains(errOut, "operation "+op) || strings.Contains(errOut, "sensitive-") {
+			t.Fatalf("HTTP %d: exit %d after %d requests, stdout %q, stderr %q", status, code, n, out, errOut)
+		}
+	}
+}
+
+func TestBackupRunWarnsWithExactRetention(t *testing.T) {
+	code, out, errOut, n := runCLI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/backups":
+			writeJSON(w, 200, `[{"kind":"bucket","id":3,"retention":99},{"kind":"database","id":3,"retention":7,"enabled":false,"schedule":""}]`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/backups/database/3/run":
+			writeJSON(w, 200, `{"kind":"database","id":3,"status":"started","started_at":"2026-11-26T10:00:00Z"}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}, "--json", "backups", "run", "database", "3")
+	if code != 0 || n != 2 || !json.Valid([]byte(out)) || !strings.Contains(errOut, "keep 7 copies") {
+		t.Fatalf("exit %d after %d requests, stdout %q, stderr %q", code, n, out, errOut)
 	}
 }
 

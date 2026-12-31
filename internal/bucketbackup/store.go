@@ -20,6 +20,8 @@ type DBStore struct{ q *db.Queries }
 // NewDBStore builds a DBStore.
 func NewDBStore(q *db.Queries) *DBStore { return &DBStore{q: q} }
 
+func (s *DBStore) ScheduleQueries() *db.Queries { return s.q }
+
 func (s *DBStore) GetBackup(ctx context.Context, id int64) (Row, error) {
 	b, err := s.q.GetBucketBackup(ctx, id)
 	if err != nil {
@@ -79,7 +81,7 @@ func (s *DBStore) ListEnabledBackups(ctx context.Context) ([]backup.SchedBackup,
 	}
 	out := make([]backup.SchedBackup, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, backup.SchedBackup{ID: r.ID, Schedule: r.Schedule})
+		out = append(out, backup.SchedBackup{ID: r.ID, Schedule: r.Schedule, Generation: r.ScheduleGeneration})
 	}
 	return out, nil
 }
