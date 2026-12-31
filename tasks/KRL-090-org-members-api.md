@@ -24,6 +24,8 @@ touches:
   - internal/api/identity_test.go
   - internal/database/queries/api_tokens.sql
   - internal/database/gen/api_tokens.sql.go
+  - internal/database/migrations/000075_member_access_revocation.up.sql
+  - internal/database/migrations/000075_member_access_revocation.down.sql
   - internal/web/templates/members.templ
   - internal/web/templates/members_templ.go
   - internal/web/templates/api_tokens.templ
