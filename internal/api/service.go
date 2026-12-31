@@ -32,16 +32,17 @@ type Service struct {
 	// leaves its field out of an answer or its operation unavailable.
 	diagnostics
 	dataServices
-	stopping        context.Context // cancelled when Krill starts shutting down
-	memDefault      string          // instance-wide default limits a deploy falls back to
-	cpuDefault      string
-	domains         domainProbe
-	domainSettings  DomainSettingsBackend
-	domainWriteLock func(context.Context) (func(), error)
-	logWaits        chan struct{} // slots of the log waits running at once
-	link            *link.Service
-	egressGate      func(context.Context) error
-	notifications   *Notifications
+	stopping          context.Context // cancelled when Krill starts shutting down
+	memDefault        string          // instance-wide default limits a deploy falls back to
+	cpuDefault        string
+	domains           domainProbe
+	domainSettings    DomainSettingsBackend
+	domainAssignments DomainAssignmentBackend
+	domainWriteLock   func(context.Context) (func(), error)
+	logWaits          chan struct{} // slots of the log waits running at once
+	link              *link.Service
+	egressGate        func(context.Context) error
+	notifications     *Notifications
 }
 
 func (s *Service) SetNotifications(n *Notifications) { s.notifications = n }

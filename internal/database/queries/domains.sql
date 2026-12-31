@@ -82,3 +82,33 @@ UPDATE domains SET is_primary = (id = $2) WHERE application_id = $1;
 
 -- name: SetDomainViaRelayByHost :exec
 UPDATE domains SET via_relay = $2 WHERE host = $1 AND via_relay IS DISTINCT FROM $2;
+
+-- name: DomainAssignmentReadGrant :one
+SELECT EXISTS (
+    SELECT 1 FROM api_tokens t JOIN members m ON m.user_id=t.user_id AND m.organization_id=t.org_id
+    WHERE t.id=$1 AND t.user_id=$2 AND t.org_id=$3 AND t.level=$4
+      AND (t.expires_at IS NULL OR t.expires_at > clock_timestamp())
+)::boolean;
+
+-- name: ReadDomainAssignment :many
+WITH targets AS MATERIALIZED (
+    SELECT a.id, a.domain FROM applications a JOIN environments e ON e.id=a.environment_id
+    JOIN projects p ON p.id=e.project_id JOIN organizations o ON o.id=p.organization_id
+    WHERE o.id = @org_id AND ((@by_id::boolean AND a.id = @app_id) OR
+      (NOT @by_id::boolean AND p.name = @project_name AND e.name = @env_name AND a.name = @app_name))
+    LIMIT 2
+)
+SELECT a.id AS app_id, a.domain AS primary_host, COALESCE(d.id,0)::bigint AS domain_id,
+    COALESCE(d.host,'')::text AS host, COALESCE(d.paths,'')::text AS paths,
+    COALESCE(d.tls,false)::boolean AS tls, COALESCE(d.exposed,false)::boolean AS exposed,
+    COALESCE(d.is_primary,false)::boolean AS is_primary, COALESCE(d.redirect_to_primary,false)::boolean AS redirect_to_primary,
+    COALESCE(btrim(d.basic_auth_users) <> '',false)::boolean AS basic_auth,
+    COALESCE(btrim(d.allowed_ips) <> '',false)::boolean AS ip_allowlist,
+    COALESCE(v.versions,'')::text AS versions, v.host_apps, v.matches
+FROM targets a LEFT JOIN domains d ON d.application_id=a.id AND d.host = @host
+CROSS JOIN LATERAL (
+    SELECT string_agg(x.id::text || ':' || x.xmin::text, ',' ORDER BY x.id) AS versions,
+           count(*) FILTER (WHERE x.host=d.host) AS host_apps,
+           count(*) FILTER (WHERE x.host=d.host AND x.application_id=a.id) AS matches
+    FROM domains x WHERE x.application_id=a.id OR x.host=d.host
+) v;

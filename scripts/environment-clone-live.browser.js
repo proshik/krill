@@ -44,8 +44,10 @@ async (page) => {
   // Expose the clone's domain.
   await page.goto(origin + info.app_url + '?tab=domains');
   const exposure = page.locator(`form[action$="/domains/${info.domain_id}/exposure"]`);
-  await exposure.locator('label:has([name=exposed])').click(); // the switch's track covers the input
+  await exposure.locator('select[name=exposed]').selectOption('true');
   await Promise.all([page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/exposure')), exposure.locator('button[type=submit]').click()]);
+  await page.reload();
+  assert(await exposure.locator('select[name=exposed]').inputValue() === 'true', 'exposure not saved');
 
   // Deploy it from the Deployments tab: a real build, predeploy and rollout.
   await page.goto(origin + info.app_url);

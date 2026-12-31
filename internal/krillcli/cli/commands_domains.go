@@ -7,5 +7,8 @@ func addDomainCommands(root *cobra.Command) {
 		newDomainsCmd(),
 		newDomainSettingsCmd(),
 		newSetDomainCmd(),
+		newDomainPathsCmd(),
+		newSetDomainPathsCmd(),
+		newDetachDomainCmd(),
 	)
 }

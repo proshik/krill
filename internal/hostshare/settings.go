@@ -68,8 +68,12 @@ func settingsSnapshot(ctx context.Context, conn db.DBTX, appID int64, host strin
 	if matches != 1 {
 		return Settings{}, &ConflictError{Key: KeyHostOnThisApp}
 	}
-	out.Revision = fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%d:%d:%s", appID, d.ID, versions)))
+	out.Revision = AssignmentRevision(appID, d.ID, versions)
 	return out, nil
+}
+
+func AssignmentRevision(appID, domainID int64, versions string) string {
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%d:%d:%s", appID, domainID, versions)))
 }
 
 type domainEdit struct {

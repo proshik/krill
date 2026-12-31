@@ -98,6 +98,24 @@ SQL update. Each sync rereads routing under `AppRouting` and skips Swarm's
 `ServiceUpdate` when labels already match; it does not restart containers,
 wait for Traefik discovery or verify traffic.
 
+### Conditional paths and secondary detach (KRL-074)
+
+`EditAssignment` coordinates with the existing app advisory and folded host locks, then
+locks the target app and tenant-chain rows without waiting (environment clone can already
+hold a source app row before reserving a host). Lock the union of app and host domain rows
+in ID order. Confirm the current grant after waits, lock it before the effect, and compare
+the exact stored host, domain ID and app/host revision. Mixed-case sibling claims are refused;
+selection and SQL writes do not fold names. Panel/Link/ingress reservations and any
+`via_relay` claim are checked under the host lock. Full replacement runs the shared segment
+rules; a second catch-all always conflicts. Detach checks that the target is secondary and
+that the app still has its recorded primary. Never publish from the stale request snapshot.
+
+The stock gateway fence covers both commit and post-commit reconciliation. Re-read the app
+and domains under `AppRouting`, update only that service's labels, and leave all other claims
+alone. A DB commit can succeed before labels are accepted; the result is never a live router
+probe. The old route or a different catch-all can serve a released path. Check real traffic
+before reassigning it. No automatic rollback, DNS change, deploy, or label replay.
+
 ## Raw TCP/UDP published ports
 
 `app_ports` table (migration 000025: `host_port`/`container_port`/`protocol`, `UNIQUE(host_port, protocol)`) → `deploy.App.Ports` → `spec.Ports` (host publish mode; the `internal/docker` layer already supported TCP/UDP via `PortSpec.UDP`). Admin-gated `addAppPort`/`deleteAppPort` validate range 1..65535 + protocol ∈ {tcp,udp} and conflict-check the host port against both `app_ports` AND managed-DB `external_port` (for TCP); tenant chain-check + IDOR. UI: "Published ports" on the Advanced tab. Applied on the next deploy. Deferred: ingress (swarm LB) mode, port ranges, auto-pick, firewall/UFW.

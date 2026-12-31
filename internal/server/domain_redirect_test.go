@@ -85,7 +85,9 @@ func TestDomainRedirectLabelsFollowThePrimary(t *testing.T) {
 	if hasErrFlash(rec) {
 		t.Fatalf("redirect of the former primary refused: %q", flashText(rec))
 	}
-	rec = postForm(t, h, base+"/domains/"+i64(otherID)+"/delete", cookie, nil)
+	fields := domainFormFields(t, h, base, cookie, otherID, "exposure")
+	fields.Set("confirm_host", other.Host)
+	rec = postForm(t, h, base+"/domains/"+i64(otherID)+"/delete", cookie, fields)
 	if !hasErrFlash(rec) {
 		t.Fatal("the new primary was deleted")
 	}

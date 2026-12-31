@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -257,6 +258,22 @@ func TestToggleDomainTLS(t *testing.T) {
 	}
 }
 
+func domainFormFields(t *testing.T, h http.Handler, base string, cookie *http.Cookie, domainID int64, action string) url.Values {
+	t.Helper()
+	page := getWithCookie(t, h, base+"?tab=domains", cookie)
+	formPath := base + "/domains/" + i64(domainID) + "/" + action
+	form := regexp.MustCompile(`(?s)<form\b[^>]*action="` + regexp.QuoteMeta(formPath) + `"[^>]*>(.*?)</form>`).FindStringSubmatch(page.Body.String())
+	if page.Code != 200 || len(form) != 2 {
+		t.Fatalf("missing current %s form (HTTP %d)", action, page.Code)
+	}
+	host := regexp.MustCompile(`name="host" value="([A-Za-z0-9.-]+)"`).FindStringSubmatch(form[1])
+	revision := regexp.MustCompile(`name="expected_revision" value="([0-9a-f]{64})"`).FindStringSubmatch(form[1])
+	if len(host) != 2 || len(revision) != 2 {
+		t.Fatal("missing assignment identity in form")
+	}
+	return url.Values{"host": {host[1]}, "expected_revision": {revision[1]}}
+}
+
 func TestDeleteDomain(t *testing.T) {
 	h, q, orgSvc := newServer(t)
 	ctx := context.Background()
@@ -277,7 +294,16 @@ func TestDeleteDomain(t *testing.T) {
 		t.Fatalf("second.example.com not found; got %+v", doms)
 	}
 
-	rec := postForm(t, h, base+"/domains/"+i64(target.ID)+"/delete", cookie, url.Values{})
+	legacy := postForm(t, h, base+"/domains/"+i64(target.ID)+"/delete", cookie, url.Values{})
+	if legacy.Code != 303 || !hasErrFlash(legacy) {
+		t.Fatal("old delete form was not refused")
+	}
+	if _, err := q.GetDomain(ctx, target.ID); err != nil {
+		t.Fatal("old form removed the domain", err)
+	}
+	fields := domainFormFields(t, h, base, cookie, target.ID, "delete")
+	fields.Set("confirm_host", target.Host)
+	rec := postForm(t, h, base+"/domains/"+i64(target.ID)+"/delete", cookie, fields)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("delete want 303, got %d", rec.Code)
 	}
@@ -297,7 +323,9 @@ func TestCannotDeleteLastDomain(t *testing.T) {
 	}
 	last := doms[0]
 
-	rec := postForm(t, h, base+"/domains/"+i64(last.ID)+"/delete", cookie, url.Values{})
+	fields := domainFormFields(t, h, base, cookie, last.ID, "exposure")
+	fields.Set("confirm_host", last.Host)
+	rec := postForm(t, h, base+"/domains/"+i64(last.ID)+"/delete", cookie, fields)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("delete last domain want 303, got %d", rec.Code)
 	}
@@ -361,10 +389,10 @@ func TestSetDomainExposureInvalidPath(t *testing.T) {
 	ctx := context.Background()
 	base, cookie, _, primaryID := exposureAppFixture(t, h, q, orgSvc, "expapp", "owner-exp1@k.local")
 
-	rec := postForm(t, h, base+"/domains/"+i64(primaryID)+"/exposure", cookie, url.Values{
-		"exposed": {"on"},
-		"paths":   {"bad-no-slash"},
-	})
+	fields := domainFormFields(t, h, base, cookie, primaryID, "paths")
+	fields.Set("mode", "prefixes")
+	fields.Set("paths", "bad-no-slash")
+	rec := postForm(t, h, base+"/domains/"+i64(primaryID)+"/paths", cookie, fields)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("invalid path want 303, got %d", rec.Code)
 	}
@@ -375,8 +403,8 @@ func TestSetDomainExposureInvalidPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetDomain: %v", err)
 	}
-	if d.Exposed {
-		t.Errorf("Exposed want false (unchanged), got true")
+	if d.Exposed || d.Paths != "" {
+		t.Errorf("invalid paths changed the saved assignment")
 	}
 }
 
@@ -387,10 +415,15 @@ func TestSetDomainExposureValid(t *testing.T) {
 	ctx := context.Background()
 	base, cookie, _, primaryID := exposureAppFixture(t, h, q, orgSvc, "expapp", "owner-exp2@k.local")
 
-	rec := postForm(t, h, base+"/domains/"+i64(primaryID)+"/exposure", cookie, url.Values{
-		"exposed": {"on"},
-		"paths":   {"/webhook"},
-	})
+	fields := domainFormFields(t, h, base, cookie, primaryID, "paths")
+	fields.Set("mode", "prefixes")
+	fields.Set("paths", "/webhook")
+	if rec := postForm(t, h, base+"/domains/"+i64(primaryID)+"/paths", cookie, fields); rec.Code != 303 || hasErrFlash(rec) {
+		t.Fatalf("paths did not save: HTTP %d %s", rec.Code, flashText(rec))
+	}
+	exposure := domainFormFields(t, h, base, cookie, primaryID, "exposure")
+	exposure.Set("exposed", "true")
+	rec := postForm(t, h, base+"/domains/"+i64(primaryID)+"/exposure", cookie, exposure)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("valid exposure want 303, got %d", rec.Code)
 	}
@@ -517,5 +550,79 @@ func TestDomainCrossTenantIsolation(t *testing.T) {
 	// After both attempts org-A's extra domain must still exist.
 	if _, err := q.GetDomain(ctx, aDomainID); err != nil {
 		t.Fatalf("SECURITY FINDING: org-A domain (id=%d) was deleted by cross-tenant request: %v", aDomainID, err)
+	}
+}
+
+func TestDomainExposureChecksLegacyOverlapWhenOpening(t *testing.T) {
+	h, q, orgs := newServer(t)
+	ctx := t.Context()
+	base, cookie, appID, domainID := exposureAppFixture(t, h, q, orgs, "legacy-target", "legacy-target@example.test")
+	d, err := q.GetDomain(ctx, domainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, err := q.GetApplicationChain(ctx, appID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := q.CreateApplication(ctx, db.CreateApplicationParams{EnvironmentID: chain.EnvID, Domain: "peer.example.test", Name: "peer", Port: 80, SourceType: "image"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.CreateDomain(ctx, db.CreateDomainParams{ApplicationID: peer.ID, Host: d.Host, Paths: "/api/v1", Exposed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.UpdateDomainExposure(ctx, db.UpdateDomainExposureParams{ID: domainID, Paths: "/api"}); err != nil {
+		t.Fatal(err)
+	}
+	path := base + "/domains/" + i64(domainID) + "/exposure"
+	fields := domainFormFields(t, h, base, cookie, domainID, "exposure")
+	fields.Set("exposed", "true")
+	if out := postForm(t, h, path, cookie, fields); out.Code != 303 || !hasErrFlash(out) || !strings.Contains(flashText(out), "/api/v1") {
+		t.Fatalf("opening overlapping assignment: HTTP %d %q", out.Code, flashText(out))
+	}
+	if got, err := q.GetDomain(ctx, domainID); err != nil || got.Exposed || got.Paths != "/api" {
+		t.Fatal("overlapping assignment was opened or rewritten", err)
+	}
+	if err := q.UpdateDomainExposure(ctx, db.UpdateDomainExposureParams{ID: domainID, Paths: "/api", Exposed: true}); err != nil {
+		t.Fatal(err)
+	}
+	fields = domainFormFields(t, h, base, cookie, domainID, "exposure")
+	fields.Set("exposed", "false")
+	if out := postForm(t, h, path, cookie, fields); out.Code != 303 || hasErrFlash(out) {
+		t.Fatalf("closing overlapping assignment: HTTP %d %q", out.Code, flashText(out))
+	}
+	if got, err := q.GetDomain(ctx, domainID); err != nil || got.Exposed || got.Paths != "/api" {
+		t.Fatal("overlapping assignment was not closed without rewriting paths", err)
+	}
+}
+
+func TestDomainDetachPanelDistinguishesReplacementFromMissing(t *testing.T) {
+	h, q, orgs := newServer(t)
+	ctx := t.Context()
+	base, cookie, appID := domainFixture(t, h, q, orgs, "primary.example.test")
+	const host = "stale.example.test"
+	original, err := q.CreateDomain(ctx, db.CreateDomainParams{ApplicationID: appID, Host: host, Paths: "/old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := domainFormFields(t, h, base, cookie, original.ID, "delete")
+	fields.Set("confirm_host", host)
+	path := base + "/domains/" + i64(original.ID) + "/delete"
+	if err := q.DeleteDomain(ctx, original.ID); err != nil {
+		t.Fatal(err)
+	}
+	if res := postForm(t, h, path, cookie, fields); res.Code != 404 {
+		t.Fatalf("no replacement: HTTP %d", res.Code)
+	}
+	newDomain, err := q.CreateDomain(ctx, db.CreateDomainParams{ApplicationID: appID, Host: host, Paths: "/new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := postForm(t, h, path, cookie, fields); res.Code != 303 || !strings.Contains(flashText(res), "domain settings changed") {
+		t.Fatalf("replacement should return a conflict flash: HTTP %d %q", res.Code, flashText(res))
+	}
+	if got, err := q.GetDomain(ctx, newDomain.ID); err != nil || got.Paths != "/new" {
+		t.Fatal("replacement assignment changed", err)
 	}
 }
