@@ -22,6 +22,37 @@ touches:
   - internal/server/api_coverage_test.go
   - internal/server/member*.go
   - internal/api/identity_test.go
+  - internal/api/identity_integration_test.go
+  - internal/api/update_test.go
+  - internal/server/mcp_mount_test.go
+  - internal/server/krillcli_workspace_test.go
+  - internal/server/api_workspace_grant_test.go
+  - internal/server/api_logical_db_guards_test.go
+  - internal/server/app_rbac_test.go
+  - internal/server/api_link_test.go
+  - internal/server/api_logical_db_test.go
+  - internal/server/api_notifications_test.go
+  - internal/server/api_placement_clients_test.go
+  - internal/server/api_resources_clients_test.go
+  - internal/server/api_systems_grant_test.go
+  - internal/server/api_systems_graph_test.go
+  - internal/server/krillcli_autodeploy_test.go
+  - internal/server/krillcli_db_instances_test.go
+  - internal/server/krillcli_destinations_test.go
+  - internal/server/krillcli_link_controls_test.go
+  - internal/server/krillcli_link_inventory_test.go
+  - internal/server/krillcli_logical_db_test.go
+  - internal/server/krillcli_monitoring_test.go
+  - internal/server/krillcli_operator_test.go
+  - internal/server/krillcli_provision_test.go
+  - internal/server/krillcli_sources_test.go
+  - internal/server/krillcli_state_backup_settings_test.go
+  - internal/server/link_ingress_diagnostics_test.go
+  - internal/server/client_ingress_http_test.go
+  - internal/server/krillcli_link_mutations_linux_test.go
+  - internal/server/krillcli_link_pair_linux_test.go
+  - internal/server/krillcli_db_instances_swarm_test.go
+  - internal/server/krillcli_domain_paths_test.go
   - internal/database/queries/api_tokens.sql
   - internal/database/gen/api_tokens.sql.go
   - internal/database/migrations/000075_member_access_revocation.up.sql
