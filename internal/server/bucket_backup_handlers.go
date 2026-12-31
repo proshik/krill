@@ -6,11 +6,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/proshik/krill/internal/backup"
 	"github.com/proshik/krill/internal/bucketbackup"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/dbservice"
@@ -80,138 +78,23 @@ func (s *Server) loadBucketBackup(w http.ResponseWriter, r *http.Request, c buck
 
 // addBucketBackup creates a backup configuration for the bucket. Admin-only.
 func (s *Server) addBucketBackup(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadBucket(w, r)
-	if !ok {
-		return
-	}
-	destID, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("destination_id")), 10, 64)
-	if err != nil {
-		s.flashErrT(w, r, "flash.err.invalid_destination")
-		return
-	}
-	schedule, serr := backup.CronForPreset(strings.TrimSpace(r.FormValue("schedule_preset")), strings.TrimSpace(r.FormValue("schedule_custom")))
-	if serr != nil {
-		s.flashErrT(w, r, "flash.err.invalid_schedule")
-		return
-	}
-	retention, err := strconv.Atoi(strings.TrimSpace(r.FormValue("retention")))
-	if err != nil || retention < 1 {
-		s.flashErrT(w, r, "flash.err.retention_min")
-		return
-	}
-	prefix := strings.Trim(strings.TrimSpace(r.FormValue("prefix")), "/")
-	dest, err := s.q.GetDestination(r.Context(), destID)
-	if err != nil || dest.OrganizationID != c.Org.ID {
-		logFrom(r).Info("addBucketBackup: destination not in org", "destination_id", destID, "org_id", c.Org.ID)
-		s.flashErrT(w, r, "flash.err.invalid_destination")
-		return
-	}
-	// Same storage and prefix = one directory, where each configuration's
-	// retention would delete the other's snapshots.
-	s.createMu.Lock()
-	defer s.createMu.Unlock()
-	existing, err := s.q.ListBucketBackupsByBucket(r.Context(), c.Bucket.ID)
-	if err != nil {
-		logFrom(r).Error("addBucketBackup: list", "err", err)
-		s.flashErrT(w, r, "flash.err.internal")
-		return
-	}
-	// Compare where the snapshots land, not the destination's id: two
-	// destinations of the org can name the same endpoint and bucket.
-	for _, e := range existing {
-		other, err := s.q.GetDestination(r.Context(), e.DestinationID)
-		if err != nil {
-			logFrom(r).Error("addBucketBackup: read destination", "err", err, "destination_id", e.DestinationID)
-			s.flashErrT(w, r, "flash.err.internal")
-			return
-		}
-		if sameStorage(other, dest) && e.Prefix == prefix {
-			s.flashErrT(w, r, "flash.err.backup_duplicate")
-			return
-		}
-	}
-	b, err := s.q.CreateBucketBackup(r.Context(), db.CreateBucketBackupParams{
-		BucketID: c.Bucket.ID, DestinationID: destID, Schedule: schedule, Prefix: prefix, Retention: int32(retention),
-	})
-	if err != nil {
-		logFrom(r).Error("addBucketBackup: create", "err", err)
-		s.flashErrErr(w, r, "flash.err.create_backup", err)
-		return
-	}
-	logFrom(r).Info("bucket backup created", "bucket_backup_id", b.ID, "bucket_id", c.Bucket.ID, "destination_id", destID, "schedule", schedule)
-	s.reloadBucketBackupSchedules()
-	s.flashOK(w, r, "flash.ok.backup_created")
-	http.Redirect(w, r, c.url()+"#backups", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "bucket", "create")
 }
 
 // toggleBucketBackup pauses or resumes the schedule. Admin-only.
 func (s *Server) toggleBucketBackup(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadBucket(w, r)
-	if !ok {
-		return
-	}
-	b, ok := s.loadBucketBackup(w, r, c)
-	if !ok {
-		return
-	}
-	enabled, ok := s.desiredState(w, r, "enabled")
-	if !ok {
-		return
-	}
-	if err := s.q.SetBucketBackupEnabled(r.Context(), db.SetBucketBackupEnabledParams{ID: b.ID, Enabled: enabled}); err != nil {
-		logFrom(r).Error("toggleBucketBackup", "err", err)
-		s.flashErrT(w, r, "flash.err.update_backup")
-		return
-	}
-	s.reloadBucketBackupSchedules()
-	s.flashOK(w, r, "flash.ok.backup_updated")
-	http.Redirect(w, r, c.url()+"#backups", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "bucket", "enabled")
 }
 
 // deleteBucketBackup removes a configuration; its snapshots stay in storage.
 // Admin-only.
 func (s *Server) deleteBucketBackup(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadBucket(w, r)
-	if !ok {
-		return
-	}
-	b, ok := s.loadBucketBackup(w, r, c)
-	if !ok {
-		return
-	}
-	if err := s.q.DeleteBucketBackup(r.Context(), b.ID); err != nil {
-		logFrom(r).Error("deleteBucketBackup", "err", err)
-		s.flashErrT(w, r, "flash.err.internal")
-		return
-	}
-	logFrom(r).Info("bucket backup deleted", "bucket_backup_id", b.ID)
-	s.reloadBucketBackupSchedules()
-	s.flashOK(w, r, "flash.ok.backup_deleted")
-	http.Redirect(w, r, c.url()+"#backups", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "bucket", "delete")
 }
 
 // runBucketBackupNow starts a snapshot now. Admin-only.
 func (s *Server) runBucketBackupNow(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadBucket(w, r)
-	if !ok {
-		return
-	}
-	b, ok := s.loadBucketBackup(w, r, c)
-	if !ok {
-		return
-	}
-	if s.bucketBackups == nil {
-		s.flashErrT(w, r, "flash.err.backups_unavailable")
-		return
-	}
-	if err := s.bucketBackups.StartBackup(b.ID, time.Now(), bucketBackupTimeout); err != nil {
-		logFrom(r).Info("bucket backup refused", "err", err, "bucket_backup_id", b.ID)
-		s.flashErrT(w, r, "flash.err.backup_running")
-		return
-	}
-	logFrom(r).Info("bucket backup started", "bucket_backup_id", b.ID)
-	s.flashOK(w, r, "flash.ok.backup_started")
-	http.Redirect(w, r, c.url()+"#backups", http.StatusSeeOther)
+	s.panelBackupSchedule(w, r, "bucket", "run")
 }
 
 // restoreBucketBackup creates a new bucket on the same server and environment

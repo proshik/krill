@@ -45,6 +45,8 @@ type DBVolumeStore struct{ q *db.Queries }
 
 func NewDBStore(q *db.Queries) *DBVolumeStore { return &DBVolumeStore{q: q} }
 
+func (s *DBVolumeStore) ScheduleQueries() *db.Queries { return s.q }
+
 func (s *DBVolumeStore) GetVolumeBackup(ctx context.Context, id int64) (VolBackupRow, error) {
 	b, err := s.q.GetVolumeBackup(ctx, id)
 	if err != nil {
@@ -99,7 +101,7 @@ func (s *DBVolumeStore) ListEnabledBackups(ctx context.Context) ([]backup.SchedB
 	}
 	out := make([]backup.SchedBackup, 0, len(rows))
 	for _, b := range rows {
-		out = append(out, backup.SchedBackup{ID: b.ID, Schedule: b.Schedule})
+		out = append(out, backup.SchedBackup{ID: b.ID, Schedule: b.Schedule, Generation: b.ScheduleGeneration})
 	}
 	return out, nil
 }

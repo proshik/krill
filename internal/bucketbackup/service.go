@@ -198,17 +198,38 @@ func baseDir(prefix string, t Target) string {
 
 // StartBackup runs a backup in the background on a detached context bounded
 // by timeout; ErrRunning when one of this configuration is already running.
+func (s *Service) ReserveSchedule(id int64) (func(), bool) { return s.claim(id) }
+
 func (s *Service) StartBackup(id int64, now time.Time, timeout time.Duration) error {
+	return s.StartBackupChecked(context.Background(), id, now, timeout, nil)
+}
+
+func (s *Service) StartBackupChecked(req context.Context, id int64, now time.Time, timeout time.Duration, checkPolicy func(context.Context) error) error {
 	release, ok := s.claim(id)
 	if !ok {
 		return ErrRunning
 	}
+	check, cancel := context.WithTimeout(req, 5*time.Second)
+	defer cancel()
+	scope, releaseScope, err := backup.ReserveRuntimeScope(check, s.store, "bucket", id)
+	if err != nil {
+		release()
+		return err
+	}
+	if checkPolicy != nil {
+		if err := checkPolicy(check); err != nil {
+			releaseScope()
+			release()
+			return err
+		}
+	}
 	go func() {
 		defer release()
+		defer releaseScope()
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		if err := s.runBackup(ctx, id, now); err != nil {
-			slog.Error("bucket backup failed", "err", err, "bucket_backup_id", id)
+		if err := s.runBackup(ctx, id, now, scope); err != nil {
+			slog.Error("bucket backup failed", "bucket_backup_id", id)
 		}
 	}()
 	return nil
@@ -221,39 +242,48 @@ func (s *Service) RunBackup(ctx context.Context, id int64, now time.Time) error 
 		return ErrRunning
 	}
 	defer release()
-	return s.runBackup(ctx, id, now)
+	scope, releaseScope, err := backup.ReserveRuntimeScope(ctx, s.store, "bucket", id)
+	if err != nil {
+		return err
+	}
+	defer releaseScope()
+	return s.runBackup(ctx, id, now, scope)
 }
 
-func (s *Service) runBackup(ctx context.Context, id int64, now time.Time) error {
+func (s *Service) runBackup(ctx context.Context, id int64, now time.Time, scope backup.RuntimeScope) error {
 	row, t, dst, err := s.resolve(ctx, id)
 	if err != nil {
 		return s.fail(ctx, id, now, err)
+	}
+	if strings.EqualFold(t.Bucket, dst.Bucket) || scope.Dir != "" && (scope.Dir != baseDir(row.Prefix, t) || scope.Bucket != dst.Bucket) {
+		return s.fail(ctx, id, now, backup.ErrUnsafeSchedule)
 	}
 	entries, err := s.io.List(ctx, t)
 	if err != nil {
 		return s.fail(ctx, id, now, fmt.Errorf("list bucket: %w", err))
 	}
-	dir := baseDir(row.Prefix, t) + now.UTC().Format(tsLayout) + "/"
+	stamp := now.UTC().Format(tsLayout)
+	dir := baseDir(row.Prefix, t) + stamp + "/"
 	m := Manifest{Version: 1, Server: t.Server, Bucket: t.Bucket, Taken: now.UTC()}
 	var stored int64
 	for _, e := range entries {
 		if !SafeKey(e.Key) {
 			return s.fail(ctx, id, now, fmt.Errorf("%w: %q", ErrUnsafeKey, e.Key))
 		}
-		sum, size, err := s.copyOut(ctx, t, dst, e.Key, dir+"objects/"+e.Key)
+		sum, size, err := s.copyOut(ctx, t, dst, e.Key, dir+"objects/"+e.Key, scope.Owner)
 		if err != nil {
-			return s.fail(ctx, id, now, fmt.Errorf("copy %q: %w", e.Key, err))
+			return s.fail(ctx, id, now, fmt.Errorf("copy bucket object: %w", err))
 		}
 		m.Objects = append(m.Objects, ManifestObject{Key: e.Key, Size: size, SHA256: sum})
 		stored += size
 	}
 	body, _ := json.MarshalIndent(m, "", "  ")
 	// The manifest goes last: its presence is what makes the snapshot complete.
-	if err := backup.Upload(ctx, dst, dir+manifestName, bytes.NewReader(body), s.allowPrivate); err != nil {
+	if err := backup.UploadScheduleObject(ctx, dst, dir+manifestName, bytes.NewReader(body), scope.Owner, s.allowPrivate); err != nil {
 		return s.fail(ctx, id, now, fmt.Errorf("write manifest: %w", err))
 	}
-	s.prune(ctx, dst, baseDir(row.Prefix, t), row.Retention)
-	if err := s.store.SetBackupResult(ctx, id, now, "ok", ""); err != nil {
+	note := s.prune(ctx, dst, scope, stamp, row.Retention)
+	if err := s.store.SetBackupResult(ctx, id, now, "ok", note); err != nil {
 		return err
 	}
 	if s.notifier != nil {
@@ -264,14 +294,14 @@ func (s *Service) runBackup(ctx context.Context, id int64, now time.Time) error 
 
 // copyOut streams one object from the bucket into backup storage, hashing it
 // on the way.
-func (s *Service) copyOut(ctx context.Context, t Target, dst backup.Destination, key, storeKey string) (string, int64, error) {
+func (s *Service) copyOut(ctx context.Context, t Target, dst backup.Destination, key, storeKey, owner string) (string, int64, error) {
 	pr, pw := io.Pipe()
 	h := sha256.New()
 	cw := &countWriter{w: io.MultiWriter(pw, h)}
 	go func() {
 		pw.CloseWithError(s.io.Read(ctx, t, key, cw))
 	}()
-	if err := backup.Upload(ctx, dst, storeKey, pr, s.allowPrivate); err != nil {
+	if err := backup.UploadScheduleObject(ctx, dst, storeKey, pr, owner, s.allowPrivate); err != nil {
 		pr.CloseWithError(err)
 		return "", 0, err
 	}
@@ -289,46 +319,87 @@ func (c *countWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// prune keeps the newest keep complete snapshots and removes older ones,
-// along with incomplete snapshots older than the newest complete one (a run
-// that failed half-way). Failures are logged, never fatal to the backup.
-func (s *Service) prune(ctx context.Context, dst backup.Destination, base string, keep int) {
-	snaps, objs, err := s.scan(ctx, dst, base)
+func (s *Service) prune(ctx context.Context, dst backup.Destination, scope backup.RuntimeScope, current string, keep int) string {
+	if scope.Owner == "" {
+		return backup.LegacyCleanupNote
+	}
+	const warning = "backup retention: old snapshot versions could not be pruned and storage can keep growing"
+	objects, err := backup.OwnedScheduleObjects(ctx, dst, scope, func(key string) bool {
+		ts, rest, ok := strings.Cut(key, "/")
+		if !ok || !tsRe.MatchString(ts) {
+			return false
+		}
+		if _, err := time.Parse(tsLayout, ts); err != nil {
+			return false
+		}
+		obj, ok := strings.CutPrefix(rest, "objects/")
+		return rest == manifestName || ok && SafeKey(obj)
+	}, s.allowPrivate)
 	if err != nil {
-		slog.Warn("bucket backup retention: list failed", "err", err)
-		return
+		return warning
 	}
-	if keep < 1 {
-		keep = 1
-	}
-	var complete []string
-	for _, sn := range snaps {
-		if sn.Complete {
-			complete = append(complete, sn.Timestamp)
+	manifests := make(map[string]backup.OwnedScheduleObject)
+	var ordered []string
+	for _, o := range objects {
+		ts := snapshotOf(scope.Dir, o.Key)
+		if o.Key == scope.Dir+ts+"/"+manifestName {
+			manifests[ts] = o
+			ordered = append(ordered, ts)
 		}
 	}
-	if len(complete) == 0 {
-		return
+	if len(ordered) == 0 {
+		return ""
 	}
-	newest := complete[0]
-	drop := map[string]bool{}
-	for i, ts := range complete {
-		if i >= keep {
-			drop[ts] = true
+	sort.Slice(ordered, func(i, j int) bool {
+		a, b := ordered[i], ordered[j]
+		if a == current || b == current {
+			return a == current && b != current
+		}
+		x, y := manifests[a].LastModified, manifests[b].LastModified
+		if x.Equal(y) {
+			return a > b
+		}
+		return x.After(y)
+	})
+	kept := make(map[string]bool)
+	for _, ts := range ordered[:min(max(keep, 1), len(ordered))] {
+		kept[ts] = true
+	}
+	note := ""
+	partsMayBeDeleted := make(map[string]bool)
+	for ts, o := range manifests {
+		if ts == current || kept[ts] {
+			continue
+		}
+		if err := backup.DeleteOwnedScheduleObject(ctx, dst, o, s.allowPrivate); err != nil {
+			partsMayBeDeleted[ts] = false
+			note = warning
 		}
 	}
-	for _, sn := range snaps {
-		if !sn.Complete && sn.Timestamp < newest {
-			drop[sn.Timestamp] = true
+	for _, o := range objects {
+		ts := snapshotOf(scope.Dir, o.Key)
+		manifestKey := scope.Dir + ts + "/" + manifestName
+		_, wasComplete := manifests[ts]
+		if ts == current || kept[ts] || o.Key == manifestKey || !wasComplete && ts >= ordered[0] {
+			continue
 		}
-	}
-	for _, o := range objs {
-		if ts := snapshotOf(base, o.Key); drop[ts] {
-			if err := backup.Delete(ctx, dst, o.Key, s.allowPrivate); err != nil {
-				slog.Warn("bucket backup retention: delete failed", "key", o.Key, "err", err)
+		allow, checked := partsMayBeDeleted[ts]
+		if !checked {
+			// A missing list entry cannot rule out a complete snapshot or an older visible manifest version.
+			absent, err := backup.ScheduleObjectAbsent(ctx, dst, manifestKey, s.allowPrivate)
+			allow = err == nil && absent
+			partsMayBeDeleted[ts] = allow
+			if !allow {
+				note = warning
+			}
+		}
+		if allow {
+			if err := backup.DeleteOwnedScheduleObject(ctx, dst, o, s.allowPrivate); err != nil {
+				note = warning
 			}
 		}
 	}
+	return note
 }
 
 // snapshotOf returns the timestamp directory a stored key belongs to.

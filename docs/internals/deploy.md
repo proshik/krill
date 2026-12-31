@@ -240,6 +240,10 @@ for the protected workflow. Krill does not configure GitHub or CI.
 
 `app_volumes` table (migration 000018) + the Settings → Volumes section (`?tab=settings#s-vol`, admin); the deployer carries `Mounts` into `buildSpec` (fixes drift mount-loss on redeploy) and volumes are cleaned up on app/env/project delete. `docker.VolumeArchive`/`VolumeRestore` run a pinned-digest busybox sidecar (root, no network, ro archive) to tar a named volume → `volume_backups` + `internal/volume.VolumeService` (backup→gzip→S3 with count retention; restore quiesces the app first). A second `backup.Scheduler` drives cron; handlers are admin-gated with IDOR + cross-org destination checks. The live archive/restore path is verified on a real host (backup+restore round-trip of prod Readeck → MinIO).
 
+Volume schedules use the [tenant backup schedule contract](databases.md#tenant-schedule-policy-krl-083),
+including the shared run/restore admission slot and a verified version requirement for retention.
+Saving, pausing or removing a schedule does not change the mounted data or existing archives.
+
 Archive, restore and chown inspect the exact BusyBox `tag@digest` on the selected node. Docker 28.5.2 can omit that reference from a filtered image list even when it is usable offline. Only a not-found result triggers a pull by digest; `ensureImageOn` checks the pull stream and inspects the same reference again before starting the sidecar.
 
 ## Pitfalls

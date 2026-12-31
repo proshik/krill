@@ -75,6 +75,37 @@ func stateBackupFormValue(t *testing.T, resp Response, name string) string {
 	return html.UnescapeString(match[1])
 }
 
+func tenantScheduleField(resp Response, action, name string) string {
+	_, tail, found := strings.Cut(resp.Text(), `action="`+action+`"`)
+	if !found {
+		return ""
+	}
+	form, _, _ := strings.Cut(tail, "</form>")
+	match := regexp.MustCompile(`name="` + regexp.QuoteMeta(name) + `" value="([^"]*)"`).FindStringSubmatch(form)
+	if len(match) == 2 {
+		return html.UnescapeString(match[1])
+	}
+	return ""
+}
+
+func (b *sbk) postTenantSchedule(t *testing.T, ev *Evidence, path string, fields url.Values) Response {
+	t.Helper()
+	page, err := b.client.Get(b.ctx, b.dbPath())
+	must(t, err, "GET tenant backup form")
+	if tenantScheduleField(page, path, "stage") != "preview" {
+		return b.post(t, ev, path, fields)
+	}
+	fields.Set("stage", "preview")
+	if rev := tenantScheduleField(page, path, "expected_revision"); rev != "" {
+		fields.Set("expected_revision", rev)
+	}
+	preview := b.post(t, ev, path, fields)
+	return b.post(t, ev, path, url.Values{"stage": {"apply"},
+		"operation_id": {stateBackupFormValue(t, preview, "operation_id")},
+		"confirmation": {stateBackupFormValue(t, preview, "confirmation")},
+		"policy_hash":  {stateBackupFormValue(t, preview, "policy_hash")}})
+}
+
 func (b *sbk) sbkPath() string { return b.orgPath() + "/krill-backups" }
 
 // --- runbook commands ---------------------------------------------------------
@@ -983,10 +1014,17 @@ func (b *sbk) populate(t *testing.T, ev *Evidence) {
 	b.post(t, ev, b.orgPath()+"/destinations", url.Values{"name": {"app-backups"}, "endpoint": {s3Endpoint}, "bucket": {appBucket},
 		"region": {"us-east-1"}, "access_key": {b.fx.S3RootUser}, "secret_key": {b.fx.S3RootPassword}})
 	b.dest = b.id(t, fmt.Sprintf("select id from destinations where organization_id=%d and name='app-backups'", b.org))
-	b.post(t, ev, b.dbPath()+"/backups", url.Values{"destination_id": {strconv.FormatInt(b.dest, 10)}, "schedule_preset": {"daily"},
+	b.postTenantSchedule(t, ev, b.dbPath()+"/backups", url.Values{"destination_id": {strconv.FormatInt(b.dest, 10)}, "schedule_preset": {"daily"},
 		"schedule_custom": {""}, "retention": {"3"}, "prefix": {""}})
 	b.backup = b.id(t, fmt.Sprintf("select id from backups where logical_database_id=%d", b.ldb))
-	b.postOK(t, ev, fmt.Sprintf("%s/backups/%d/run", b.dbPath(), b.backup), url.Values{}, ui("flash.ok.backup_started"))
+	runPath := fmt.Sprintf("%s/backups/%d/run", b.dbPath(), b.backup)
+	detail, err := b.client.Get(b.ctx, b.dbPath())
+	must(t, err, "GET tenant backup run form")
+	runForm := url.Values{}
+	if rev := tenantScheduleField(detail, runPath, "expected_revision"); rev != "" {
+		runForm.Set("expected_revision", rev)
+	}
+	b.postOK(t, ev, runPath, runForm, ui("flash.ok.backup_started"))
 	waitFor(t, ev, "app DB backup", 5*time.Minute, 3*time.Second, func() (bool, string) {
 		st, err := b.host.Psql(b.ctx, fmt.Sprintf("select last_status from backups where id=%d", b.backup))
 		return err == nil && (st == "ok" || st == "error"), st
@@ -1099,7 +1137,7 @@ func (b *sbk) recoverWorkloads(t *testing.T, ev *Evidence) {
 		t.Fatalf("the app's environment: %q", env)
 	}
 	// Resume the paused schedule.
-	b.post(t, ev, fmt.Sprintf("%s/backups/%d/toggle", b.dbPath(), b.backup), url.Values{"enabled": {"1"}})
+	b.postTenantSchedule(t, ev, fmt.Sprintf("%s/backups/%d/toggle", b.dbPath(), b.backup), url.Values{"enabled": {"1"}})
 	if v := b.q(t, fmt.Sprintf("select enabled::text from backups where id=%d", b.backup)); v != "true" {
 		t.Fatalf("backup schedule not resumed: %s", v)
 	}

@@ -36,3 +36,18 @@ and saved state first. Stored does not prove a successful restore. Never downloa
 backup data into a model.
 
 [Context, approval and secret handling](../SKILL.md#four-rules)
+
+For tenant schedule policy, use a live `operator` in stock Krill. Start with
+`krill_get_backup_schedule` or `krill-cli backups schedules show KIND ID` for a
+saved schedule. Use `krill_preview_backup_schedule` or `backups schedules preview`
+(JSON stdin); review its exact target, effective scope, retained-copy count and
+action before confirming. Select an existing destination; never pass S3
+credentials to schedule tools. Use the corresponding `krill_create_backup_schedule`,
+`krill_set_backup_schedule_enabled` or `krill_delete_backup_schedule` only with
+that preview's `operation_id`, `confirmation`, and `policy_hash`. CLI apply reads the complete preview from stdin;
+`backups schedules delete ID` also requires the exact confirmed schedule ID.
+Neither creating nor removing configuration runs a backup or deletes objects.
+For an unknown apply, use `krill_backup_schedule_operation` or
+`backups schedules operation ID`, never an automatic resubmission. `pending`
+means saved policy with unconfirmed scheduler state. Read retention before
+manual runs, including paused/off; legacy cleanup can be skipped and storage may grow.

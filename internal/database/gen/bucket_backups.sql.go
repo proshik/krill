@@ -13,7 +13,7 @@ import (
 
 const createBucketBackup = `-- name: CreateBucketBackup :one
 INSERT INTO bucket_backups (bucket_id, destination_id, schedule, prefix, retention, enabled)
-VALUES ($1, $2, $3, $4, $5, true) RETURNING id, bucket_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, last_restore_at, last_restore_status, last_restore_error, created_at
+VALUES ($1, $2, $3, $4, $5, true) RETURNING id, bucket_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, last_restore_at, last_restore_status, last_restore_error, created_at, schedule_generation, requested_prefix
 `
 
 type CreateBucketBackupParams struct {
@@ -48,6 +48,8 @@ func (q *Queries) CreateBucketBackup(ctx context.Context, arg CreateBucketBackup
 		&i.LastRestoreStatus,
 		&i.LastRestoreError,
 		&i.CreatedAt,
+		&i.ScheduleGeneration,
+		&i.RequestedPrefix,
 	)
 	return i, err
 }
@@ -62,7 +64,7 @@ func (q *Queries) DeleteBucketBackup(ctx context.Context, id int64) error {
 }
 
 const getBucketBackup = `-- name: GetBucketBackup :one
-SELECT id, bucket_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, last_restore_at, last_restore_status, last_restore_error, created_at FROM bucket_backups WHERE id = $1
+SELECT id, bucket_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, last_restore_at, last_restore_status, last_restore_error, created_at, schedule_generation, requested_prefix FROM bucket_backups WHERE id = $1
 `
 
 func (q *Queries) GetBucketBackup(ctx context.Context, id int64) (BucketBackup, error) {
@@ -83,12 +85,14 @@ func (q *Queries) GetBucketBackup(ctx context.Context, id int64) (BucketBackup, 
 		&i.LastRestoreStatus,
 		&i.LastRestoreError,
 		&i.CreatedAt,
+		&i.ScheduleGeneration,
+		&i.RequestedPrefix,
 	)
 	return i, err
 }
 
 const listBucketBackupsByBucket = `-- name: ListBucketBackupsByBucket :many
-SELECT id, bucket_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, last_restore_at, last_restore_status, last_restore_error, created_at FROM bucket_backups WHERE bucket_id = $1 ORDER BY created_at
+SELECT id, bucket_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, last_restore_at, last_restore_status, last_restore_error, created_at, schedule_generation, requested_prefix FROM bucket_backups WHERE bucket_id = $1 ORDER BY created_at
 `
 
 func (q *Queries) ListBucketBackupsByBucket(ctx context.Context, bucketID int64) ([]BucketBackup, error) {
@@ -115,6 +119,8 @@ func (q *Queries) ListBucketBackupsByBucket(ctx context.Context, bucketID int64)
 			&i.LastRestoreStatus,
 			&i.LastRestoreError,
 			&i.CreatedAt,
+			&i.ScheduleGeneration,
+			&i.RequestedPrefix,
 		); err != nil {
 			return nil, err
 		}
@@ -127,7 +133,7 @@ func (q *Queries) ListBucketBackupsByBucket(ctx context.Context, bucketID int64)
 }
 
 const listEnabledBucketBackups = `-- name: ListEnabledBucketBackups :many
-SELECT id, bucket_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, last_restore_at, last_restore_status, last_restore_error, created_at FROM bucket_backups WHERE enabled = true
+SELECT id, bucket_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, last_restore_at, last_restore_status, last_restore_error, created_at, schedule_generation, requested_prefix FROM bucket_backups WHERE enabled = true
 `
 
 func (q *Queries) ListEnabledBucketBackups(ctx context.Context) ([]BucketBackup, error) {
@@ -154,6 +160,8 @@ func (q *Queries) ListEnabledBucketBackups(ctx context.Context) ([]BucketBackup,
 			&i.LastRestoreStatus,
 			&i.LastRestoreError,
 			&i.CreatedAt,
+			&i.ScheduleGeneration,
+			&i.RequestedPrefix,
 		); err != nil {
 			return nil, err
 		}

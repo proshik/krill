@@ -80,3 +80,13 @@ is removed again only while it is still empty. The outcome shows under **Last re
 restored bucket (its links) is your own step. A manifest key that would leave the bucket
 (`..`, an absolute path) stops the restore before anything is written, since the storage could
 have been edited by anyone holding its credentials.
+
+### Schedule safety
+
+A snapshot needs a separate destination; an ambiguous same-name bucket is
+refused. Preview the exact storage area and count before saving. Manual snapshots
+apply retention even when automatic snapshots are paused or off. Cleanup removes
+only verified owned object versions in the scope; arbitrary adjacent objects and
+foreign objects inside snapshot directories stay. If ownership or object
+versions cannot be verified, plan for storage growth. Removing the schedule
+never removes snapshots or changes the source bucket.

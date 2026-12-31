@@ -57,7 +57,7 @@ func TestAddBackupPreset(t *testing.T) {
 	base := "/orgs/" + i64(orgID) + "/projects/" + i64(projID) + "/environments/" + i64(envID) + "/databases/" + i64(dbID) + "/backups"
 
 	// daily -> "0 3 * * *"
-	rec := postForm(t, h, base, cookie, url.Values{"destination_id": {i64(dsID)}, "schedule_preset": {"daily"}, "retention": {"7"}})
+	rec := postSchedulePolicy(t, h, base, cookie, url.Values{"destination_id": {i64(dsID)}, "schedule_preset": {"daily"}, "retention": {"7"}})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("daily: want 303, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -68,7 +68,7 @@ func TestAddBackupPreset(t *testing.T) {
 
 	// off -> "" (on-demand), does not error. Its own prefix: a second config on
 	// the same storage and prefix is refused (it would share the directory).
-	rec = postForm(t, h, base, cookie, url.Values{"destination_id": {i64(dsID)}, "schedule_preset": {"off"}, "retention": {"7"}, "prefix": {"manual"}})
+	rec = postSchedulePolicy(t, h, base, cookie, url.Values{"destination_id": {i64(dsID)}, "schedule_preset": {"off"}, "retention": {"7"}, "prefix": {"manual"}})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("off: want 303, got %d", rec.Code)
 	}
@@ -85,7 +85,7 @@ func TestAddBackupPreset(t *testing.T) {
 
 	// custom + bad cron -> no new backup (flash error)
 	before := len(bks)
-	postForm(t, h, base, cookie, url.Values{"destination_id": {i64(dsID)}, "schedule_preset": {"custom"}, "schedule_custom": {"not a cron"}, "retention": {"7"}, "prefix": {"custom"}})
+	postSchedulePolicy(t, h, base, cookie, url.Values{"destination_id": {i64(dsID)}, "schedule_preset": {"custom"}, "schedule_custom": {"not a cron"}, "retention": {"7"}, "prefix": {"custom"}})
 	bks, _ = q.ListBackupsByLogicalDB(context.Background(), dbID)
 	if len(bks) != before {
 		t.Errorf("bad custom cron must not create a backup")

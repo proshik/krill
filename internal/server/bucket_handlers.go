@@ -296,7 +296,7 @@ func (s *Server) bucketDetail(w http.ResponseWriter, r *http.Request) {
 					cfg.Note += ": " + b.Row.LastRestoreError
 				}
 			}
-			v.Backup.Configs = append(v.Backup.Configs, cfg)
+			v.Backup.Configs = append(v.Backup.Configs, s.backupConfigPolicy(r, "bucket", c.Org.ID, cfg))
 		}
 		if sk, derr := secret.Dec(c.Bucket.SecretKey); derr != nil {
 			logFrom(r).Error("bucketDetail: secret undecryptable", "err", derr, "bucket_id", c.Bucket.ID)

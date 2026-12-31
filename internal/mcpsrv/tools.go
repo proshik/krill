@@ -607,7 +607,7 @@ func registerListBackups(srv *mcp.Server, svc *api.Service) {
 func registerBackupNow(srv *mcp.Server, svc *api.Service) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        toolBackupNow,
-		Description: "Start an existing configured backup now, like the web UI's Back up now. Asynchronous: answers started with started_at; follow it with krill_list_backups until running is false — its result is the one whose last_run_at equals started_at (a later last_run_at is another run's and leaves this one's outcome unknown; an earlier one means it recorded nothing: treat it as failed). The run applies the backup's retention, which can delete the oldest stored copies. Needs a write-level token.",
+		Description: "Start an existing configured backup now, like the web UI's Back up now. Asynchronous: answers started with started_at; follow it with krill_list_backups until running is false — its result is the one whose last_run_at equals started_at (a later last_run_at is another run's and leaves this one's outcome unknown; an earlier one means it recorded nothing: treat it as failed). Read the retention in krill_list_backups before invoking this tool. A successful manual run applies retention to owned copies, even when paused or manual-only; legacy scopes without verified ownership are not pruned. Needs a write-level token.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in backupNowArgs) (*mcp.CallToolResult, any, error) {
 		ctx, id, errRes := callerIdentity(ctx, req)
 		if errRes != nil {

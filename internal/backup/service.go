@@ -146,10 +146,41 @@ func (s *Service) start(backupID int64, timeout time.Duration, what string, op f
 
 // StartBackup is RunBackup in the background: ErrBackupRunning when a backup
 // or restore of backupID is already running, nil once this one has started.
+func (s *Service) ReserveSchedule(id int64) (func(), bool) { return s.claim(id) }
+
 func (s *Service) StartBackup(backupID int64, now time.Time, timeout time.Duration) error {
-	return s.start(backupID, timeout, "backup", func(ctx context.Context) error {
-		return s.runBackup(ctx, backupID, now)
-	})
+	return s.StartBackupChecked(context.Background(), backupID, now, timeout, nil)
+}
+
+func (s *Service) StartBackupChecked(req context.Context, backupID int64, now time.Time, timeout time.Duration, checkPolicy func(context.Context) error) error {
+	release, ok := s.claim(backupID)
+	if !ok {
+		return ErrBackupRunning
+	}
+	check, cancel := context.WithTimeout(req, 5*time.Second)
+	defer cancel()
+	scope, releaseScope, err := ReserveRuntimeScope(check, s.store, "database", backupID)
+	if err != nil {
+		release()
+		return err
+	}
+	if checkPolicy != nil {
+		if err := checkPolicy(check); err != nil {
+			releaseScope()
+			release()
+			return err
+		}
+	}
+	go func() {
+		defer release()
+		defer releaseScope()
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		if err := s.runBackup(ctx, backupID, now, scope); err != nil {
+			slog.Error("backup failed", "backup_id", backupID)
+		}
+	}()
+	return nil
 }
 
 // StartRestore is RestoreByID in the background, with StartBackup's contract.
@@ -168,10 +199,15 @@ func (s *Service) RunBackup(ctx context.Context, backupID int64, now time.Time) 
 		return ErrBackupRunning
 	}
 	defer release()
-	return s.runBackup(ctx, backupID, now)
+	scope, releaseScope, err := ReserveRuntimeScope(ctx, s.store, "database", backupID)
+	if err != nil {
+		return err
+	}
+	defer releaseScope()
+	return s.runBackup(ctx, backupID, now, scope)
 }
 
-func (s *Service) runBackup(ctx context.Context, backupID int64, now time.Time) error {
+func (s *Service) runBackup(ctx context.Context, backupID int64, now time.Time, scope RuntimeScope) error {
 	b, err := s.store.GetBackup(ctx, backupID)
 	if err != nil {
 		return err
@@ -188,6 +224,9 @@ func (s *Service) runBackup(ctx context.Context, backupID int64, now time.Time) 
 		return s.fail(ctx, backupID, now, err)
 	}
 	key := keyFor(b.Prefix, pg.AppName, pg.DatabaseName, now)
+	if scope.Dir != "" && (scope.Dir != prefixDir(b.Prefix, pg.AppName, pg.DatabaseName) || scope.Bucket != dst.Bucket) {
+		return s.fail(ctx, backupID, now, ErrUnsafeSchedule)
+	}
 
 	pr, pw := io.Pipe()
 	go func() {
@@ -206,7 +245,7 @@ func (s *Service) runBackup(ctx context.Context, backupID int64, now time.Time) 
 		pw.Close()
 	}()
 	counted := &CountingReader{R: pr}
-	if uerr := Upload(ctx, dst, key, counted, s.allowPrivate); uerr != nil {
+	if uerr := UploadScheduleObject(ctx, dst, key, counted, scope.Owner, s.allowPrivate); uerr != nil {
 		// Close the read side so the dump goroutine's blocked pw.Write fails and
 		// the goroutine (and its docker exec + in-container pg_dump) terminates —
 		// otherwise each failed upload leaks them all until process exit.
@@ -214,22 +253,8 @@ func (s *Service) runBackup(ctx context.Context, backupID int64, now time.Time) 
 		return s.fail(ctx, backupID, now, uerr)
 	}
 
-	// Retention runs after a successful upload, so a failure here does not make
-	// the run a failure — the dump is stored. It does mean the bucket keeps
-	// growing, which must not be invisible: record it alongside the "ok".
-	objs, lerr := List(ctx, dst, prefixDir(b.Prefix, pg.AppName, pg.DatabaseName), s.allowPrivate)
-	deleteFailures := 0
-	if lerr != nil {
-		slog.Error("backup retention list failed — old backups not pruned", "backup", backupID, "err", lerr)
-	} else {
-		for _, o := range objectsToDelete(objs, b.Retention) {
-			if derr := Delete(ctx, dst, o.Key, s.allowPrivate); derr != nil {
-				deleteFailures++
-				slog.Error("backup retention delete failed", "backup", backupID, "key", o.Key, "err", derr)
-			}
-		}
-	}
-	if err := s.store.SetBackupResult(ctx, backupID, now, "ok", retentionNote(lerr, deleteFailures)); err != nil {
+	note := PruneScheduleArchives(ctx, dst, scope, ".sql.gz", key, b.Retention, s.allowPrivate)
+	if err := s.store.SetBackupResult(ctx, backupID, now, "ok", note); err != nil {
 		return err
 	}
 	if s.notifier != nil {

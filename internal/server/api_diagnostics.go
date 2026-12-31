@@ -30,28 +30,35 @@ const uiBackupTimeout = 30 * time.Minute
 type apiBackups struct{ s *Server }
 
 func (b apiBackups) Start(kind string, id int64, now time.Time) error {
+	return b.StartChecked(context.Background(), kind, id, now, nil)
+}
+
+func (b apiBackups) StartChecked(ctx context.Context, kind string, id int64, now time.Time, check func(context.Context) error) error {
 	var err error
 	switch kind {
 	case api.BackupDatabase:
 		if b.s.backupSvc == nil {
 			return api.ErrBackupUnavailable
 		}
-		err = b.s.backupSvc.StartBackup(id, now, uiBackupTimeout)
+		err = b.s.backupSvc.StartBackupChecked(ctx, id, now, uiBackupTimeout, check)
 	case api.BackupVolume:
 		if b.s.volumeSvc == nil {
 			return api.ErrBackupUnavailable
 		}
-		err = b.s.volumeSvc.StartVolumeBackup(id, now, uiBackupTimeout)
+		err = b.s.volumeSvc.StartVolumeBackupChecked(ctx, id, now, uiBackupTimeout, check)
 	case api.BackupBucket:
 		if b.s.bucketBackups == nil {
 			return api.ErrBackupUnavailable
 		}
-		err = b.s.bucketBackups.StartBackup(id, now, bucketBackupTimeout)
+		err = b.s.bucketBackups.StartBackupChecked(ctx, id, now, bucketBackupTimeout, check)
 	default:
 		return api.ErrBackupUnavailable
 	}
 	if errors.Is(err, backup.ErrBackupRunning) || errors.Is(err, volume.ErrVolumeBackupRunning) || errors.Is(err, bucketbackup.ErrRunning) {
 		return api.ErrBackupBusy
+	}
+	if errors.Is(err, backup.ErrUnsafeSchedule) {
+		return api.Conflict("backup storage scope is unsafe")
 	}
 	return err
 }
@@ -212,5 +219,6 @@ func (s *Server) apiBackupNow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logFrom(r).Info("api backup now requested", "kind", kind, "backup_id", id, "token_id", ident.TokenID, "user_id", ident.UserID)
+	w.Header().Set("Krill-Backup-Retention", "applies-to-owned-copies-even-if-paused-or-manual-only")
 	writeAPIJSON(w, res)
 }

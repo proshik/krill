@@ -3,7 +3,10 @@ package server_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/proshik/krill/internal/backup"
@@ -67,7 +70,7 @@ func TestAddBackupSucceeds(t *testing.T) {
 
 	base := backupsBase(o.ID, projID, envID, ldbID)
 	form := url.Values{"destination_id": {i64(destID)}, "schedule_preset": {"custom"}, "schedule_custom": {"0 3 * * *"}, "retention": {"7"}, "prefix": {"daily"}}
-	rec := postForm(t, h, base, cookie, form)
+	rec := postSchedulePolicy(t, h, base, cookie, form)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("add backup want 303, got %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -98,13 +101,10 @@ func TestAddBackupCrossOrgDestinationFlash(t *testing.T) {
 	}
 
 	base := backupsBase(o.ID, projID, envID, ldbID)
-	form := url.Values{"destination_id": {i64(otherDest.ID)}, "schedule": {"0 3 * * *"}, "retention": {"7"}}
-	rec := postForm(t, h, base, cookie, form)
-	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("cross-org destination want 303, got %d", rec.Code)
-	}
-	if !hasErrFlash(rec) {
-		t.Fatalf("cross-org destination want err flash, got %q", flashCookieValue(rec))
+	form := url.Values{"destination_id": {i64(otherDest.ID)}, "schedule_preset": {"daily"}, "retention": {"7"}}
+	rec := postSchedulePolicy(t, h, base, cookie, form)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-org destination want 404, got %d", rec.Code)
 	}
 	if bks, _ := q.ListBackupsByLogicalDB(ctx, ldbID); len(bks) != 0 {
 		t.Fatalf("expected no backup created, got %d", len(bks))
@@ -117,8 +117,8 @@ func TestAddBackupZeroRetentionFlash(t *testing.T) {
 	o, projID, envID, ldbID, destID, cookie := backupFixture(t, q, orgSvc)
 
 	base := backupsBase(o.ID, projID, envID, ldbID)
-	form := url.Values{"destination_id": {i64(destID)}, "schedule": {"0 3 * * *"}, "retention": {"0"}}
-	rec := postForm(t, h, base, cookie, form)
+	form := url.Values{"destination_id": {i64(destID)}, "schedule_preset": {"daily"}, "retention": {"0"}}
+	rec := postSchedulePolicy(t, h, base, cookie, form)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("retention 0 want 303, got %d", rec.Code)
 	}
@@ -145,8 +145,8 @@ func TestToggleBackupFlipsEnabled(t *testing.T) {
 	// A pause posted twice — a double click — stays paused: the form carries
 	// the state it wants, not "flip".
 	for i := 0; i < 2; i++ {
-		rec := postForm(t, h, base+"/"+i64(b.ID)+"/toggle", cookie, url.Values{"enabled": {"0"}})
-		if rec.Code != http.StatusSeeOther || hasErrFlash(rec) {
+		rec := postSchedulePolicy(t, h, base+"/"+i64(b.ID)+"/toggle", cookie, url.Values{"enabled": {"0"}})
+		if !scheduleSaved(rec) {
 			t.Fatalf("toggle want 303, got %d %q", rec.Code, flashCookieValue(rec))
 		}
 		if got, _ := q.GetBackup(ctx, b.ID); got.Enabled {
@@ -174,7 +174,7 @@ func TestDeleteBackupRemovesIt(t *testing.T) {
 	}
 
 	base := backupsBase(o.ID, projID, envID, ldbID)
-	rec := postForm(t, h, base+"/"+i64(b.ID)+"/delete", cookie, url.Values{})
+	rec := postSchedulePolicy(t, h, base+"/"+i64(b.ID)+"/delete", cookie, url.Values{})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("delete want 303, got %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -259,17 +259,74 @@ func TestAddBackupRefusesSameStorageAndPrefix(t *testing.T) {
 	o, projID, envID, ldbID, destID, cookie := backupFixture(t, q, orgSvc)
 	base := backupsBase(o.ID, projID, envID, ldbID)
 	form := url.Values{"destination_id": {i64(destID)}, "schedule_preset": {"daily"}, "retention": {"7"}, "prefix": {"daily"}}
-	if rec := postForm(t, h, base, cookie, form); hasErrFlash(rec) {
+	if rec := postSchedulePolicy(t, h, base, cookie, form); !scheduleSaved(rec) {
 		t.Fatalf("first add: %q", flashCookieValue(rec))
 	}
-	if rec := postForm(t, h, base, cookie, form); !hasErrFlash(rec) {
+	if rec := postSchedulePolicy(t, h, base, cookie, form); !hasErrFlash(rec) {
 		t.Fatal("a second config on the same storage and prefix must be refused")
 	}
 	form.Set("prefix", "weekly")
-	if rec := postForm(t, h, base, cookie, form); hasErrFlash(rec) {
+	if rec := postSchedulePolicy(t, h, base, cookie, form); !scheduleSaved(rec) {
 		t.Fatalf("another prefix is a separate directory and must be allowed: %q", flashCookieValue(rec))
 	}
 	if bks, _ := q.ListBackupsByLogicalDB(context.Background(), ldbID); len(bks) != 2 {
 		t.Fatalf("want 2 backup configs, got %d", len(bks))
 	}
+}
+
+func postSchedulePolicy(t *testing.T, h http.Handler, path string, cookie *http.Cookie, input url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	form := make(url.Values, len(input)+3)
+	for k, v := range input {
+		form[k] = v
+	}
+	form.Set("stage", "preview")
+	if strings.HasSuffix(path, "/backups") {
+		if !form.Has("prefix") {
+			form.Set("prefix", "")
+		}
+		if !form.Has("schedule_custom") {
+			form.Set("schedule_custom", "")
+		}
+	} else {
+		form.Set("expected_revision", scheduleRevisionFromPage(t, h, path, cookie))
+	}
+	preview := postForm(t, h, path, cookie, form)
+	if preview.Code != http.StatusOK {
+		return preview
+	}
+	apply := url.Values{"stage": {"apply"}}
+	for _, key := range []string{"operation_id", "confirmation", "policy_hash", "confirm_id"} {
+		value := regexp.MustCompile(`name="` + key + `" value="([0-9a-f]+)"`).FindStringSubmatch(preview.Body.String())
+		if len(value) == 2 {
+			apply.Set(key, value[1])
+		} else if key != "confirm_id" || strings.HasSuffix(path, "/delete") {
+			t.Fatalf("review did not provide %s", key)
+		}
+	}
+	return postForm(t, h, path, cookie, apply)
+}
+
+func scheduleRevisionFromPage(t *testing.T, h http.Handler, path string, cookie *http.Cookie) string {
+	t.Helper()
+	base, _, _ := strings.Cut(path, "/backups/")
+	if app, _, found := strings.Cut(base, "/volumes"); found {
+		base = app + "?tab=settings"
+	}
+	page := getWithCookie(t, h, base, cookie)
+	body := page.Body.String()
+	_, form, ok := strings.Cut(body, `action="`+path+`"`)
+	if !ok {
+		t.Fatalf("schedule form not found: %s returned %d", base, page.Code)
+	}
+	form, _, _ = strings.Cut(form, "</form>")
+	match := revisionInput.FindStringSubmatch(form)
+	if len(match) != 2 {
+		t.Fatal("schedule form did not provide a revision")
+	}
+	return match[1]
+}
+
+func scheduleSaved(r *httptest.ResponseRecorder) bool {
+	return r.Code == http.StatusSeeOther && (!hasErrFlash(r) || flashSays(r, "scheduler has not confirmed"))
 }

@@ -12,7 +12,7 @@ SELECT id, logical_database_id, destination_id, schedule, prefix, retention, ena
 FROM backups WHERE logical_database_id = $1 ORDER BY created_at;
 
 -- name: ListEnabledBackups :many
-SELECT id, logical_database_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at
+SELECT id, logical_database_id, destination_id, schedule, prefix, retention, enabled, last_run_at, last_status, last_error, created_at, schedule_generation
 FROM backups WHERE enabled = true;
 
 -- name: SetBackupEnabled :exec

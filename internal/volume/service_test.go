@@ -9,7 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/proshik/krill/internal/backup"
+	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/docker"
 	"github.com/proshik/krill/internal/oplock"
 	"github.com/proshik/krill/internal/testutil"
@@ -220,36 +225,42 @@ func TestRunVolumeBackupRoundtrip(t *testing.T) {
 }
 
 func TestRunVolumeBackupRetention(t *testing.T) {
-	store, _ := newMinioStore(t, "vol", 2)
+	_, dst := newMinioStore(t, "vol", 2)
 	eng := &mockVolEngine{}
-	svc := New(eng, store, true)
-	ctx := context.Background()
-
-	// 4 runs with distinct timestamps so the S3 keys differ. Space the uploads
-	// so each object gets a distinct LastModified (MinIO granularity is ~1s).
+	ctx := t.Context()
+	client := s3.NewFromConfig(aws.Config{Region: dst.Region, Credentials: credentials.NewStaticCredentialsProvider(dst.AccessKey, dst.SecretKey, "")}, func(o *s3.Options) { o.BaseEndpoint = &dst.Endpoint; o.UsePathStyle = true })
+	if _, err := client.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: &dst.Bucket, VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled}}); err != nil {
+		t.Fatal(err)
+	}
+	pool := testutil.NewTestDB(t)
+	var id int64
+	err := pool.QueryRow(ctx, `WITH u AS (INSERT INTO users(email,password_hash) VALUES ('owner@example.test','fixture') RETURNING id),
+ o AS (INSERT INTO organizations(name,slug,owner_id) SELECT 'Backup test','backup-test',id FROM u RETURNING id),
+ p AS (INSERT INTO projects(name,slug,organization_id) SELECT 'Project','project',id FROM o RETURNING id),
+ e AS (INSERT INTO environments(name,slug,project_id) SELECT 'Env','env',id FROM p RETURNING id),
+ d AS (INSERT INTO destinations(name,organization_id,endpoint,bucket,region,access_key,secret_key)
+ SELECT 'Backup',id,$1,$2,$3,$4,$5 FROM o RETURNING id),
+ a AS (INSERT INTO applications(environment_id,name,image,domain,port,source_type) SELECT id,'app','fixture','app.example.test',80,'image' FROM e RETURNING id),
+ v AS (INSERT INTO app_volumes(application_id,name,mount_path) SELECT id,'data','/data' FROM a RETURNING id)
+ INSERT INTO volume_backups(app_volume_id,destination_id,schedule,prefix,requested_prefix,retention,schedule_generation)
+ SELECT v.id,d.id,'','vol/.krill-00000000000000000000000000000001','vol',2,1 FROM v,d RETURNING id`, dst.Endpoint, dst.Bucket, dst.Region, dst.AccessKey, dst.SecretKey).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(eng, NewDBStore(db.New(pool)), true)
 	base := time.Date(2026, 6, 15, 1, 0, 0, 0, time.UTC)
 	for i := 0; i < 4; i++ {
-		if err := svc.RunVolumeBackup(ctx, 1, base.Add(time.Duration(i)*time.Minute)); err != nil {
+		if err := svc.RunVolumeBackup(ctx, id, base.Add(time.Duration(i)*time.Minute)); err != nil {
 			t.Fatalf("run %d: %v", i, err)
 		}
-		time.Sleep(1100 * time.Millisecond)
 	}
-
-	objs, err := svc.ListObjects(ctx, 1)
-	if err != nil {
-		t.Fatalf("ListObjects: %v", err)
+	objs, err := svc.ListObjects(ctx, id)
+	if err != nil || len(objs) != 2 {
+		t.Fatalf("want 2 owned objects after retention=2, got %d: %v", len(objs), err)
 	}
-	if len(objs) != 2 {
-		var keys []string
-		for _, o := range objs {
-			keys = append(keys, o.Key)
-		}
-		t.Fatalf("want 2 objects after retention=2, got %d: %v", len(objs), keys)
-	}
-	// The two survivors must be the newest two (by key timestamp): minutes 2 and 3.
 	for _, o := range objs {
 		if !contains(o.Key, "01-02-00Z") && !contains(o.Key, "01-03-00Z") {
-			t.Fatalf("unexpected surviving object %q (oldest should have been pruned)", o.Key)
+			t.Fatalf("unexpected surviving object %q", o.Key)
 		}
 	}
 }
@@ -400,12 +411,13 @@ func TestRunVolumeBackupInFlight(t *testing.T) {
 	svc := New(eng, store, true)
 	ctx := context.Background()
 
+	startedAt := time.Date(2026, 6, 15, 3, 0, 0, 0, time.UTC)
 	done := make(chan error, 1)
-	go func() { done <- svc.RunVolumeBackup(ctx, 1, time.Now()) }()
+	go func() { done <- svc.RunVolumeBackup(ctx, 1, startedAt) }()
 
 	<-started // first run is now in-flight (inside VolumeArchive)
 	// A second run of the SAME id must be rejected.
-	if err := svc.RunVolumeBackup(ctx, 1, time.Now()); !errors.Is(err, ErrVolumeBackupRunning) {
+	if err := svc.RunVolumeBackup(ctx, 1, startedAt.Add(time.Second)); !errors.Is(err, ErrVolumeBackupRunning) {
 		t.Fatalf("second concurrent run err = %v, want ErrVolumeBackupRunning", err)
 	}
 
@@ -415,7 +427,7 @@ func TestRunVolumeBackupInFlight(t *testing.T) {
 	}
 
 	// After it finished, a fresh run is allowed again.
-	if err := svc.RunVolumeBackup(ctx, 1, time.Now()); err != nil {
+	if err := svc.RunVolumeBackup(ctx, 1, startedAt.Add(time.Second)); err != nil {
 		t.Fatalf("post-finish run: %v", err)
 	}
 }

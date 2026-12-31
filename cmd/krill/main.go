@@ -564,11 +564,12 @@ func run() error {
 		defer cancel()
 		if err := backupSvc.RunBackup(ctx, id, time.Now()); errors.Is(err, backup.ErrBackupRunning) {
 			slog.Warn("scheduled backup skipped — previous run still in flight", "backup", id)
-		} else if err != nil {
-			slog.Error("scheduled backup failed", "backup", id, "err", err)
+		} else if err != nil && !errors.Is(err, backup.ErrStaleSchedule) {
+			slog.Error("scheduled backup failed", "backup", id)
 		}
 	})
-	if err := sched.Reload(); err != nil {
+	schedReload := sched.RetryingReload(ctx)
+	if err := schedReload(ctx); err != nil {
 		slog.Warn("backup scheduler reload failed", "err", err)
 	}
 	defer sched.Stop()
@@ -582,11 +583,12 @@ func run() error {
 		defer cancel()
 		if err := volSvc.RunVolumeBackup(ctx, id, time.Now()); errors.Is(err, volume.ErrVolumeBackupRunning) {
 			slog.Warn("scheduled volume backup skipped — previous run still in flight", "volume_backup", id)
-		} else if err != nil {
-			slog.Error("scheduled volume backup failed", "volume_backup", id, "err", err)
+		} else if err != nil && !errors.Is(err, backup.ErrStaleSchedule) {
+			slog.Error("scheduled volume backup failed", "volume_backup", id)
 		}
 	})
-	if err := volSched.Reload(); err != nil {
+	volSchedReload := volSched.RetryingReload(ctx)
+	if err := volSchedReload(ctx); err != nil {
 		slog.Warn("volume backup scheduler reload failed", "err", err)
 	}
 	defer volSched.Stop()
@@ -600,11 +602,12 @@ func run() error {
 		defer cancel()
 		if err := bucketSvc.RunBackup(ctx, id, time.Now()); errors.Is(err, bucketbackup.ErrRunning) {
 			slog.Warn("scheduled bucket backup skipped — previous run still in flight", "bucket_backup", id)
-		} else if err != nil {
-			slog.Error("scheduled bucket backup failed", "bucket_backup", id, "err", err)
+		} else if err != nil && !errors.Is(err, backup.ErrStaleSchedule) {
+			slog.Error("scheduled bucket backup failed", "bucket_backup", id)
 		}
 	})
-	if err := bucketSched.Reload(); err != nil {
+	bucketSchedReload := bucketSched.RetryingReload(ctx)
+	if err := bucketSchedReload(ctx); err != nil {
 		slog.Warn("bucket backup scheduler reload failed", "err", err)
 	}
 	defer bucketSched.Stop()
@@ -638,20 +641,23 @@ func run() error {
 	}()
 
 	app.SetBackups(backupSvc, func() {
-		if err := sched.Reload(); err != nil {
+		if err := schedReload(ctx); err != nil {
 			slog.Error("backup scheduler reload failed", "err", err)
 		}
 	})
 	app.SetVolumeBackups(volSvc, func() {
-		if err := volSched.Reload(); err != nil {
+		if err := volSchedReload(ctx); err != nil {
 			slog.Error("volume backup scheduler reload failed", "err", err)
 		}
 	})
 	app.SetBucketBackups(bucketSvc, func() {
-		if err := bucketSched.Reload(); err != nil {
+		if err := bucketSchedReload(ctx); err != nil {
 			slog.Error("bucket backup scheduler reload failed", "err", err)
 		}
 	})
+	app.SetBackupScheduleReload("database", schedReload)
+	app.SetBackupScheduleReload("volume", volSchedReload)
+	app.SetBackupScheduleReload("bucket", bucketSchedReload)
 	app.SetNotify(notifySvc)
 	notifySvc.SetInstanceName(app.InstanceName)
 	notifySvc.SetPublicURL(app.NotifyLinkBase)

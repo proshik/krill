@@ -16,6 +16,7 @@ type dataServices struct {
 	backups         Backups
 	dbInstances     *dbservice.Service
 	destinations    *DestinationService
+	backupSchedules *BackupScheduleService
 }
 
 // SetBackups wires the backup services ListBackups and BackupNow use.

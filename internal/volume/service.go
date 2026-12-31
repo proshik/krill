@@ -131,10 +131,41 @@ func (s *VolumeService) start(volBackupID int64, timeout time.Duration, what str
 
 // StartVolumeBackup is RunVolumeBackup in the background: ErrVolumeBackupRunning
 // when a backup or restore of volBackupID is already running.
+func (s *VolumeService) ReserveSchedule(id int64) (func(), bool) { return s.claim(id) }
+
 func (s *VolumeService) StartVolumeBackup(volBackupID int64, now time.Time, timeout time.Duration) error {
-	return s.start(volBackupID, timeout, "backup", func(ctx context.Context) error {
-		return s.runVolumeBackup(ctx, volBackupID, now)
-	})
+	return s.StartVolumeBackupChecked(context.Background(), volBackupID, now, timeout, nil)
+}
+
+func (s *VolumeService) StartVolumeBackupChecked(req context.Context, volBackupID int64, now time.Time, timeout time.Duration, checkPolicy func(context.Context) error) error {
+	release, ok := s.claim(volBackupID)
+	if !ok {
+		return ErrVolumeBackupRunning
+	}
+	check, cancel := context.WithTimeout(req, 5*time.Second)
+	defer cancel()
+	scope, releaseScope, err := backup.ReserveRuntimeScope(check, s.store, "volume", volBackupID)
+	if err != nil {
+		release()
+		return err
+	}
+	if checkPolicy != nil {
+		if err := checkPolicy(check); err != nil {
+			releaseScope()
+			release()
+			return err
+		}
+	}
+	go func() {
+		defer release()
+		defer releaseScope()
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		if err := s.runVolumeBackup(ctx, volBackupID, now, scope); err != nil {
+			slog.Error("volume backup failed", "backup_id", volBackupID)
+		}
+	}()
+	return nil
 }
 
 // StartRestore is RestoreByID in the background, with StartVolumeBackup's contract.
@@ -152,10 +183,15 @@ func (s *VolumeService) RunVolumeBackup(ctx context.Context, volBackupID int64, 
 		return ErrVolumeBackupRunning
 	}
 	defer release()
-	return s.runVolumeBackup(ctx, volBackupID, now)
+	scope, releaseScope, err := backup.ReserveRuntimeScope(ctx, s.store, "volume", volBackupID)
+	if err != nil {
+		return err
+	}
+	defer releaseScope()
+	return s.runVolumeBackup(ctx, volBackupID, now, scope)
 }
 
-func (s *VolumeService) runVolumeBackup(ctx context.Context, volBackupID int64, now time.Time) error {
+func (s *VolumeService) runVolumeBackup(ctx context.Context, volBackupID int64, now time.Time, scope backup.RuntimeScope) error {
 	b, err := s.store.GetVolumeBackup(ctx, volBackupID)
 	if err != nil {
 		return err
@@ -169,6 +205,9 @@ func (s *VolumeService) runVolumeBackup(ctx context.Context, volBackupID int64, 
 		return s.fail(ctx, volBackupID, now, err)
 	}
 	key := keyFor(b.Prefix, volKey(t.AppID, t.VolumeName), now)
+	if scope.Dir != "" && (scope.Dir != prefixDir(b.Prefix, volKey(t.AppID, t.VolumeName)) || scope.Bucket != dst.Bucket) {
+		return s.fail(ctx, volBackupID, now, backup.ErrUnsafeSchedule)
+	}
 
 	pr, pw := io.Pipe()
 	go func() {
@@ -185,20 +224,12 @@ func (s *VolumeService) runVolumeBackup(ctx context.Context, volBackupID int64, 
 		pw.Close()
 	}()
 	counted := &backup.CountingReader{R: pr}
-	if uerr := backup.Upload(ctx, dst, key, counted, s.allowPrivate); uerr != nil {
+	if uerr := backup.UploadScheduleObject(ctx, dst, key, counted, scope.Owner, s.allowPrivate); uerr != nil {
 		pr.CloseWithError(uerr)
 		return s.fail(ctx, volBackupID, now, uerr)
 	}
-	if objs, lerr := backup.List(ctx, dst, prefixDir(b.Prefix, volKey(t.AppID, t.VolumeName)), s.allowPrivate); lerr == nil {
-		for _, o := range objectsToDelete(objs, b.Retention) {
-			if derr := backup.Delete(ctx, dst, o.Key, s.allowPrivate); derr != nil {
-				slog.Warn("volume backup retention delete failed", "key", o.Key, "err", derr)
-			}
-		}
-	} else {
-		slog.Warn("volume backup retention list failed", "err", lerr)
-	}
-	if err := s.store.SetVolumeBackupResult(ctx, volBackupID, now, "ok", ""); err != nil {
+	note := backup.PruneScheduleArchives(ctx, dst, scope, ".tar.gz", key, b.Retention, s.allowPrivate)
+	if err := s.store.SetVolumeBackupResult(ctx, volBackupID, now, "ok", note); err != nil {
 		return err
 	}
 	if s.notifier != nil {
