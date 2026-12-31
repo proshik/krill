@@ -1,23 +1,26 @@
 ---
 name: krill-deploy
-description: Use when updating or rolling back the Krill instance itself, shipping an application to Krill or working out why one there is broken — deploy a change and verify the rollout, restart or stop a service, check what is running, or diagnose a failed deploy or a service that is down. Applies whenever the app in question is hosted on a Krill instance, reached through the krill MCP server or through the krill-cli command line (no MCP connected, several Krill installations, or one particular installation).
+description: Use when working with krill-cli, the Krill REST API or MCP server to manage a workspace, members, apps, domains, databases, backups, notifications or Krill Link. Covers choosing an installation, deploying and verifying an app, diagnosing failures, and updating or rolling back Krill itself.
 ---
 
-# Deploying and diagnosing apps on Krill
+# Managing Krill and deploying apps
 
 Check the installation's available tools and use the procedure for the intended action.
 If an operation is missing, stop and ask the user rather than working around a restriction.
 No container shell is available. The [four rules](#four-rules) apply to every client.
 
-- [Workspace and access](references/workspace.md)
-- [Sources and releases](references/apps.md)
-- [Provisioning](references/provision.md)
-- [Domain edits and recovery](references/domains.md)
-- [Database and bucket bindings](references/data.md)
-- [Backups](references/backups.md)
-- [Instance operations](references/operations.md)
-- [Status and monitoring](references/monitoring.md)
-- [Link sessions, pairing and egress](references/link.md)
+For [krill-cli](#through-krill-cli-instead-of-mcp), verify `whoami` in the intended context
+first. Choose a stock command below and read its topic before making changes:
+
+- [Workspace, systems and membership](references/workspace.md): `workspace`, `systems ENV_ID`, `members list`
+- [Sources and releases](references/apps.md): `source APP`, `autodeploy APP`, `remote-deploy APP`
+- [Provisioning](references/provision.md): `create-app`, `create-database`, `add-domain`, `link-database`
+- [Domain edits and recovery](references/domains.md): `domain-paths APP HOST`, `set-domain-paths APP`, `detach-domain APP HOST`
+- [Database instances and bindings](references/data.md): `db-instances`, `databases PROJECT/ENV`, `db-links APP`
+- [Backups](references/backups.md): `backups destinations list`, `backups schedules preview`, `state-backup status`
+- [Instance operations](references/operations.md): `update status`
+- [Monitoring and notifications](references/monitoring.md): `monitoring`, `notifications status`
+- [Link sessions, pairing and egress](references/link.md): `link inventory`, `link app status APP`
 
 Common application and provisioning tools:
 
@@ -177,9 +180,10 @@ Two things this branch does not change. **Rule 4 still applies** — building an
 
 Use the `krill-cli` command line when the krill MCP server is not connected, when more than one Krill installation is in play, or when the user names a particular one. `krill-cli` keeps one stored login (context) per installation, so it reaches any of them from the shell; `krill-cli context` lists them. On this path:
 
-- **Always pass `-c CONTEXT` and `--json`**, on every call: without `-c` the CLI acts on the stored current context (or the one `krill.yaml` pins), which may be another installation, and the human output is not a contract. With `--json` the read commands, `deployment --watch`, `remote-deploy`, `reload`, `rebuild`, `apply-settings`, `rollback`, `set-domain` and `backups run` print only JSON on stdout; `deploy`, `stop` and `env set|rm` print a progress or confirmation line instead — rely on their exit code.
+- **For automation use `-c CONTEXT` and `--json` where supported.** Without `-c` the CLI can use a different installation. With `--json` the read commands, `deployment --watch`, `remote-deploy`, `reload`, `rebuild`, `apply-settings`, `rollback`, `set-domain` and `backups run` print only JSON on stdout; `deploy`, `stop` and `env set|rm` print a progress or confirmation line instead — rely on their exit code.
+- **Hand protected operations to the human operator.** Never enter credentials or confirm a private preview for them. `set-autodeploy-secret`, `backups destinations create`, `state-backup target` and the [private notification commands](references/monitoring.md#telegram-notifications) require an explicit saved HTTPS context, a trusted unrecorded foreground terminal, no redirection, no overrides (including `KRILL_CLI_CONTEXT`) and no `--json`. [Link pairing](references/link.md) takes two named HTTPS contexts instead of `-c` and also refuses `--json`.
 - **Leave `KRILL_TOKEN` and `KRILL_SERVER` out of the environment** (`env -u KRILL_TOKEN -u KRILL_SERVER krill-cli …` when they are set): `KRILL_SERVER` overrides the server of the context `-c` names — the stored token would go there — and `KRILL_TOKEN` replaces its credential, possibly with another organization's.
-- **Before every write, run `krill-cli -c CONTEXT --json whoami`** and check `instance.url`, the organization (`org_name`, `org_id`) and `can_write` against what the user means — the same check as with several MCP servers above. Use a unique path or a numeric ID verified in this context, and name the app in every write (`--app` for `deploy`) rather than relying on `krill.yaml`. A missing `instance` means a Krill older than these commands: `config`, `domains`, `backups` and the log window and wait options exit `2` there.
+- **Before every stock write, run `krill-cli -c CONTEXT --json whoami`** and check `instance.url`, the organization (`org_name`, `org_id`), `level` and `role`. `can_write` alone cannot tell you whether an operator action or a membership change is allowed. For app writes use a unique path or a numeric ID verified in this context, and name the app (`--app` for `deploy`) rather than relying on `krill.yaml`. A missing `instance` means a Krill older than these commands: `config`, `domains`, `backups` and the log window and wait options exit `2` there.
 - **Never put a token on the command line** — not as an argument, not in a `KRILL_TOKEN=…` prefix you type. If a context is missing or its token is rejected (exit `6`), ask the user to run `krill-cli login --server URL --name NAME` themselves; it reads the token from stdin.
 
 | Common MCP action | krill-cli (`-c CONTEXT --json` …) |
@@ -232,7 +236,7 @@ Read the exit code, not the prose:
 | `1` | the deployment or this backup run failed (or an unexpected error) | read the log tail it printed and stop — rule 2 |
 | `2` | arguments, a missing app, or a Krill too old for the command (the message says "Update Krill") | fix the call; for "too old", tell the user and fall back to what the old server has — do not guess the answer |
 | `3` | write conflict: work in flight, a changed domain or deployment, or a refused action | inspect the conflict and current state; do not resend with a fresh revision or ID |
-| `4` | stopped waiting, outcome unknown: a watch ran out of time, `logs --wait-for` did not see the line, a later backup run overwrote the result | check with `status` / the three-step log read / `backups`; never report success or failure from this code alone |
+| `4` | unknown outcome or incomplete verification, including a lost receipt or a timed-out watch | never automatically repeat a write; check the original operation ID or reread the target in the same context. A `pending` schedule receipt means saved, not confirmed active. |
 | `5` | deployed, but the service is not running its replicas | diagnose branch |
 | `6` | the token was rejected or lacks the level | ask the user — rule 4, `login` |
 
@@ -400,8 +404,8 @@ Finish with a hypothesis and the evidence for it: which deployment, which log li
 
 **3. Never invent an environment variable's value.** The tools return names, not values, deliberately: everything you read reaches the model provider. You cannot see what `DATABASE_PASSWORD` is, so you cannot restore it, and a plausible-looking value written over a real one breaks the app quietly. Report a missing or suspect variable; set one only with a value the user gave you.
 
-**4. Production changes ask first.** Get explicit confirmation before saving runtime drafts, deploying, rebuilding, applying settings, rolling back, stopping, reloading or saving an app's Link egress selection in a production environment. Separately: a read-level token cannot write at all, and rights are re-resolved on every call from the token's level and its owner's current role — so check `krill_whoami` (`can_write`) before a write instead of discovering it from a rejection.
+**4. Production changes ask first.** Get explicit confirmation before changing production, including saving drafts or routing settings, deploying, rebuilding, applying settings, rolling back, stopping or reloading. Check `krill_whoami` and the action's required privileges. `can_write` concerns ordinary app writes, not every action. An `operator` token needs both live admin roles for elevated operations. Only a separately granted `read` token with `members:manage` and a live owner role can change [organization membership](references/workspace.md#organization-members); that grant does not allow app writes. Confirm the impact on existing tokens and CI before changing a role or removing someone.
 
 ## Errors
 
-Error messages are written to be acted on — "this is a dockerfile app, use rebuild" rather than "invalid argument". Read them before changing approach. An app in another organization reports as *not found*, not *forbidden*, so a not-found on an app the user insists exists means the token is scoped to a different org: check `krill_whoami`.
+Read the error before changing approach. Insufficient rights can fail before lookup. With sufficient rights, a foreign app and a missing app both report *not found*. Check `krill_whoami` and the exact reference before drawing conclusions.

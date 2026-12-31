@@ -52,13 +52,15 @@ can choose operator. In the panel any member can list and revoke their own.
 
 - The token (`krill_pat_…`) is shown **once**. Krill stores only its SHA-256 hash; a lost token
   can't be recovered — revoke it and issue a new one.
-- Rights are checked **on every request**: the token's level, capped by its owner's *current*
-  role in the organization. Demote the owner to `member` or remove them, and their write token
-  stops writing at once, with no separate revocation. Operator requires a live organization
-  admin or owner **and** the live instance-admin flag for all elevated operations, even in an
-  open MCP session. Losing the instance flag makes it read-only while membership remains. An actual organization role change revokes this token outright.
-- A token belongs to one organization. An app in another organization answers *not found*,
-  never *forbidden*.
+- Rights are checked **on every request**, even in an open MCP session. Existing `operator`
+  tokens can use new operator actions if their owner is both an organization admin/owner and
+  an instance admin. Losing the instance flag alone leaves only ordinary reads.
+- **Any actual change of organization role**, including promotion, revokes that user's `write`,
+  `provision`, `operator` and membership tokens in that organization. Ordinary `read` tokens
+  survive a role change. Removal revokes all the user's tokens in that organization; re-adding
+  them does not restore access. Check affected CI jobs before changing a role.
+- With sufficient permission for the action, an app outside the token's organization answers
+  *not found*. Insufficient access can be refused before Krill looks up the target.
 
 For stock organization membership, a current owner can explicitly grant access
 on a new 30- or 90-day `read` PAT over HTTPS. Existing PATs do not receive the

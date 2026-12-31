@@ -50,4 +50,6 @@ Neither creating nor removing configuration runs a backup or deletes objects.
 For an unknown apply, use `krill_backup_schedule_operation` or
 `backups schedules operation ID`, never an automatic resubmission. `pending`
 means saved policy with unconfirmed scheduler state. Read retention before
-manual runs, including paused/off; legacy cleanup can be skipped and storage may grow.
+manual runs, including paused/off. Existing legacy schedules do not prune old copies.
+New schedules need S3 versioning and permission to delete specific versions for cleanup.
+Monitor storage growth if cleanup is unavailable.

@@ -30,8 +30,7 @@ details, including what already passed live.
   admin / member roles, an instance-admin flag for cluster-wide resources, a
   private overlay network per organization (existing installs are moved onto it in
   the background, all organizations submitted before any is waited on), and
-  self-service password changes
-  (forced for anyone newly added to an organization).
+  self-service password changes (required for accounts with a temporary password).
 - **Managed databases:** org-level Postgres, Redis, Valkey, DragonFly and S3 (Silo)
   instances; logical Postgres databases per environment; connection values injected
   into app env vars; external ports; Postgres backups to S3 with schedule presets,
@@ -71,8 +70,9 @@ details, including what already passed live.
   bound to the WireGuard interface, the Firewall page shows per-node drift, and
   `KRILL_OVERLAY_MTU` sets the container MTU of overlay networks Krill creates (the
   Network page shows interface MTUs and probe results).
-- **Automation:** GitHub push webhook and CI deploy hook, an agent API (REST +
-  MCP) with org-scoped tokens, and `krill-cli` to build locally and deploy.
+- **Automation:** GitHub push webhook and CI deploy hook, REST and MCP with org-scoped
+  tokens, and [krill-cli](docs/guides/krill-cli.md) for [management](#browser-free-management),
+  remote deploys and local image builds.
 - **Install:** one-line `install.sh` (host binary + systemd), optionally against an
   external managed Postgres, with the control-plane's own Postgres on its own
   Docker network rather than the default bridge. The Krill UI gets its own domain and
@@ -85,7 +85,7 @@ details, including what already passed live.
   logs (Loki) to storage you provide; Krill keeps none of it. Configured from
   **Settings → Observability**, with a check of the saved addresses that never blocks turning
   the agent on. See [Observability](docs/guides/observability.md).
-- **Backups of Krill's own state:** the control-plane database is dumped on a schedule and
+- **Backups of Krill's own state:** when enabled, the control-plane database is dumped on a schedule and
   before every UI update, encrypted with your age public key and uploaded to S3 storage, with a
   restore runbook. Configured from **Settings → Krill backups**. See
   [Krill backups](docs/guides/krill-backups.md).
@@ -100,20 +100,24 @@ links each gap to its task and records deliberate exclusions. Completion means e
 operation works on all three surfaces with the same access checks, effects and failure semantics,
 updated runbooks, parity tests and verified end-to-end scenarios. Registration alone is not enough.
 
-**P3, runtime first.** This is delivery order, not a dependency chain or a change to the P2
-[update and Link acceptance](tasks/KRL-061-api-only-operator-acceptance.md).
+**Implemented on stock Krill:** workspace discovery, project and environment creation,
+systems and topology, limited membership controls, app sources and auto-deploy, runtime drafts,
+placement, domain paths, database instances and bindings, backup destinations and schedules,
+state backup settings, notifications, monitoring and Link inventory. The CLI also supports
+provisioning, Link controls and remote deployment. The matrix checks routes, tools and CLI
+commands for drift; its exceptions include human-only steps and restricted ingress modes.
 
-1. Start with [KRL-060](tasks/KRL-060-app-runtime-settings-api.md) (volumes, ports, healthcheck,
-   atomic env), then [resources](tasks/KRL-069-app-resources-api.md), [placement](tasks/KRL-070-app-placement-api.md),
-   sources, builds, auto-deploy and domain protection (KRL-071–075).
-2. Manage [DB servers](tasks/KRL-076-db-instances-api.md), logical databases, buckets, keys,
-   schedules, recovery and [state backup settings](tasks/KRL-086-state-backup-settings-api.md) (KRL-076–086).
-3. Cover [projects and environments](tasks/KRL-087-workspace-catalog-api.md), cloning, systems,
-   membership, credentials, [infrastructure](tasks/KRL-093-cluster-nodes-api.md), telemetry,
-   notifications and Link diagnostics (KRL-087–100). Risky operations need an owner decision first.
-4. Close existing CLI gaps in [provisioning](tasks/KRL-101-cli-provision.md), [Link](tasks/KRL-102-cli-link-controls.md)
-   and [remote deployment](tasks/KRL-103-cli-remote-deploy.md). Add [drift checks](tasks/KRL-104-agent-surface-drift.md)
-   and run the separate [environment acceptance](tasks/KRL-105-browser-free-acceptance.md).
+**Remaining gaps:**
+
+- App build inputs and domain protection (KRL-072, KRL-075).
+- Database server settings and node moves, buckets and keys, and backup recovery
+  (KRL-077–078, KRL-080–081, KRL-084–085).
+- Environment cloning, personal token controls and source credentials (KRL-088, KRL-091–092).
+- Cluster nodes, firewall, panel domain, observability controls and app metrics
+  (KRL-093–095, KRL-097–098).
+
+The [end-to-end environment check](tasks/KRL-105-browser-free-acceptance.md) and
+[update and Link acceptance](tasks/KRL-061-api-only-operator-acceptance.md) remain separate live checks.
 
 ## Live-acceptance queue
 

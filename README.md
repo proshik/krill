@@ -39,10 +39,10 @@ and Traefik for routing, and stores its state in Postgres.
 - **Managed databases.** Postgres, Redis, Valkey, DragonFly and S3 (Silo) with per-environment buckets and restricted keys. One Postgres server holds
   separate databases for each environment, and linked apps get connection values injected on
   every deploy.
-- **Backups to S3.** Scheduled Postgres and volume backups with retention, restored from the
-  UI. → [Backups](docs/guides/backups.md)
-- **Backups of Krill itself.** Encrypted backups of Krill's own configuration database, scheduled and
-  before every update. → [Krill backups](docs/guides/krill-backups.md)
+- **Backups to S3.** Schedule Postgres, volume and bucket backups. New schedules use isolated
+  paths and support automatic cleanup on versioned storage. → [Backups](docs/guides/backups.md)
+- **Backups of Krill itself.** Enable encrypted backups of Krill's own configuration database
+  on a schedule and before updates. → [Krill backups](docs/guides/krill-backups.md)
 - **Domains and HTTPS.** Custom domains with per-domain Let's Encrypt certificates. Apps are
   internal until you expose them, and a domain can publish only some paths or sit behind basic
   auth and an IP allowlist. The Krill UI itself gets a domain and HTTPS from its settings
@@ -59,9 +59,9 @@ and Traefik for routing, and stores its state in Postgres.
   → [Observability](docs/guides/observability.md)
 - **Multiple servers.** Join worker nodes over SSH, pin apps to nodes or run them everywhere,
   move a database to another node with its data, lock every node down with a firewall.
-- **Automation.** GitHub push-to-deploy, a CI deploy hook, a REST API and an MCP server for
-  AI agents, and `krill-cli` to build locally and deploy. →
-  [API](docs/guides/agent-api.md) · [CLI](docs/guides/krill-cli.md)
+- **Automation.** GitHub push-to-deploy, CI deploy hooks, REST and a built-in MCP server.
+  Use `krill-cli` to manage apps, databases and backups, deploy a saved source without local
+  Docker, or build and push a local image. → [API](docs/guides/agent-api.md) · [CLI](docs/guides/krill-cli.md)
 - **Teams.** Organizations, projects and environments with owner, admin and member roles.
   Every organization runs on its own network; stored credentials are encrypted at rest. The UI
   is in English and Russian.
@@ -114,8 +114,8 @@ else's production:
 
 - **No high availability.** One control plane on one node; if that node goes down, the UI and
   the ingress go with it.
-- **Krill's own database is not backed up automatically.** Back it up yourself, or install
-  against a managed Postgres.
+- **State backups are opt-in.** Configure [Krill backups](docs/guides/krill-backups.md)
+  or arrange your own backups of the control-plane database.
 - **Some features are verified in tests but not yet on a live cluster.**
 
 [ROADMAP.md](ROADMAP.md) lists what is done, what awaits live verification and what is planned.
@@ -137,7 +137,7 @@ else's production:
 | [Agent and CI API](docs/guides/agent-api.md) | REST, MCP, tokens, webhooks. |
 | [Notifications](docs/guides/notifications.md) | Telegram alerts, successful deploys, disk and memory thresholds, the daily digest. |
 | [Observability](docs/guides/observability.md) | The optional Grafana Alloy agent: metrics, logs, labels, cost, security. |
-| [krill-cli](docs/guides/krill-cli.md) | Build on your machine, deploy to Krill. |
+| [krill-cli](docs/guides/krill-cli.md) | Manage Krill, deploy a saved source or build locally. |
 | [Architecture](docs/architecture.md) | How it fits together, data model, source layout. |
 | [Development](docs/development.md) | Run from source, tests, releases. |
 | [Internals](docs/internals/README.md) | Implementation notes per feature, for contributors and coding agents (rules in [AGENTS.md](AGENTS.md)). |

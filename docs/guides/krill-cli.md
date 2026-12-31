@@ -1,4 +1,10 @@
-# krill-cli — deploy a saved source or build locally
+# krill-cli — manage Krill and deploy apps
+
+`krill-cli` uses Krill's REST API. Start with `krill-cli -c NAME --json whoami` to verify
+which installation and organization will answer, then `krill-cli -c NAME --json workspace`
+to find projects and environments on stock Krill. See [operations by topic](#operations-by-topic)
+for commands, required roles and confirmation steps. `krill-cli version` reports the local
+client version, not the server version.
 
 Use `remote-deploy APP` to run the [server-side Deploy](#deploy-a-saved-source) from any directory.
 Use `deploy` (alias `up`) to build an image **on your machine**, push it to a registry and
@@ -161,13 +167,23 @@ If Stop fails, check `status` and `deployments`: cancellation or scale-down may
 already have happened. Stopping a global service removes it. Fixed ingress only
 supports a special REST Deploy for the selected image, not these CLI actions.
 
-Every command takes `-c/--context NAME` (which stored login to use) and `--json`. With `--json`,
+For automation, select a saved login with `-c/--context NAME` and request `--json` where supported.
+Unset `KRILL_SERVER` and `KRILL_TOKEN` when using a saved login: they can override its address
+and credential. With `--json`,
 read commands such as `whoami`, `apps`, `status`, `config`, `domains`, `logs`, `deployments`,
 `deployment`, `env`, `backups`, plus `deployment ID --watch`, `remote-deploy`, `reload`,
 `rebuild` and `backups run` print only JSON on stdout; messages go to stderr.
 `deploy`, `stop` and `env set|rm` print progress or a confirmation line whatever
 `--json` says — read their exit code. An `APP` argument is a numeric id or a
 `project/environment/app` path. Only optional `[APP]` arguments default to `krill.yaml`'s `app`.
+
+**Human-only commands.** For `set-autodeploy-secret`, `backups destinations create`,
+`state-backup target` and private `notifications` actions (`pair`, `enable-infrastructure`,
+`test`, `digest`, `infrastructure-digest`, `receipt`), the operator must use a trusted,
+unrecorded foreground terminal with an explicit saved HTTPS context. Omit `--json` and
+`--server`, unset `KRILL_SERVER`, `KRILL_TOKEN` and `KRILL_CLI_CONTEXT`, and do not redirect
+input or output. [Link pairing](agent-api/link.md) uses `--relay-context` and `--client-context`
+instead of `-c` and also refuses `--json`. Never send credentials through an agent.
 
 Pass the exact name, not a URL: `krill-cli status 'Team A/prod/logs'` shows the app
 named `logs`. The CLI escapes each segment, including `.` and `..`, and treats `%2F`
@@ -317,6 +333,11 @@ classification; new literal keys are secret.
 | `4` | unknown submission or wait outcome: lost receipt, watch timeout or lost contact; `logs --wait-for` did not see the line (no proof it never came); `backups run --wait` timed out or a later run overwrote the result |
 | `5` | deployed but not running |
 | `6` | authentication — the token was rejected or lacks the level |
+
+After exit `4`, do not repeat a write automatically. Inspect the target or the original
+operation ID in the same context. For example, a schedule receipt with `scheduler: pending`
+means the policy was saved but scheduler installation was not confirmed. Check
+`backups schedules operation ID` rather than submitting another change.
 
 ## Notes
 
