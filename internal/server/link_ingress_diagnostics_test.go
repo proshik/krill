@@ -163,6 +163,11 @@ func TestLinkIngressDiagnosticsTransports(t *testing.T) {
 		root bool
 	}{{"member", true}, {"admin", false}} {
 		setRights(rights.role, rights.root)
+		assertRoleRevokedPAT(t, e, operator, stockCall)
+		assertRoleRevokedPAT(t, installed, operator, installedCall)
+		operator = issueAPIToken(t, e.q, uid, o.ID, api.LevelOperator)
+		stockCall = linkMCP(t, e, operator)
+		installedCall = linkMCP(t, installed, operator)
 		assertDenied(operator, e, stockCall)
 		assertDenied(operator, installed, installedCall)
 	}

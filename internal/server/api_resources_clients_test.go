@@ -118,6 +118,7 @@ func TestResourcesClients(t *testing.T) {
 	if err := f.q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: f.uid, IsAdmin: true}); err != nil {
 		t.Fatal(err)
 	}
+	read := issueAPIToken(t, f.q, f.uid, f.orgID, api.LevelRead)
 	m, err := f.q.GetMembership(ctx, db.GetMembershipParams{OrganizationID: f.orgID, UserID: f.uid})
 	if err != nil {
 		t.Fatal(err)
@@ -125,10 +126,16 @@ func TestResourcesClients(t *testing.T) {
 	if err := f.q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: m.ID, Role: "member"}); err != nil {
 		t.Fatal(err)
 	}
-	call("99999", patch, "forbidden:")
+	revokedCall := `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"krill_set_resources","arguments":{"app":"99999",` + patch[1:] + `}}`
+	if code, _ := mcpCall(t, f.Config.Handler, f.operator, session.ID(), revokedCall); code != http.StatusUnauthorized {
+		t.Fatalf("revoked MCP PAT: %d", code)
+	}
 	cli(f.operator, id, patch, 6)
-	f.request(t, f.operator, "resources", patch, 403)
-	if f.revision(t) != rev {
-		t.Fatal("role revocation did not block writes")
+	f.request(t, f.operator, "resources", patch, 401)
+	var after struct {
+		Revision string `json:"revision"`
+	}
+	if json.Unmarshal(f.request(t, read, "config", "", 200), &after) != nil || after.Revision != rev {
+		t.Fatal("role revocation did not block writes or ordinary read was lost")
 	}
 }

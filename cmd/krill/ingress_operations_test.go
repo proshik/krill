@@ -230,19 +230,24 @@ func TestIngressWorkerRechecksAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, prefix, hash, err := api.GenerateToken()
-	if err != nil {
-		t.Fatal(err)
+	mintActor := func() actionRecord {
+		t.Helper()
+		_, prefix, hash, err := api.GenerateToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := q.CreateAPIToken(ctx, db.CreateAPITokenParams{UserID: u.ID, OrgID: o.ID, Level: "operator", Name: "fixture", TokenHash: hash, Prefix: prefix})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return actionRecord{TokenID: token.ID, UserID: u.ID, OrgID: o.ID}
 	}
-	token, err := q.CreateAPIToken(ctx, db.CreateAPITokenParams{UserID: u.ID, OrgID: o.ID, Level: "operator", Name: "fixture", TokenHash: hash, Prefix: prefix})
-	if err != nil {
-		t.Fatal(err)
-	}
-	actor := actionRecord{TokenID: token.ID, UserID: u.ID, OrgID: o.ID}
+	actor := mintActor()
 	if !actor.authorized(ctx, pool) {
 		t.Fatal("operator denied")
 	}
-	guard := (&ingressController{pool: pool}).commitAs(actor)
+	controller := &ingressController{pool: pool}
+	guard := controller.commitAs(actor)
 	if err := guard(ctx, func() error {
 		for _, table := range []string{"users", "members", "api_tokens"} {
 			var id int64
@@ -262,11 +267,17 @@ func TestIngressWorkerRechecksAuthority(t *testing.T) {
 			t.Fatalf("expected rights denial: %v", err)
 		}
 	}
+	allow := func() {
+		t.Helper()
+		if err := guard(ctx, func() error { return nil }); err != nil {
+			t.Fatalf("expected operator authority: %v", err)
+		}
+	}
 	for _, pair := range [][2]string{
 		{"UPDATE api_tokens SET expires_at=clock_timestamp()", "UPDATE api_tokens SET expires_at=NULL"},
-		{"UPDATE members SET role='member'", "UPDATE members SET role='owner'"},
 		{"UPDATE users SET is_admin=false", "UPDATE users SET is_admin=true"},
 	} {
+		allow()
 		if _, err := pool.Exec(ctx, pair[0]); err != nil {
 			t.Fatal(err)
 		}
@@ -275,6 +286,21 @@ func TestIngressWorkerRechecksAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	allow()
+	if _, err := pool.Exec(ctx, "UPDATE members SET role='member' WHERE organization_id=$1 AND user_id=$2", o.ID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	deny()
+	if _, err := pool.Exec(ctx, "UPDATE members SET role='owner' WHERE organization_id=$1 AND user_id=$2", o.ID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	deny()
+	if actor.authorized(ctx, pool) {
+		t.Fatal("restoring owner role revived the revoked token")
+	}
+	actor = mintActor()
+	guard = controller.commitAs(actor)
+	allow()
 	if err := q.InitLinkSettings(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +330,7 @@ func TestIngressWorkerRechecksAuthority(t *testing.T) {
 			t.Fatal("stale operator authority")
 		}
 	}
-	if err := q.DeleteAPIToken(ctx, db.DeleteAPITokenParams{ID: token.ID, UserID: u.ID}); err != nil {
+	if err := q.DeleteAPIToken(ctx, db.DeleteAPITokenParams{ID: actor.TokenID, UserID: u.ID}); err != nil {
 		t.Fatal(err)
 	}
 	deny()

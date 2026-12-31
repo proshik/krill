@@ -242,10 +242,10 @@ func TestLifecycleDemotion(t *testing.T) {
 		if w := postForm(t, e.h, f.ui+"/"+verb, cookie, nil); w.Code != 403 {
 			t.Errorf("demoted panel %s: HTTP %d", verb, w.Code)
 		}
-		if w := linkREST(e, f.write, "POST", "/apps/"+ref+"/"+verb, `{}`); w.Code != 403 {
+		if w := linkREST(e, f.write, "POST", "/apps/"+ref+"/"+verb, `{}`); w.Code != 401 {
 			t.Errorf("demoted REST %s: HTTP %d", verb, w.Code)
 		}
-		if text, failed := call("krill_"+verb, `{"app":"`+ref+`"}`); !failed || !strings.HasPrefix(text, "forbidden:") {
+		if text, failed := call("krill_"+verb, `{"app":"`+ref+`"}`); !failed || !strings.HasPrefix(text, "unauthorized:") {
 			t.Errorf("open MCP session did not refuse %s", verb)
 		}
 	}

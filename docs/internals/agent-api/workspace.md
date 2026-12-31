@@ -10,8 +10,12 @@ Authentication is per request. `whoami` is scoped to the bearer and reports live
 | Login, logout, password, language | `GET /login`, `POST /login`, `POST /logout`, `GET /account/password`, `POST /account/password`, `GET O/account/password`, `POST O/account/password`, `POST /lang` | — | — | — | — | SF | Exception: cookie session, personal credentials and browser preferences. |
 | Navigate and switch orgs | `GET /`, `GET /orgs`, `GET /orgs/switcher`, `GET O/settings` | — | — | — | — | SF | Exception: browser navigation and other memberships are outside one bearer scope. |
 | Create org | `POST /orgs` | — | — | — | — | S | Exception: human bootstrap of a new tenant. |
-| List members, invite existing users, change roles, remove | `GET O/members`, `POST O/members`, `POST O/members/{mID}/role`, `POST O/members/{mID}/remove` | — | — | — | — | S | Gap [KRL-090] (members): org membership, not global account management. |
-| Issue temporary password or transfer ownership | `POST O/members`, `POST O/members/{mID}/role` | — | — | — | — | S | Exception: human account bootstrap and privilege transfer. |
+| List members | `GET O/members` | `GET /members` | `krill_list_members` | `members list` | members:read | S | Covered: dedicated grant and live role; bearer results omit profiles and account metadata. |
+| Accept a confirmed member | `POST O/members/accept` | `POST /members` | `krill_add_member` | `members add` | members:manage | S | Covered: confirm an existing account's organization- and role-bound request. |
+| Change member role | `POST O/members/{mID}/role` | `PUT /members/{memberID}/role` | `krill_set_member_role` | `members set-role` | members:manage | S | Covered: exact member and revision; bearer cannot assign or act on owner. |
+| Remove a member | `POST O/members/{mID}/remove` | `POST /members/{memberID}/remove` | `krill_remove_member` | `members remove` | members:manage | S | Covered: exact member and revision; revoke their PATs in this organization. |
+| Consent to organization and role | `GET /account/member-join`, `POST /account/member-join` | — | — | — | — | S | Exception: the account holder gives consent through their live cookie session. |
+| Bootstrap an account or issue its temporary password | `POST O/members` | — | — | — | — | S | Exception: human account bootstrap, not an agent operation. |
 | List and revoke own tokens | `GET O/api-tokens`, `POST O/api-tokens/{tokenID}/delete` | — | — | — | — | S | Gap [KRL-091] (token_controls): removing a CLI context does not revoke. |
 | Mint token | `POST O/api-tokens` | — | — | — | — | S | Exception: no bearer minting its successor. |
 | Fixed panel dashboard, search and resource navigation | `GET O/`, `GET O/search`, `GET P`, `GET E`, `GET E/statuses` | — | — | — | — | F | Exception: restricted cookie panel is not the stock workspace API. |
@@ -78,6 +82,30 @@ Only already visible application and resource IDs, the target type and `detected
 returned for dependencies. `actual.known` is independent of `desired`. See
 [cluster internals](../cluster.md#systems) and the [workspace guide](../../guides/agent-api/workspace.md#systems-and-topology).
 
+## Organization members (KRL-090)
+
+Stock membership operations use a separate `members:read` or `members:manage`
+grant on a finite `read` PAT; ordinary read access remains. None of the four
+ungranted levels gains this access. The live role must be admin or owner for a
+read grant and owner for manage. Manage also permits reading. The cookie panel
+uses its normal admin/owner policy and separate bootstrap and owner operations.
+Both use the membership transaction and its organization advisory lock.
+
+Membership IDs identify a single incarnation. The revision binds the org, ID
+and row version. Exact conditional changes never retarget by account identity.
+Consent lives for ten minutes and is stored by digest, tied to the exact org,
+account and role. An accepted replay can only return its original live member ID
+and current role, and cannot recreate the membership. Missing, expired, wrong-role and foreign
+references have the same visible error. Requests are bounded; the consent page
+shows no organization lookup and does not promise that a reference was stored.
+
+Migration 000075 handles revocation on actual role changes and removals, also
+when an earlier binary writes the same database after rollback. The old binary
+still lacks the new issuance serialization and transaction rules. The stock
+panel and API serialize membership mutations, consent and mint before locking
+actor rows, then lock a target's PATs before changing membership. See
+[security internals](../security.md#organization-membership-grants).
+
+
 [KRL-088]: ../../../tasks/KRL-088-environment-clone-api.md
-[KRL-090]: ../../../tasks/KRL-090-org-members-api.md
 [KRL-091]: ../../../tasks/KRL-091-own-token-controls-api.md

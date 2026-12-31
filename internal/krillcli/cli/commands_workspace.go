@@ -3,6 +3,7 @@ package cli
 import "github.com/spf13/cobra"
 
 func addWorkspaceCommands(root *cobra.Command) {
+	addMembersCommands(root)
 	root.AddCommand(
 		newLoginCmd(),
 		newContextCmd(),

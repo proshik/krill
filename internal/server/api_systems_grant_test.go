@@ -62,6 +62,9 @@ func TestSystemsLiveGrantAfterWait(t *testing.T) {
 		if err := tc.restore(ctx); err != nil {
 			t.Fatal(err)
 		}
+		if w := linkREST(h, op, "GET", "/whoami", ""); w.Code == 401 {
+			op = issueAPIToken(t, q, m.UserID, f.orgID, api.LevelOperator)
+		}
 	}
 	// The bearer reaches the gateway while valid; it expires while the DB target is locked.
 	tx, err := pool.Begin(ctx)

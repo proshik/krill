@@ -286,6 +286,11 @@ func TestMCPSessionSeesDemotion(t *testing.T) {
 	appID := seedMCPApp(t, q, orgSvc, o.ID)
 	token := issueAPIToken(t, q, uid, o.ID, api.LevelWrite)
 	sid := mcpInit(t, h, token)
+	readToken := issueAPIToken(t, q, uid, o.ID, api.LevelRead)
+	readSID := mcpInit(t, h, readToken)
+	if code, res := mcpCall(t, h, readToken, readSID, mcpWhoamiBody); code != 200 || mcpWhoami(t, res).Role != "owner" {
+		t.Fatal("original read PAT could not identify owner")
+	}
 
 	// Sanity: the session can write before the demotion, so the refusal
 	// below is caused by the demotion and nothing else.
@@ -301,20 +306,15 @@ func TestMCPSessionSeesDemotion(t *testing.T) {
 		t.Fatalf("demote: %v", err)
 	}
 
-	code, res := mcpCall(t, h, token, sid, mcpWhoamiBody)
-	if code != http.StatusOK {
-		t.Fatalf("whoami after demotion: want 200, got %d", code)
+	if code, _ := mcpCall(t, h, token, sid, mcpWhoamiBody); code != 401 {
+		t.Fatalf("old session whoami: %d", code)
 	}
-	if who := mcpWhoami(t, res); who.CanWrite || who.Role != "member" {
-		t.Fatalf("whoami after demotion: role=%q can_write=%v, want member/false", who.Role, who.CanWrite)
+	code, res := mcpCall(t, h, readToken, readSID, mcpWhoamiBody)
+	if code != 200 || mcpWhoami(t, res).Role != "member" || mcpWhoami(t, res).CanWrite {
+		t.Fatal("same read PAT did not observe demotion")
 	}
-
-	code, res = mcpCall(t, h, token, sid, fmt.Sprintf(mcpSetEnvFmt, appID, "AFTER"))
-	if code != http.StatusOK {
-		t.Fatalf("set_env after demotion: want 200, got %d", code)
-	}
-	if !res.IsError || len(res.Content) == 0 || !strings.HasPrefix(res.Content[0].Text, "forbidden:") {
-		t.Fatalf("set_env after demotion: want a forbidden tool error, got %+v", res)
+	if code, _ := mcpCall(t, h, token, sid, fmt.Sprintf(mcpSetEnvFmt, appID, "AFTER")); code != 401 {
+		t.Fatalf("old write session: %d", code)
 	}
 	app, err := q.GetApplication(ctx, appID)
 	if err != nil {
@@ -322,7 +322,7 @@ func TestMCPSessionSeesDemotion(t *testing.T) {
 	}
 	for _, tool := range []string{"set_env", "deploy", "rebuild", "reload", "stop", "apply_settings", "rollback"} {
 		body := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"krill_` + tool + `","arguments":{"app":false}}}`
-		code, res := mcpCall(t, h, token, sid, body)
+		code, res := mcpCall(t, h, readToken, readSID, body)
 		if code != 200 || !res.IsError || len(res.Content) != 1 || !strings.HasPrefix(res.Content[0].Text, "forbidden:") {
 			t.Errorf("%s validated arguments before checking the demoted caller", tool)
 		}
@@ -410,10 +410,15 @@ func TestMCPProvisionSeesDemotion(t *testing.T) {
 	if err := q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: m.ID, Role: "member"}); err != nil {
 		t.Fatal(err)
 	}
-	res := create("after")
-	if !res.IsError || len(res.Content) == 0 || !strings.HasPrefix(res.Content[0].Text, "forbidden:") {
-		t.Fatalf("create after demotion: want forbidden, got %+v", res)
+	after := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"krill_create_app","arguments":{"environment":"Proj/production","name":"after","image":"nginx","port":80}}}`
+	if code, _ := mcpCall(t, h, token, sid, after); code != 401 {
+		t.Fatalf("old provision PAT: %d", code)
 	}
+	fresh := issueAPIToken(t, q, uid, o.ID, api.LevelProvision)
+	if code, res := mcpCall(t, h, fresh, mcpInit(t, h, fresh), after); code != 200 || !res.IsError || len(res.Content) != 1 || !strings.HasPrefix(res.Content[0].Text, "forbidden:") {
+		t.Fatal("live provision PAT without role was not refused")
+	}
+
 	seed, err := q.GetApplication(ctx, appID)
 	if err != nil {
 		t.Fatal(err)

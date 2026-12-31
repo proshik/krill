@@ -216,6 +216,11 @@ func TestKrillCLISurfaceProvision(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, op := range ops {
+		refused(op, 401, 6, "unauthorized")
+	}
+	f.provTok = issueAPIToken(t, f.q, owner.ID, f.orgID, api.LevelProvision)
+	call = linkMCP(t, e, f.provTok)
+	for _, op := range ops {
 		refused(op, 403, 6, "forbidden")
 	}
 

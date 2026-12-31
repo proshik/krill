@@ -106,18 +106,18 @@ func TestUpdateOperatorReservation(t *testing.T) {
 	if err := guard(ctx, func() error { return refused }); !errors.Is(err, refused) {
 		t.Fatalf("lost persistence failure: %v", err)
 	}
-	// A membership change held open must block admission after the token
-	// and user locks, not before them (same order as ingress).
+	// Hold the membership row without changing it first, so the admission
+	// acquires token and user locks before waiting for membership.
 	roleTx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer roleTx.Rollback(ctx)
-	if _, err := roleTx.Exec(ctx, `UPDATE members SET role='member' WHERE user_id=$1`, id.UserID); err != nil {
+	if _, err := roleTx.Exec(ctx, `SELECT id FROM members WHERE user_id=$1 FOR UPDATE`, id.UserID); err != nil {
 		t.Fatal(err)
 	}
 	roleDone := make(chan error, 1)
-	go func() { roleDone <- guard(ctx, func() error { return errors.New("admitted demoted user") }) }()
+	go func() { roleDone <- guard(ctx, func() error { return nil }) }()
 	waitForLock := func(pid uint32, done <-chan error) {
 		t.Helper()
 		for {
@@ -146,12 +146,24 @@ func TestUpdateOperatorReservation(t *testing.T) {
 	if err := roleTx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var demoted *Error
-	if err := <-roleDone; !errors.As(err, &demoted) || demoted.Code != CodeForbidden {
-		t.Fatalf("concurrent demotion: %v", err)
+	if err := <-roleDone; err != nil {
+		t.Fatalf("admission after unchanged membership lock: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE members SET role='owner' WHERE user_id=$1`, id.UserID); err != nil {
+	oldToken := id.TokenID
+	for _, role := range []string{"member", "owner"} {
+		if _, err := pool.Exec(ctx, `UPDATE members SET role=$2 WHERE user_id=$1`, id.UserID, role); err != nil {
+			t.Fatal(err)
+		}
+		var denied *Error
+		if err := guard(ctx, func() error { t.Error("revoked PAT admitted"); return nil }); !errors.As(err, &denied) || denied.Code != CodeForbidden {
+			t.Fatalf("old PAT after %s: %v", role, err)
+		}
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO api_tokens(user_id,org_id,name,prefix,token_hash,level) VALUES($1,$2,'replacement','fixture','fixture','operator') RETURNING id`, id.UserID, id.OrgID).Scan(&id.TokenID); err != nil {
 		t.Fatal(err)
+	}
+	if id.TokenID == oldToken {
+		t.Fatal("replacement reused the old PAT ID")
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {

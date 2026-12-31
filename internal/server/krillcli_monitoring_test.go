@@ -226,6 +226,9 @@ func TestKrillCLIMonitoring(t *testing.T) {
 		if err := q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: user.ID, IsAdmin: rights.admin}); err != nil {
 			t.Fatal(err)
 		}
+		assertRoleRevokedPAT(t, e, operator, call)
+		operator = issueAPIToken(t, q, user.ID, orgID, api.LevelOperator)
+		call = linkMCP(t, e, operator)
 		deny(operator, call)
 	}
 	if err := q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: user.ID, IsAdmin: true}); err != nil {

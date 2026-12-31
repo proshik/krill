@@ -236,18 +236,23 @@ func TestKrillCLIDestinationsParity(t *testing.T) {
 	if err := q.UpdateMemberRole(t.Context(), db.UpdateMemberRoleParams{ID: member.ID, Role: "admin"}); err != nil {
 		t.Fatal(err)
 	}
+	assertRoleRevokedPAT(t, e, operator, call)
+	operator = issueAPIToken(t, q, uid, orgID, api.LevelOperator)
+	call = linkMCP(t, e, operator)
 	if n := tlsREST(destinationRESTPath, in(destinationSecretMarker)).Code; n != 403 {
 		t.Fatalf("non-owner protected input = %d", n)
 	}
 	if err := q.UpdateMemberRole(t.Context(), db.UpdateMemberRoleParams{ID: member.ID, Role: "member"}); err != nil {
 		t.Fatal(err)
 	}
-	if msg, failed := call("krill_delete_backup_destination", deletion); !failed || !strings.HasPrefix(msg, "forbidden:") {
+	if msg, failed := call("krill_delete_backup_destination", deletion); !failed || !strings.HasPrefix(msg, "unauthorized:") {
 		t.Fatal("open MCP session retained delete capability")
 	}
 	if err := q.UpdateMemberRole(t.Context(), db.UpdateMemberRoleParams{ID: member.ID, Role: "owner"}); err != nil {
 		t.Fatal(err)
 	}
+	assertRoleRevokedPAT(t, e, operator, call)
+	operator = issueAPIToken(t, q, uid, orgID, api.LevelOperator)
 	run(t, live.URL, operator, "", 0, "backups", "destinations", "delete", i64(row.ID), "--expected-revision", view.Revision, "--confirm-id", i64(row.ID))
 	if n := tlsREST(destinationRESTPath, in(destinationSecretMarker)).Code; n != 409 {
 		t.Fatalf("used preview recreated removed target: %d", n)

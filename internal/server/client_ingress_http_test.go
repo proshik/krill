@@ -315,6 +315,12 @@ func TestInstalledIngressAgentDraftAndLockedMutations(t *testing.T) {
 			if err := q.UpdateMemberRole(t.Context(), db.UpdateMemberRoleParams{ID: member.ID, Role: "member"}); err != nil {
 				t.Fatal(err)
 			}
+			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"krill_app_status","arguments":%s}}`, ref)
+			if status, _ := mcpCall(t, h, token, sid, body); status != 401 {
+				t.Fatalf("fixed ingress retained old PAT: %d", status)
+			}
+			token = issueAPIToken(t, q, member.UserID, member.OrganizationID, api.LevelWrite)
+			sid = mcpInit(t, h, token)
 		}
 		for tool, want := range map[string]string{
 			"krill_app_logs":   "ready from the application",

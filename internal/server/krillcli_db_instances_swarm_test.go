@@ -283,6 +283,9 @@ func TestDBInstancesIsolatedSwarm(t *testing.T) {
 			if result.Reason != "grant_unavailable" || inspect().Version.Index != version {
 				t.Fatal("revoked grant reached the Docker apply")
 			}
+			assertRoleRevokedPAT(t, e, op, call)
+			op = issueAPIToken(t, f.q, operator.UserID, f.orgID, api.LevelOperator)
+			call = linkMCP(t, e, op)
 			lastStop := key()
 			engine.terminalRollback = true
 			assertReceipt(check("POST", scope+"/stop", args(lastStop), 200), lastStop, "succeeded")

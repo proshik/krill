@@ -37,6 +37,15 @@ func TestWorkspaceLiveGrantMatrix(t *testing.T) {
 		if err := f.q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: m.ID, Role: role}); err != nil {
 			t.Fatal(err)
 		}
+		for _, level := range []api.Level{api.LevelWrite, api.LevelProvision, api.LevelOperator} {
+			if w := linkREST(h, tokens[level], "GET", "/workspace", ""); w.Code != 401 {
+				t.Fatalf("role change retained %s token: %d", level, w.Code)
+			}
+			tokens[level] = issueAPIToken(t, f.q, m.UserID, f.orgID, level)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE api_tokens SET created_at=now()-interval '1 year' WHERE user_id=$1`, m.UserID); err != nil {
+			t.Fatal(err)
+		}
 		for _, instance := range []bool{false, true} {
 			if err := f.q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: m.UserID, IsAdmin: instance}); err != nil {
 				t.Fatal(err)
@@ -55,6 +64,7 @@ func TestWorkspaceLiveGrantMatrix(t *testing.T) {
 			}
 		}
 	}
+	op = tokens[api.LevelOperator]
 	foreignOwner := mkUser(t, f.q, "separate-org@example.test")
 	foreign, err := org.NewService(f.q).CreateOrg(ctx, foreignOwner, "Separate Org")
 	if err != nil {
@@ -119,6 +129,9 @@ func TestWorkspaceGrantAndIngressRecheckedAfterWait(t *testing.T) {
 		}
 		if err := tc.restore(ctx); err != nil {
 			t.Fatal(err)
+		}
+		if w := linkREST(h, op, "GET", "/whoami", ""); w.Code == 401 {
+			op = issueAPIToken(t, q, m.UserID, f.orgID, api.LevelOperator)
 		}
 	}
 	svc.SetDomainWriteLock(nil)

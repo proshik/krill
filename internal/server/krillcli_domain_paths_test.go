@@ -172,12 +172,21 @@ func TestKrillCLIDomainPaths(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE members SET role='member' WHERE user_id=$1 AND organization_id=$2`, owner.ID, f.orgID); err != nil {
 		t.Fatal(err)
 	}
-	if text, failed := call("krill_set_domain_paths", mcpArgs(body(cleared.Revision, "/api"))); !failed || !strings.HasPrefix(text, "forbidden:") {
-		t.Fatalf("open MCP retained org rights: %q", text)
+	revokedCall := fmt.Sprintf(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"krill_set_domain_paths","arguments":%s}}`, mcpArgs(body(cleared.Revision, "/api")))
+	if code, _ := mcpCall(t, h, op, sid, revokedCall); code != 401 {
+		t.Fatalf("revoked open MCP PAT: %d", code)
+	}
+	if got := readNeighborRevision(t, e, f.readTok, f.appID, host); got != cleared.Revision {
+		t.Fatal("revoked update changed domain paths")
 	}
 	if _, err := pool.Exec(ctx, `UPDATE members SET role='owner' WHERE user_id=$1 AND organization_id=$2`, owner.ID, f.orgID); err != nil {
 		t.Fatal(err)
 	}
+	if w := linkREST(e, op, http.MethodGet, path+"/domain-paths?host="+host, ""); w.Code != 401 {
+		t.Fatalf("role promotion restored old PAT: %d", w.Code)
+	}
+	op = issueAPIToken(t, q, owner.ID, f.orgID, api.LevelOperator)
+	sid = mcpInit(t, h, op)
 	detach := fmt.Sprintf(`{"host":%q,"expected_domain_id":%d,"expected_revision":%q,"confirm_host":%q}`, host, d.ID, cleared.Revision, host)
 	deny("POST", "/domain-detach", strings.Replace(detach, `"confirm_host":"shared.example.test"`, `"confirm_host":"Shared.example.test"`, 1), 400)
 	cli = run(t, ts.URL, op, "", 0, "detach-domain", ref, host, "--expected-domain-id", i64(d.ID), "--expected-revision", cleared.Revision, "--confirm-host", host)

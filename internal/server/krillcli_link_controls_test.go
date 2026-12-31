@@ -180,6 +180,12 @@ func TestKrillCLILinkControlsReadPrivilegesAndModes(t *testing.T) {
 			t.Fatal(err)
 		}
 		linkControlsRun(t, bin, home, 6, "--context", "op", "link", "status")
+		assertRoleRevokedPAT(t, e, token, call)
+		token = issueAPIToken(t, e.q, operator.ID, oid, api.LevelOperator)
+		call = linkMCP(t, e, token)
+		contexts["op"] = cliconfig.Context{Server: ts.URL, Token: token, Level: "operator"}
+		home = linkControlsHome(t, contexts)
+		linkControlsRun(t, bin, home, 6, "--context", "op", "link", "status")
 		if text, failed := call("krill_link_status", `{}`); !failed || !strings.HasPrefix(text, "forbidden:") {
 			t.Fatal("existing MCP session did not see a demotion")
 		}

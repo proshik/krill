@@ -111,39 +111,30 @@ func TestAuthenticateFailsAfterMembershipRemoved(t *testing.T) {
 	}
 }
 
-// TestAuthenticateReResolvesRoleOnEveryCall proves rights are resolved live,
-// not cached on the token: the same write token can write, then loses that
-// right the instant its owner is demoted below admin, on the very next call
-// with no re-issue and no separate revocation step. A future "optimization"
-// that trusted the token's stamped level instead of re-checking membership
-// would pass every other test in this file but fail this one.
 func TestAuthenticateReResolvesRoleOnEveryCall(t *testing.T) {
 	q, orgSvc, userID, orgID := seedTokenFixture(t)
-	plain := issue(t, q, userID, orgID, api.LevelWrite, pgtype.Timestamptz{})
+	read := issue(t, q, userID, orgID, api.LevelRead, pgtype.Timestamptz{})
+	write := issue(t, q, userID, orgID, api.LevelWrite, pgtype.Timestamptz{})
 	a := api.NewAuthenticator(q, orgSvc)
-
-	before, err := a.Authenticate(t.Context(), plain, time.Now())
-	if err != nil {
-		t.Fatalf("authenticate (before demotion): %v", err)
+	before, err := a.Authenticate(t.Context(), write, time.Now())
+	if err != nil || !before.CanWrite() {
+		t.Fatalf("write before demotion: %v", err)
 	}
-	if !before.CanWrite() {
-		t.Fatal("owner with write token should be able to write before demotion")
-	}
-
 	m, err := q.GetMembership(t.Context(), db.GetMembershipParams{OrganizationID: orgID, UserID: userID})
 	if err != nil {
-		t.Fatalf("get membership: %v", err)
+		t.Fatal(err)
 	}
-	if err := q.UpdateMemberRole(t.Context(), db.UpdateMemberRoleParams{ID: m.ID, Role: "member"}); err != nil {
-		t.Fatalf("demote: %v", err)
-	}
-
-	after, err := a.Authenticate(t.Context(), plain, time.Now())
-	if err != nil {
-		t.Fatalf("authenticate (after demotion): %v", err)
-	}
-	if after.CanWrite() {
-		t.Fatal("write token should stop writing the instant its owner is demoted below admin")
+	for _, role := range []string{"member", "owner"} {
+		if err := q.UpdateMemberRole(t.Context(), db.UpdateMemberRoleParams{ID: m.ID, Role: role}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Authenticate(t.Context(), write, time.Now()); !errors.Is(err, api.ErrInvalidToken) {
+			t.Fatalf("old write after change to %s: %v", role, err)
+		}
+		after, err := a.Authenticate(t.Context(), read, time.Now())
+		if err != nil || after.CanWrite() || after.Role.String() != role {
+			t.Fatalf("same read after change to %s: %v", role, err)
+		}
 	}
 }
 

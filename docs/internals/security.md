@@ -89,3 +89,29 @@ secrets are encrypted via `internal/secret` (`secret.Enc` on write, `secret.Dec`
 *(2026-08-05)*
 
 It returns `(string, error)`; a value carrying the `enc:v1:` tag that cannot be opened (missing, rotated or wrong `KRILL_SECRET_KEY`) yields `("", secret.ErrUndecryptable)` — never the stored ciphertext. Credentials feeding a real operation (deploy, backup, DB instance, bot token, node SSH key) fail the operation; display paths log and render nothing. Consequence on a live install whose key was rotated: those paths now break *visibly* instead of shipping a bogus password. Never reintroduce a `, _ :=` at a `secret.Dec` call.
+
+## Organization membership grants
+
+The separate membership grant is not a token level. A current owner can manually
+opt in a newly minted, finite `read` PAT over direct or gateway-authenticated
+HTTPS. The resulting PAT retains ordinary read access; an ungranted token of
+any level cannot reach member operations. The grant matches token ID, org, user
+and current membership ID. Manage always requires owner; an ordinary listing
+grant requires admin or owner. Cookie writes recheck the actual session, exact
+membership ID and required password change in the shared transaction.
+
+Migration 000075 keeps revocation in PostgreSQL even if the prior binary is
+rolled back over the newer schema. Role changes revoke elevated and scoped PATs,
+not ordinary read; no-op changes do not revoke. Remove revokes all PATs and
+pending or accepted consents for the pair. Neither touches other organizations
+or deletes global cookie sessions. Authenticated requests waiting for a lock
+recheck authority; an existing MCP session cannot survive revocation with the
+old PAT or be reused by a new one. This does not cancel unrelated work already
+admitted before revocation. The prior binary still lacks the new panel locks,
+protected issuance, and exact membership checks for its own legacy operations.
+
+State dumps contain only membership reference digests, not the transferable
+references. The triggers run on updates and deletes, not normal pg_dump data
+restore inserts. Restoring an older snapshot restores its authority snapshot
+as well: revoke restored PATs and invalidate pending requests before reopening
+access if they should no longer be usable.

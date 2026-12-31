@@ -101,3 +101,51 @@ in the tenant chain. These operations are stock-only: no fixed or return-only
 bypass. None schedules a deploy, starts a service or edits placement.
 
 [Actions, access and modes](../../internals/agent-api/workspace.md) · [API setup](../agent-api.md) · [CLI setup](../krill-cli.md)
+
+## Organization members
+
+Use a separate, finite PAT issued in **Settings → API tokens** over HTTPS.
+Only a current organization owner can opt in, using `read` and 30 or 90 days.
+A listing grant needs a live admin or owner; a management grant needs a live
+owner and also lists. The PAT keeps ordinary read access. No existing token
+is upgraded. These operations are not available through fixed ingress or return-only.
+
+| REST under `/api/v1` | MCP | CLI |
+|---|---|---|
+| `GET /members` | `krill_list_members` | `krill-cli members list` |
+| `POST /members` | `krill_add_member` | `krill-cli members add` |
+| `PUT /members/{memberID}/role` | `krill_set_member_role` | `krill-cli members set-role MEMBER_ID` |
+| `POST /members/{memberID}/remove` | `krill_remove_member` | `krill-cli members remove MEMBER_ID` |
+
+List rows contain `member_id`, `role`, `self`, `revision`, never email, global
+account IDs or password state. `next_after: 0` ends the list; otherwise pass
+`?after=N`, `{"after":N}`, or `--after N` for the next page. Preserve integer IDs
+exactly; do not round them through a floating-point conversion.
+
+For an existing account, tell the person the exact organization ID and intended
+role through a trusted channel. They sign in, finish any required password
+change, and explicitly consent at `/account/member-join`. Verify the sender,
+organization and role outside the model before using their reference; it does
+not authenticate the sender. A usable reference expires after ten minutes. Do not
+put it in a URL, command arguments, logs or a transcript. Send JSON on stdin
+for CLI writes. The add body is `{"request_id":"<reference>","role":"member","confirm":true}`.
+An identical accepted request can be replayed only against its original live
+membership, within that window. An accepted replay reports its current role with
+`changed: false`. On first acceptance, an existing membership with a different
+role is a conflict, not an implicit update.
+
+For role changes send `{"role":"admin","expected_revision":"<revision>","confirm":true}`.
+Remove omits `role`. MCP includes numeric `member_id` on both target operations.
+The REST and CLI targets come from the path and argument respectively. A real
+role change revokes elevated and membership PATs for the target in this org;
+ordinary read PATs are kept. Removal revokes all their PATs in this org, invalidates
+pending join references, and cannot affect another org or sign them out globally.
+No-op revokes nothing. Agents cannot act on themselves or on owners, assign
+owners, issue temporary passwords or search existing accounts.
+
+Successful writes return `member_id`, `role`, `revision`, `changed`, `removed`.
+After conflict reread and check the exact target, not just its account. A
+CLI exit 4 means the result is unknown: reread using the same context and
+verify before deciding what to do; never automatically resend. This includes any
+uncorrelated write response, even a `401` from before routing. A new membership
+for the same person is a different ID.

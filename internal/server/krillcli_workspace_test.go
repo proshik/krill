@@ -244,11 +244,14 @@ func TestKrillCLIWorkspaceChanges(t *testing.T) {
 	if _, err := pool.Exec(t.Context(), `UPDATE members SET role='member' WHERE id=$1`, m.ID); err != nil {
 		t.Fatal(err)
 	}
-	if msg, failed := call("krill_rename_project", mcpRename("Forbidden", final.Revision)); !failed || !strings.HasPrefix(msg, "forbidden:") {
+	if msg, failed := call("krill_rename_project", mcpRename("Forbidden", final.Revision)); !failed || !strings.HasPrefix(msg, "unauthorized:") {
 		t.Fatal("existing MCP session retained write access")
 	}
-	if _, failed := call("krill_workspace", `{}`); failed {
-		t.Fatal("demoted member lost read access")
+	if msg, refused := call("krill_workspace", `{}`); !refused || !strings.HasPrefix(msg, "unauthorized:") {
+		t.Fatal("old PAT remained valid for reads")
+	}
+	if w := linkREST(h, f.readTok, "GET", "/workspace", ""); w.Code != 200 {
+		t.Fatalf("same ordinary read PAT after demotion: %d", w.Code)
 	}
 }
 

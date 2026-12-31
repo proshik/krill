@@ -97,7 +97,7 @@ func TestDBInstancesAPI(t *testing.T) {
 	if err := f.q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: member.ID, Role: "member"}); err != nil {
 		t.Fatal(err)
 	}
-	if text, failed := call("krill_stop_db_instance", `{"id":`+i64(foreign.ID)+`,"confirm":true,"expected_revision":"bogus","request_id":"bogus"}`); !failed || !strings.HasPrefix(text, "forbidden:") {
+	if text, failed := call("krill_stop_db_instance", `{"id":`+i64(foreign.ID)+`,"confirm":true,"expected_revision":"bogus","request_id":"bogus"}`); !failed || !strings.HasPrefix(text, "unauthorized:") {
 		t.Fatal("open MCP session retained revoked write permissions")
 	}
 }

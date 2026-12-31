@@ -1,0 +1,30 @@
+package templates
+
+import "github.com/proshik/krill/internal/web/i18n"
+
+templ MemberJoin(reference string) {
+ @AuthPage(i18n.T(ctx,"members.join")) {
+  <div hx-history="false">
+   <h1>{ i18n.T(ctx,"members.join") }</h1>
+   if reference != "" {
+    <p class="hint">{ i18n.T(ctx,"members.share_reference") }</p>
+    <label for="issued-join-ref">{ i18n.T(ctx,"members.reference") }</label>
+    <input class="input input--mono" id="issued-join-ref" value={ reference } readonly autocomplete="off"/>
+   } else {
+    <p class="hint">{ i18n.T(ctx,"members.join_hint") }</p>
+    <form class="stack" method="post" action="/account/member-join" hx-boost="false">
+     <label for="join-org">{ i18n.T(ctx,"members.join_org") }</label>
+     <input class="input" id="join-org" name="org_id" inputmode="numeric" pattern="[1-9][0-9]*" required/>
+     <label for="join-consent-role">{ i18n.T(ctx,"common.role") }</label>
+     <select class="input" id="join-consent-role" name="role" required>
+      <option value="member">{ i18n.T(ctx,"members.role.member") }</option>
+      <option value="admin">{ i18n.T(ctx,"members.role.admin") }</option>
+     </select>
+     <label><input type="checkbox" name="confirm" value="1" required/> { i18n.T(ctx,"members.join_confirm") }</label>
+     <button class="btn btn--primary" type="submit">{ i18n.T(ctx,"members.join") }</button>
+    </form>
+   }
+   <a class="pill" href="/">{ i18n.T(ctx,"account.password_back") }</a>
+  </div>
+ }
+}
