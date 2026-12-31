@@ -345,6 +345,8 @@ func TestSystemsConcurrentPanelAndAPI(t *testing.T) {
 		t.Fatal("panel topology not readable")
 	}
 	call := linkMCP(t, h, op)
+	readToken := issueAPIToken(t, q, m.UserID, f.orgID, api.LevelRead)
+	readCall := linkMCP(t, h, readToken)
 	for _, role := range []string{"member", "admin"} {
 		if err := q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: m.ID, Role: role}); err != nil {
 			t.Fatal(err)
@@ -352,13 +354,16 @@ func TestSystemsConcurrentPanelAndAPI(t *testing.T) {
 		if err := q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: m.UserID, IsAdmin: role == "member"}); err != nil {
 			t.Fatal(err)
 		}
+		assertRoleRevokedPAT(t, h, op, call)
+		op = issueAPIToken(t, q, m.UserID, f.orgID, api.LevelOperator)
+		call = linkMCP(t, h, op)
 		if text, failed := call("krill_remove_system_app", add(b.ID, snapshot.Revision)); !failed || !strings.HasPrefix(text, "forbidden:") {
 			t.Fatal("open MCP session retained mutation rights")
 		}
-		if _, failed := call("krill_list_systems", fmt.Sprintf(`{"environment_id":%d}`, f.envID)); failed {
+		if _, failed := readCall("krill_list_systems", fmt.Sprintf(`{"environment_id":%d}`, f.envID)); failed {
 			t.Fatal("read lost with live membership")
 		}
-		if _, failed := call("krill_topology", `{}`); failed != (role == "member") {
+		if _, failed := readCall("krill_topology", `{}`); failed != (role == "member") {
 			t.Fatal("topology must follow org role, not global role")
 		}
 	}

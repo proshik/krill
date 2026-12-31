@@ -77,6 +77,8 @@ func TestAutoDeployStockWire(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, `UPDATE members SET role='owner' WHERE user_id=$1 AND organization_id=$2`, f.uid, f.orgID); err != nil {
 		t.Fatal(err)
 	}
+	assertRoleRevokedPAT(t, e, op, nil)
+	op = issueAPIToken(t, f.q, f.uid, f.orgID, api.LevelOperator)
 	if w := linkREST(e, op, http.MethodPut, path+"-secret", first); w.Code != http.StatusConflict || strings.Contains(w.Body.String(), value) {
 		t.Fatalf("cleartext HTTP write was not safely refused: HTTP %d", w.Code)
 	}
@@ -151,23 +153,26 @@ func TestAutoDeployStockWire(t *testing.T) {
 	if out, failed := call("krill_set_app_autodeploy", fmt.Sprintf(`{"app":%q,%s`, i64(f.id), toggle(active.Revision, true)[1:])); failed || json.Unmarshal([]byte(out), &viaMCP) != nil || viaMCP != active {
 		t.Fatal("MCP no-op disagrees with REST")
 	}
-	denied := func() {
+	denied := func(prefix string) {
 		t.Helper()
-		if out, failed := call("krill_set_app_autodeploy", fmt.Sprintf(`{"app":"9223372036854775807",%s`, toggle(active.Revision, false)[1:])); !failed || !strings.HasPrefix(out, "forbidden:") {
+		if out, failed := call("krill_set_app_autodeploy", fmt.Sprintf(`{"app":"9223372036854775807",%s`, toggle(active.Revision, false)[1:])); !failed || !strings.HasPrefix(out, prefix) {
 			t.Fatal("open MCP session retained mutation rights")
 		}
 	}
 	if _, err := f.pool.Exec(ctx, `UPDATE members SET role='member' WHERE user_id=$1 AND organization_id=$2`, f.uid, f.orgID); err != nil {
 		t.Fatal(err)
 	}
-	denied()
+	denied("unauthorized:")
 	if _, err := f.pool.Exec(ctx, `UPDATE members SET role='owner' WHERE user_id=$1 AND organization_id=$2`, f.uid, f.orgID); err != nil {
 		t.Fatal(err)
 	}
+	assertRoleRevokedPAT(t, e, op, call)
+	op = issueAPIToken(t, f.q, f.uid, f.orgID, api.LevelOperator)
+	call = linkMCP(t, e, op)
 	if err := f.q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: f.uid, IsAdmin: false}); err != nil {
 		t.Fatal(err)
 	}
-	denied()
+	denied("forbidden:")
 }
 
 type autoDeployTokenWait struct {

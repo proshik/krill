@@ -1,16 +1,16 @@
 package templates
 
 import (
-	"github.com/proshik/krill/internal/auth"
+	"github.com/proshik/krill/internal/api"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/web/i18n"
 	"github.com/proshik/krill/internal/web/templates/ui"
 )
 
-templ Members(org db.Organization, role string, members []db.ListMembersRow, tempPassword string) {
+templ Members(org db.Organization, role string, members []api.PanelMemberView, tempPassword string) {
 	@SettingsPage(org, role, "members", i18n.T(ctx, "members.title")) {
 		if tempPassword != "" {
-			<div class="callout callout--ok" role="status">
+			<div class="callout callout--ok" role="status" hx-history="false">
 				<div class="callout-body">
 					@ui.State("ok", i18n.T(ctx, "members.added"))
 					<p class="hint">{ i18n.T(ctx, "members.temp_password_once") }</p>
@@ -21,32 +21,38 @@ templ Members(org db.Organization, role string, members []db.ListMembersRow, tem
 				</div>
 			</div>
 		}
-		<section class="sec" aria-labelledby="mm-h">
+		<section class="sec" aria-labelledby="mm-h" hx-history="false">
 			<div class="sec-head"><h3 id="mm-h">{ i18n.Tn(ctx, "members.n", len(members)) }</h3></div>
 			<ul class="members">
 				for _, m := range members {
-					<li class="member">
+					<li class="member" data-member-id={ itoa(m.MemberID) } data-member-revision={ m.Revision }>
 						<span class="member-who">
-							<span class="member-email">{ m.Email }</span>
-							if m.UserID == auth.UserID(ctx) {
+							<span class="member-email">{ m.Email } <small>#{ itoa(m.MemberID) }</small></span>
+							if m.Self {
 								<span class="tag">{ i18n.T(ctx, "members.you") }</span>
 							}
 							if m.MustChangePassword {
 								<span class="run-meta">{ i18n.T(ctx, "members.temp_not_changed") }</span>
 							}
 						</span>
-						if isAdmin(role) && m.UserID != auth.UserID(ctx) {
-							<form class="member-form" method="post" action={ templ.SafeURL(orgURL(org.ID) + "/members/" + itoa(m.ID) + "/role") }>
-								<label class="visually-hidden" for={ "role-" + itoa(m.ID) }>{ i18n.Tf(ctx, "members.role_of", m.Email) }</label>
-								<select class="input input--compact" id={ "role-" + itoa(m.ID) } name="role" data-was={ m.Role }>
-									<option value="owner" selected?={ m.Role == "owner" }>{ i18n.T(ctx, "members.role.owner") }</option>
+						if isAdmin(role) && !m.Self && (role == "owner" || m.Role != "owner") {
+							<form class="member-form" method="post" hx-boost="false" data-confirm={ i18n.Tf(ctx, "members.confirm_role", m.Email) } data-more={ i18n.T(ctx, "members.role_revoke") } onsubmit="return krillConfirm(this)" action={ templ.SafeURL(orgURL(org.ID) + "/members/" + itoa(m.MemberID) + "/role") }>
+								<input type="hidden" name="expected_revision" value={ m.Revision }/>
+								<input type="hidden" name="confirm" value="1"/>
+								<label class="visually-hidden" for={ "role-" + itoa(m.MemberID) }>{ i18n.Tf(ctx, "members.role_of", m.Email) }</label>
+								<select class="input input--compact" id={ "role-" + itoa(m.MemberID) } name="role" data-was={ m.Role }>
+									if role == "owner" {
+										<option value="owner" selected?={ m.Role == "owner" }>{ i18n.T(ctx, "members.role.owner") }</option>
+									}
 									<option value="admin" selected?={ m.Role == "admin" }>{ i18n.T(ctx, "members.role.admin") }</option>
 									<option value="member" selected?={ m.Role == "member" }>{ i18n.T(ctx, "members.role.member") }</option>
 								</select>
 								<button type="submit" class="pill" data-role-save hidden>{ i18n.T(ctx, "common.save") }</button>
 							</form>
-							if m.Role != "owner" {
-								<form method="post" hx-boost="false" action={ templ.SafeURL(orgURL(org.ID) + "/members/" + itoa(m.ID) + "/remove") } data-confirm={ i18n.Tf(ctx, "confirm.remove_member", m.Email) } data-more={ i18n.T(ctx, "members.remove_more") } data-ok={ i18n.T(ctx, "common.remove") } onsubmit="return krillConfirm(this)">
+							if m.Role != "owner" || role == "owner" {
+								<form method="post" hx-boost="false" action={ templ.SafeURL(orgURL(org.ID) + "/members/" + itoa(m.MemberID) + "/remove") } data-confirm={ i18n.Tf(ctx, "confirm.remove_member", m.Email) } data-more={ i18n.T(ctx, "members.remove_more") } data-ok={ i18n.T(ctx, "common.remove") } onsubmit="return krillConfirm(this)">
+									<input type="hidden" name="expected_revision" value={ m.Revision }/>
+									<input type="hidden" name="confirm" value="1"/>
 									<button type="submit" class="pill pill--icon pill--danger" aria-label={ i18n.Tf(ctx, "common.remove_named", m.Email) } title={ i18n.T(ctx, "common.remove") }>
 										@ui.Icon("i-trash")
 									</button>
@@ -62,8 +68,21 @@ templ Members(org db.Organization, role string, members []db.ListMembersRow, tem
 			</ul>
 		</section>
 		if isAdmin(role) {
+            <form class="sec" method="post" hx-boost="false" hx-history="false" action={ templ.SafeURL(orgURL(org.ID) + "/members/accept") } aria-labelledby="join-h">
+                <h3 id="join-h">{ i18n.T(ctx, "members.accept") }</h3>
+                <p class="hint">{ i18n.T(ctx, "members.accept_hint") } <a href="/account/member-join">{ i18n.T(ctx, "members.join") }</a></p>
+                <label for="join-ref">{ i18n.T(ctx, "members.reference") }</label>
+                <input class="input" name="request_id" id="join-ref" autocomplete="off" minlength="64" maxlength="64" required/>
+                <label for="join-role">{ i18n.T(ctx, "common.role") }</label>
+                <select class="input" id="join-role" name="role" required>
+                    <option value="member">{ i18n.T(ctx, "members.role.member") }</option>
+                    <option value="admin">{ i18n.T(ctx, "members.role.admin") }</option>
+                </select>
+                <label><input type="checkbox" name="confirm" value="1" required/> { i18n.T(ctx, "members.accept_confirm") }</label>
+                <button class="btn btn--primary" type="submit">{ i18n.T(ctx, "members.accept") }</button>
+            </form>
 			<form class="sec" method="post" action={ templ.SafeURL(orgURL(org.ID) + "/members") } aria-labelledby="add-h">
-				<h3 id="add-h">{ i18n.T(ctx, "members.add_title") }</h3>
+				<h3 id="add-h">{ i18n.T(ctx, "members.bootstrap") }</h3>
 				<div class="add-member">
 					<div class="field">
 						<label for="memail">{ i18n.T(ctx, "login.email") }</label>
@@ -78,7 +97,7 @@ templ Members(org db.Organization, role string, members []db.ListMembersRow, tem
 					</div>
 					<button type="submit" class="btn btn--primary">{ i18n.T(ctx, "members.add") }</button>
 				</div>
-				<p class="hint">{ i18n.T(ctx, "members.add_hint") }</p>
+				<p class="hint">{ i18n.T(ctx, "members.bootstrap_hint") }</p>
 			</form>
 		}
 		<section class="sec" aria-labelledby="roles-h">

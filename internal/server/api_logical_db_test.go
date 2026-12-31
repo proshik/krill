@@ -195,6 +195,8 @@ func TestLogicalDBAPIUnlinkAndDeploy(t *testing.T) {
 	if err := q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: m.ID, Role: "admin"}); err != nil {
 		t.Fatal(err)
 	}
+	assertRoleRevokedPAT(t, e, op, nil)
+	op = issueAPIToken(t, q, m.UserID, f.orgID, api.LevelOperator)
 	svc.SetDomainWriteLock(nil)
 	svc.SetConnectionStats(func(ctx context.Context, _ dbservice.Instance, _ dbservice.LogicalDB) (dbservice.ConnStats, error) {
 		return dbservice.ConnStats{Max: 100}, q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: m.UserID, IsAdmin: false})

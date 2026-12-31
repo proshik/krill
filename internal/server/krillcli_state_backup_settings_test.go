@@ -109,12 +109,15 @@ func TestStateBackupSettingsContract(t *testing.T) {
 	if err := q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: member.ID, Role: "member"}); err != nil {
 		t.Fatal(err)
 	}
-	if text, fail := mcp("krill_state_backup_set_settings", `{"kind":"apply"}`); !fail || !strings.HasPrefix(text, "forbidden:") {
+	if text, fail := mcp("krill_state_backup_set_settings", `{"kind":"apply"}`); !fail || !strings.HasPrefix(text, "unauthorized:") {
 		t.Fatal("existing MCP session kept lost org privileges")
 	}
 	if err := q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: member.ID, Role: "admin"}); err != nil {
 		t.Fatal(err)
 	}
+	assertRoleRevokedPAT(t, e, op, mcp)
+	op = issueAPIToken(t, q, uid, workspace.ID, api.LevelOperator)
+	mcp = linkMCP(t, e, op)
 	if err := q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: uid, IsAdmin: false}); err != nil {
 		t.Fatal(err)
 	}

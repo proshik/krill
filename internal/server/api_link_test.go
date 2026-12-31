@@ -49,6 +49,13 @@ func linkMCP(t *testing.T, e *linkEnv, token string) func(string, string) (strin
 		t.Helper()
 		rec := httptest.NewRecorder()
 		e.h.ServeHTTP(rec, mcpRequest("/mcp", fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, name, args), token, sid))
+		if rec.Code == http.StatusUnauthorized {
+			var denial struct{ Code string }
+			if json.Unmarshal(rec.Body.Bytes(), &denial) != nil || denial.Code != "unauthorized" || rec.Header().Get("WWW-Authenticate") != `Bearer realm="krill"` {
+				t.Fatalf("invalid bearer refusal for %s", name)
+			}
+			return "unauthorized: HTTP 401", true
+		}
 		var envelope mcpRPCEnvelope
 		if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || envelope.Error != nil {
 			// This helper also receives one-time codes; never print response bodies.
@@ -88,6 +95,7 @@ func TestLinkOperatorEndpointRechecksBothPrivileges(t *testing.T) {
 	setRights("admin", true)
 	token := issueAPIToken(t, e.q, uid, o.ID, "operator")
 	call := linkMCP(t, e, token)
+	previousRole := "admin"
 	for _, tc := range []struct {
 		role    string
 		isAdmin bool
@@ -96,6 +104,17 @@ func TestLinkOperatorEndpointRechecksBothPrivileges(t *testing.T) {
 		{"admin", true, 200}, {"member", true, 403}, {"owner", false, 403}, {"owner", true, 200},
 	} {
 		setRights(tc.role, tc.isAdmin)
+		if previousRole != tc.role {
+			if w := linkREST(e, token, http.MethodGet, "/link", ""); w.Code != 401 {
+				t.Fatalf("role change retained old PAT: %d", w.Code)
+			}
+			if msg, denied := call("krill_link_status", `{}`); !denied || !strings.HasPrefix(msg, "unauthorized:") {
+				t.Fatal("open MCP session retained old PAT")
+			}
+			token = issueAPIToken(t, e.q, uid, o.ID, api.LevelOperator)
+			call = linkMCP(t, e, token)
+			previousRole = tc.role
+		}
 		rec := linkREST(e, token, http.MethodGet, "/link", "")
 		if rec.Code != tc.want {
 			t.Errorf("REST status with %s/is_admin=%v: got %d, want %d", tc.role, tc.isAdmin, rec.Code, tc.want)
@@ -188,14 +207,25 @@ func TestLinkTrafficUsesLiveOperatorRights(t *testing.T) {
 	if err := e.q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: member.ID, Role: "member"}); err != nil {
 		t.Fatal(err)
 	}
-	assertForbidden(token, call)
+	if w := linkREST(e, token, http.MethodGet, route, ""); w.Code != 401 {
+		t.Fatalf("revoked traffic PAT: %d", w.Code)
+	}
+	if msg, denied := call(tool, args); !denied || !strings.HasPrefix(msg, "unauthorized:") {
+		t.Fatal("revoked MCP traffic PAT remained usable")
+	}
+	memberToken := issueAPIToken(t, e.q, u.ID, orgID, api.LevelOperator)
+	assertForbidden(memberToken, linkMCP(t, e, memberToken))
 	if err := e.q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: member.ID, Role: "admin"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: u.ID, IsAdmin: false}); err != nil {
 		t.Fatal(err)
 	}
-	assertForbidden(token, call)
+	if w := linkREST(e, memberToken, http.MethodGet, route, ""); w.Code != 401 {
+		t.Fatalf("promotion retained old PAT: %d", w.Code)
+	}
+	token = issueAPIToken(t, e.q, u.ID, orgID, api.LevelOperator)
+	assertForbidden(token, linkMCP(t, e, token))
 }
 
 func TestLinkAgentAppRoutesAreScopedAndDoNotStealAppNames(t *testing.T) {

@@ -144,8 +144,11 @@ func TestKrillCLILogicalDBAPI(t *testing.T) {
 		if err := f.q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: m.UserID, IsAdmin: role == "member"}); err != nil {
 			t.Fatal(err)
 		}
+		assertRoleRevokedPAT(t, e, op, call)
+		op = issueAPIToken(t, f.q, m.UserID, f.orgID, api.LevelOperator)
+		call = linkMCP(t, e, op)
 		deny(op, call)
-		if _, failed := call("krill_get_database", dbArgs); failed {
+		if _, failed := linkMCP(t, e, f.readTok)("krill_get_database", dbArgs); failed {
 			t.Fatal("membership must retain metadata")
 		}
 	}

@@ -81,6 +81,9 @@ func TestKrillCLISurfaceOperatorReads(t *testing.T) {
 				t.Errorf("panel %s for %s/admin=%t: got %d, want %d", op.page, rights.role, rights.admin, got, rights.page)
 			}
 		}
+		assertRoleRevokedPAT(t, e, operator, call)
+		operator = issueAPIToken(t, e.q, user.ID, orgID, api.LevelOperator)
+		call = linkMCP(t, e, operator)
 		deny(operator, call)
 		for tool, args := range map[string]string{
 			"krill_set_env":    `{"app":"1","key":"MODE","value":"worker"}`,

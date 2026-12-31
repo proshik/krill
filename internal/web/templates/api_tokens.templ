@@ -72,7 +72,7 @@ templ APITokens(org db.Organization, role string, tokens []db.ApiToken, plainTok
 			<p class="hint">{ i18n.T(ctx, "api_tokens.desc") }</p>
 		</section>
 		if isAdmin(role) {
-			<form class="sec" method="post" action={ templ.SafeURL(orgURL(org.ID) + "/api-tokens") } aria-labelledby="ct-h">
+			<form class="sec" method="post" hx-boost="false" hx-history="false" action={ templ.SafeURL(orgURL(org.ID) + "/api-tokens") } aria-labelledby="ct-h">
 				<h3 id="ct-h">{ i18n.T(ctx, "api_tokens.create_title") }</h3>
 				<div class="row row--even">
 					<div class="field">
@@ -97,8 +97,31 @@ templ APITokens(org db.Organization, role string, tokens []db.ApiToken, plainTok
 						<label class="choice-card"><input type="radio" name="level" value="operator"/><span class="choice-name">{ i18n.T(ctx, "api_tokens.level_operator") }</span><span class="choice-sub">{ i18n.T(ctx, "api_tokens.level_operator_sub") }</span></label>
 					}
 				</fieldset>
+                if role == "owner" {
+                    <div class="field" hx-history="false">
+                        <label for="member-access">{ i18n.T(ctx,"members.token_access") }</label>
+                        <select name="member_access" id="member-access" class="input">
+                            <option value="none">{ i18n.T(ctx,"members.token_none") }</option>
+                            <option value="read">{ i18n.T(ctx,"members.token_read") }</option>
+                            <option value="manage">{ i18n.T(ctx,"members.token_manage") }</option>
+                        </select>
+                        <p class="hint">{ i18n.T(ctx,"members.token_hint") }</p>
+                    </div>
+                }
 				<div><button type="submit" class="btn btn--primary">{ i18n.T(ctx, "api_tokens.create") }</button></div>
 			</form>
 		}
 	}
+}
+
+
+templ MemberTokenIssued(plain, back string) {
+ @AuthPage(i18n.T(ctx,"api_tokens.created")) {
+  <div hx-history="false">
+   <h1>{ i18n.T(ctx,"api_tokens.created") }</h1>
+   <p>{ i18n.T(ctx,"api_tokens.created_once") }</p>
+   <input class="input input--mono" id="issued-member-token" value={ plain } readonly autocomplete="off" aria-label={ i18n.T(ctx,"api_tokens.new_token") }/>
+   <a class="pill" href={ templ.SafeURL(back) }>{ i18n.T(ctx,"api_tokens.title") }</a>
+  </div>
+ }
 }

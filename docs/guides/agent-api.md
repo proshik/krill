@@ -56,9 +56,13 @@ can choose operator. In the panel any member can list and revoke their own.
   role in the organization. Demote the owner to `member` or remove them, and their write token
   stops writing at once, with no separate revocation. Operator requires a live organization
   admin or owner **and** the live instance-admin flag for all elevated operations, even in an
-  open MCP session. Loss of either right makes it read-only while membership remains.
+  open MCP session. Losing the instance flag makes it read-only while membership remains. An actual organization role change revokes this token outright.
 - A token belongs to one organization. An app in another organization answers *not found*,
   never *forbidden*.
+
+For stock organization membership, a current owner can explicitly grant access
+on a new 30- or 90-day `read` PAT over HTTPS. Existing PATs do not receive the
+permission, even at `operator` level. See [organization members](agent-api/workspace.md#organization-members).
 
 ## 2. Connect an agent (MCP)
 

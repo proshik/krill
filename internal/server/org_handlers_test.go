@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -133,6 +134,24 @@ func TestMemberCannotCreateProject(t *testing.T) {
 	}
 }
 
+func memberTestForm(t *testing.T, h http.Handler, cookie *http.Cookie, orgID, memberID int64, role string) url.Values {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/orgs/"+strconv.FormatInt(orgID, 10)+"/members", nil)
+	r.AddCookie(cookie)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	pattern := regexp.MustCompile(`data-member-id="` + strconv.FormatInt(memberID, 10) + `" data-member-revision="([0-9a-f]{64})"`)
+	match := pattern.FindStringSubmatch(w.Body.String())
+	if w.Code != 200 || len(match) != 2 {
+		t.Fatalf("member revision unavailable: status %d", w.Code)
+	}
+	f := url.Values{"expected_revision": {match[1]}, "confirm": {"1"}}
+	if role != "" {
+		f.Set("role", role)
+	}
+	return f
+}
+
 func TestOwnerChangesMemberRole(t *testing.T) {
 	h, q, orgSvc := newServer(t)
 	ctx := context.Background()
@@ -144,7 +163,7 @@ func TestOwnerChangesMemberRole(t *testing.T) {
 		t.Fatalf("add member: %v", err)
 	}
 
-	form := url.Values{"role": {"admin"}}
+	form := memberTestForm(t, h, loginAs(t, q, "owner@k.local"), o.ID, mem.ID, "admin")
 	req := httptest.NewRequest(http.MethodPost, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/members/"+strconv.FormatInt(mem.ID, 10)+"/role", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(loginAs(t, q, "owner@k.local"))
@@ -172,7 +191,7 @@ func TestCannotDemoteLastOwner(t *testing.T) {
 		t.Fatalf("get owner membership: %v", err)
 	}
 
-	form := url.Values{"role": {"member"}}
+	form := memberTestForm(t, h, loginAs(t, q, "owner@k.local"), o.ID, ownerMem.ID, "member")
 	req := httptest.NewRequest(http.MethodPost, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/members/"+strconv.FormatInt(ownerMem.ID, 10)+"/role", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(loginAs(t, q, "owner@k.local"))
@@ -200,7 +219,8 @@ func TestCannotRemoveLastOwner(t *testing.T) {
 		t.Fatalf("get owner membership: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/members/"+strconv.FormatInt(ownerMem.ID, 10)+"/remove", nil)
+	req := httptest.NewRequest(http.MethodPost, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/members/"+strconv.FormatInt(ownerMem.ID, 10)+"/remove", strings.NewReader(memberTestForm(t, h, loginAs(t, q, "owner@k.local"), o.ID, ownerMem.ID, "").Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(loginAs(t, q, "owner@k.local"))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -226,7 +246,8 @@ func TestCanRemoveNonLastOwner(t *testing.T) {
 		t.Fatalf("add second owner: %v", err)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/members/"+strconv.FormatInt(owner2Mem.ID, 10)+"/remove", nil)
+	req := httptest.NewRequest(http.MethodPost, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/members/"+strconv.FormatInt(owner2Mem.ID, 10)+"/remove", strings.NewReader(memberTestForm(t, h, loginAs(t, q, "owner@k.local"), o.ID, owner2Mem.ID, "").Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(loginAs(t, q, "owner@k.local"))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -259,7 +280,7 @@ func TestMemberCannotChangeRole(t *testing.T) {
 		t.Fatalf("add member: %v", err)
 	}
 
-	form := url.Values{"role": {"admin"}}
+	form := memberTestForm(t, h, loginAs(t, q, "member@k.local"), o.ID, ownerMem.ID, "admin")
 	req := httptest.NewRequest(http.MethodPost, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/members/"+strconv.FormatInt(ownerMem.ID, 10)+"/role", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(loginAs(t, q, "member@k.local"))
@@ -286,7 +307,7 @@ func TestAdminCannotGrantOwner(t *testing.T) {
 	}
 
 	// An admin (not owner) tries to promote the member to owner.
-	form := url.Values{"role": {"owner"}}
+	form := memberTestForm(t, h, loginAs(t, q, "admin@k.local"), o.ID, mem.ID, "owner")
 	req := httptest.NewRequest(http.MethodPost, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/members/"+strconv.FormatInt(mem.ID, 10)+"/role", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(loginAs(t, q, "admin@k.local"))
@@ -326,7 +347,7 @@ func TestAdminCannotActOnOwner(t *testing.T) {
 	base := "/orgs/" + strconv.FormatInt(o.ID, 10) + "/members/" + strconv.FormatInt(co.ID, 10)
 
 	// Admin tries to demote the co-owner to member.
-	form := url.Values{"role": {"member"}}
+	form := memberTestForm(t, h, adminCookie, o.ID, co.ID, "member")
 	req := httptest.NewRequest(http.MethodPost, base+"/role", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(adminCookie)
@@ -340,7 +361,8 @@ func TestAdminCannotActOnOwner(t *testing.T) {
 	}
 
 	// Admin tries to remove the co-owner outright.
-	req = httptest.NewRequest(http.MethodPost, base+"/remove", nil)
+	req = httptest.NewRequest(http.MethodPost, base+"/remove", strings.NewReader(memberTestForm(t, h, adminCookie, o.ID, co.ID, "").Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(adminCookie)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -352,7 +374,7 @@ func TestAdminCannotActOnOwner(t *testing.T) {
 	}
 
 	// An owner CAN still demote a co-owner (not blocked by the new guard).
-	req = httptest.NewRequest(http.MethodPost, base+"/role", strings.NewReader(url.Values{"role": {"admin"}}.Encode()))
+	req = httptest.NewRequest(http.MethodPost, base+"/role", strings.NewReader(memberTestForm(t, h, loginAs(t, q, "owner@k.local"), o.ID, co.ID, "admin").Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(loginAs(t, q, "owner@k.local"))
 	rec = httptest.NewRecorder()

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"gopkg.in/yaml.v3"
@@ -92,8 +93,11 @@ func readActions(t *testing.T) []surfaceAction {
 			}
 			a := surfaceAction{strings.Trim(c[2], "`"), strings.Trim(c[3], "`"), strings.Trim(c[4], "`"), strings.Trim(c[5], "`"), c[6], c[7]}
 			local := a.cli != "" && a.rest == "" && a.panel == ""
+			_, route, _ := strings.Cut(a.rest, " ")
+			memberAccess := (a.level == "members:read" || a.level == "members:manage") && a.modes == "S" &&
+				(route == "/members" || strings.HasPrefix(route, "/members/"))
 			if !slices.Contains([]string{"S", "SF", "SFR", "F", "local"}, a.modes) || (a.modes == "local") != local ||
-				a.rest != "" && !api.Level(a.level).Valid() || a.rest == "" && (a.level != "" || a.tool != "") ||
+				a.rest != "" && !api.Level(a.level).Valid() && !memberAccess || a.rest == "" && (a.level != "" || a.tool != "") ||
 				c[1] == "" || a.panel+a.rest+a.cli == "" {
 				t.Fatalf("%s:%d: invalid action %s", coverageFile, row.Line, c[1])
 			}
@@ -398,9 +402,20 @@ func TestAgentSurface(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = q.CreateAPIToken(t.Context(), db.CreateAPITokenParams{UserID: user.ID, OrgID: tenant.ID, Name: "contract", TokenHash: hash, Prefix: prefix, Level: level})
+		access, scoped := strings.CutPrefix(level, "members:")
+		params := db.CreateAPITokenParams{UserID: user.ID, OrgID: tenant.ID, Name: "contract", TokenHash: hash, Prefix: prefix, Level: level}
+		if scoped {
+			params.Level = "read"
+			params.ExpiresAt = pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true}
+		}
+		token, err := q.CreateAPIToken(t.Context(), params)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if scoped {
+			if _, err := pool.Exec(t.Context(), `INSERT INTO api_token_member_grants (token_id,member_id,access) SELECT $1,id,$4 FROM members WHERE organization_id=$2 AND user_id=$3`, token.ID, tenant.ID, user.ID, access); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return plain
 	}
@@ -417,6 +432,7 @@ func TestAgentSurface(t *testing.T) {
 				case "S":
 					s := New(cfg, auth.NewService(q), orgs, q, nil, nil, nil, nil)
 					if enabled { // cmd/krill leaves the authenticator unwired when off.
+						svc.SetEnvTransactions(deploy.PoolConfigTx(pool))
 						s.SetNotifications(api.NewNotifications(deploy.PoolConfigTx(pool), svc.LockResourceWrite, t.Context(), nil, nil))
 						s.SetAPI(api.NewAuthenticator(q, orgs), svc)
 					}
@@ -619,6 +635,17 @@ func checkREST(t *testing.T, h http.Handler, rows []surfaceAction, mode string, 
 			}
 		case "provision":
 			check(route, "write", 403, "forbidden")
+		case "members:read", "members:manage":
+			for _, legacy := range []string{"read", "write", "provision", "operator"} {
+				check(route, legacy, 403, "forbidden")
+			}
+			if allowed[route] == "members:read" {
+				check(route, "members:read", 200, "")
+				check(route, "members:manage", 200, "")
+			} else {
+				check(route, "members:read", 403, "forbidden")
+				check(route, "members:manage", 400, "invalid")
+			}
 		case "operator":
 			check(route, "write", 403, "forbidden")
 			check(route, "provision", 403, "forbidden")

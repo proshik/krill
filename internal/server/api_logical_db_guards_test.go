@@ -90,7 +90,7 @@ func TestLogicalDBAPIExactEnvironment(t *testing.T) {
 }
 
 func TestLogicalDBAPIRevokedSession(t *testing.T) {
-	f, pool := newProvisionServer(t, nil)
+	f, _ := newProvisionServer(t, nil)
 	op, m := dbOperator(t, f)
 	sid := mcpInit(t, f.h, op)
 	request := func(want int) {
@@ -109,17 +109,12 @@ func TestLogicalDBAPIRevokedSession(t *testing.T) {
 	if _, err := f.q.CreateMember(t.Context(), db.CreateMemberParams{OrganizationID: f.orgID, UserID: m.UserID, Role: "member"}); err != nil {
 		t.Fatal(err)
 	}
-	request(200)
-	// Restore the fixture row with the original ID only to close the SDK session.
-	var id int64
-	if err := pool.QueryRow(t.Context(), `DELETE FROM api_tokens WHERE user_id=$1 RETURNING id`, m.UserID).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
 	request(401)
-	if _, err := pool.Exec(t.Context(), `INSERT INTO api_tokens (id,user_id,org_id,name,token_hash,prefix,level) VALUES ($1,$2,$3,'cleanup',$4,$5,'read')`, id, m.UserID, f.orgID, api.HashToken(op), api.PrefixOf(op)); err != nil {
-		t.Fatal(err)
+	fresh := issueAPIToken(t, f.q, m.UserID, f.orgID, api.LevelRead)
+	if code, _ := mcpCall(t, f.h, fresh, sid, mcpWhoamiBody); code != 403 {
+		t.Fatalf("new PAT reused old MCP session: %d", code)
 	}
-	r := mcpRequest("/mcp", "", op, sid)
-	r.Method = http.MethodDelete
-	f.h.ServeHTTP(httptest.NewRecorder(), r)
+	if _, failed := linkMCP(t, &linkEnv{h: f.h}, fresh)("krill_list_databases", `{"environment":"proj/prod"}`); failed {
+		t.Fatal("new read PAT could not read")
+	}
 }

@@ -136,7 +136,7 @@ func TestNotificationAPIAccessAndMCPLiveRoles(t *testing.T) {
 	if _, err := f.pool.Exec(t.Context(), `UPDATE members SET role='member' WHERE user_id=$1 AND organization_id=$2`, f.userID, f.orgID); err != nil {
 		t.Fatal(err)
 	}
-	if text, failed = mcp("krill_notifications", "{}"); !failed || !strings.Contains(text, "forbidden") {
+	if text, failed = mcp("krill_notifications", "{}"); !failed || !strings.HasPrefix(text, "unauthorized:") {
 		t.Fatalf("open session retained org admin privilege: %s", text)
 	}
 	if _, err := f.pool.Exec(t.Context(), `DELETE FROM api_tokens WHERE org_id=$1 AND level='operator'`, f.orgID); err != nil {

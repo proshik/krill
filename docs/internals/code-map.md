@@ -119,6 +119,15 @@ to one exact membership and disappears when either is deleted. A
 `accepted_member_id` deliberately has no foreign key: a replay must still identify
 the original membership after removal, not a later membership of the same user.
 
+Migration 000075 adds row triggers for real membership role updates and member
+deletion. Their policy applies when the prior binary writes the newer schema,
+without changing prior columns or writes that never change a role. The newer
+binary serializes membership writes and token issuance; an older binary can
+still fail a concurrent write if PostgreSQL aborts a deadlock. pg_dump restore
+inserts do not fire the revocation triggers, and a historical restore recovers
+its saved grants. `member_join_requests.id` stores a reference digest, not a
+usable reference.
+
 ### A failed or interrupted migration defeats the self-update rollback
 
 Golang-migrate marks the schema dirty *before* running each migration and clean after it; a migration that fails, or a process killed mid-migration, leaves it dirty, and `RunMigrations` rejects a dirty schema before its newer-schema tolerance ever applies — so the reverted binary refuses to start too (`database schema is dirty at version N`). Recovery is manual (back up, fix the data/schema, `UPDATE schema_migrations SET dirty = false` once it matches N, or set `version = N-1` to re-run it — see `docs/install.md` Rollback). To keep a *signal* from causing it, `cmd/krill/main.go` runs migrations through `database.RunMigrationsContext` under its own `signal.NotifyContext(SIGINT, SIGTERM)` (the main signal handler is only registered at the end of `run()`): cancelling the context sends `true` on `m.GracefulStop`, which lets the in-flight migration finish and stops before the next one, and the call then returns `migrations stopped by shutdown: context canceled` even if nothing was left to apply. Only SIGKILL (including systemd's after `TimeoutStopSec`) or a crash can still leave the schema dirty.

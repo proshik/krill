@@ -7,6 +7,10 @@ import (
 
 func (s *Server) mountStockWorkspace(r chi.Router) {
 	r.Get("/whoami", s.apiWhoami)
+	r.Get("/members", s.apiMembers(""))
+	r.Post("/members", s.apiMembers(api.MemberAdd))
+	r.Put("/members/{memberID}/role", s.apiMembers(api.MemberRole))
+	r.Post("/members/{memberID}/remove", s.apiMembers(api.MemberRemove))
 	r.Get("/workspace", s.apiWorkspaceRead(false))
 	r.Get("/workspace/search", s.apiWorkspaceRead(true))
 	r.Post("/projects", s.apiWorkspaceWrite(api.WorkspaceCreateProject))

@@ -156,7 +156,7 @@ func TestSourcesWire(t *testing.T) {
 	if err := f.pool.QueryRow(ctx, `UPDATE members SET role='member' WHERE user_id=$1 AND organization_id=$2 RETURNING id`, f.uid, f.orgID).Scan(new(int64)); err != nil {
 		t.Fatal(err)
 	}
-	if out, failed := call("krill_set_app_source", `{"app":"9223372036854775807",`+patch[1:]); !failed || !strings.HasPrefix(out, "forbidden:") {
+	if out, failed := call("krill_set_app_source", `{"app":"9223372036854775807",`+patch[1:]); !failed || !strings.HasPrefix(out, "unauthorized:") {
 		t.Fatalf("open session after demotion: %s", out)
 	}
 }

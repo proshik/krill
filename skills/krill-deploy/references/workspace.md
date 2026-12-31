@@ -43,3 +43,29 @@ and its membership. On conflict reread and verify intent, never silently retry.
 These tools do not deploy, change placement, or work through fixed/return-only ingress.
 
 [Context, approval and secret handling](../SKILL.md#four-rules)
+
+## Organization members
+
+Stock only. The owner manually issues a new finite HTTPS `read` PAT with a
+membership grant; old tokens, including operator tokens, never get this grant.
+`krill-cli members list` or `krill_list_members` returns only membership ID,
+role, own-row flag and revision for the current org. A read grant needs live
+admin/owner; a manage grant needs live owner and includes listing. Follow
+`next_after` until zero if needed.
+
+Do not search by email, guess identities or try to verify the sender yourself.
+For `members add` / `krill_add_member`, the person explicitly consents for the
+exact organization ID and role in the signed-in `/account/member-join` page.
+The owner verifies the sender and scope through a trusted channel outside the
+model before passing `request_id`, `role` and `confirm: true`. Keep join references
+out of URLs, logs and transcripts. Expired, unknown and foreign references are
+indistinguishable. Do not replay a previous consent after removal.
+
+`members set-role MEMBER_ID` / `krill_set_member_role` and `members remove MEMBER_ID`
+/ `krill_remove_member` require `expected_revision` and `confirm: true`. Set role
+adds `role` (`member` or `admin`); MCP also includes `member_id`. For the CLI
+pass those JSON fields on stdin, not as flags. Role changes revoke elevated
+tokens for the target in this org, removal revokes all their org tokens, and
+no-op revokes none. Restore/re-add is a new membership, never reuse old IDs or
+revisions. No self-targeting or owner edits. After a stale or unknown result,
+reread the list with the same context and do not automatically retry.

@@ -149,6 +149,9 @@ func TestPlacementClients(t *testing.T) {
 	if err := f.q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: m.ID, Role: "member"}); err != nil {
 		t.Fatal(err)
 	}
-	call("99999", body, "forbidden:")
+	revokedCall := `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"krill_set_placement","arguments":{"app":"99999",` + body[1:] + `}}`
+	if code, _ := mcpCall(t, f.Config.Handler, f.operator, session.ID(), revokedCall); code != http.StatusUnauthorized {
+		t.Fatalf("revoked MCP PAT: %d", code)
+	}
 	cli(id, body, 6)
 }

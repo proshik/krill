@@ -15,6 +15,8 @@ import (
 func (s *Server) mountAccountRoutes(r chi.Router) {
 	r.Get("/account/password", s.accountPasswordPage)
 	r.Post("/account/password", s.accountPasswordSubmit)
+	r.Get("/account/member-join", s.memberJoinPage)
+	r.Post("/account/member-join", s.memberJoinSubmit)
 }
 
 // accountPasswordPage serves the standalone change-password form. A user who

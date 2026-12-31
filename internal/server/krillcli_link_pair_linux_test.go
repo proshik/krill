@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/proshik/krill/internal/api"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/krillcli/cliconfig"
 	"github.com/proshik/krill/internal/link"
@@ -290,8 +291,22 @@ func TestKrillCLILinkPairIsolated443(t *testing.T) {
 						if err := side.e.q.SetUserAdmin(t.Context(), db.SetUserAdminParams{ID: user.ID, IsAdmin: true}); err != nil {
 							t.Fatal(err)
 						}
-						if err := side.e.q.UpdateMemberRole(t.Context(), db.UpdateMemberRoleParams{ID: member.ID, Role: "owner"}); err != nil {
-							t.Fatal(err)
+						if !instance {
+							if err := side.e.q.UpdateMemberRole(t.Context(), db.UpdateMemberRoleParams{ID: member.ID, Role: "owner"}); err != nil {
+								t.Fatal(err)
+							}
+							oldToken := cToken
+							if side.e == relay {
+								oldToken = rToken
+							}
+							assertRoleRevokedPAT(t, side.e, oldToken, nil)
+							fresh := issueAPIToken(t, side.e.q, user.ID, side.org, api.LevelOperator)
+							if side.e == relay {
+								rToken = fresh
+							} else {
+								cToken = fresh
+							}
+							home = linkControlsHome(t, map[string]cliconfig.Context{"relay": {Server: rAPI.URL, Token: rToken}, "client": {Server: cAPI.URL, Token: cToken}})
 						}
 					}
 				}

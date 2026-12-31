@@ -81,6 +81,9 @@ func TestLinkInventoryPrivilegesAndModes(t *testing.T) {
 		if err := e.q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: user.ID, IsAdmin: rights.admin}); err != nil {
 			t.Fatal(err)
 		}
+		assertRoleRevokedPAT(t, e, token, call)
+		token = issueAPIToken(t, e.q, user.ID, org, api.LevelOperator)
+		call = linkMCP(t, e, token)
 		deny(token, call)
 	}
 	if err := e.q.SetUserAdmin(ctx, db.SetUserAdminParams{ID: user.ID, IsAdmin: true}); err != nil {

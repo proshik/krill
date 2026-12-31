@@ -1,6 +1,10 @@
 package server
 
 import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
 	"net/http"
 	"strconv"
 	"strings"
@@ -94,74 +98,77 @@ func (s *Server) listAPITokens(w http.ResponseWriter, r *http.Request) {
 // hash and 8-character lookup prefix are stored (internal/api.GenerateToken),
 // and only the new row's id/prefix are logged, never the token itself.
 func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
-	o, _, ok := s.loadOrg(w, r)
-	if !ok {
-		return
-	}
-	uid := auth.UserID(r.Context())
-	level := api.Level(r.FormValue("level"))
-	if level == api.LevelOperator && !auth.IsInstanceAdmin(r.Context()) {
-		http.Error(w, i18n.T(r.Context(), "flash.err.api_token_invalid_level"), http.StatusBadRequest)
-		return
-	}
-	name := strings.TrimSpace(r.FormValue("name"))
-	if name == "" {
-		s.flashErrT(w, r, "flash.err.api_token_name_required")
-		return
-	}
-	if !level.Valid() {
-		s.flashErrT(w, r, "flash.err.api_token_invalid_level")
-		return
-	}
-	expiresAt, ok := apiTokenExpiry(r.FormValue("expires"))
-	if !ok {
-		s.flashErrT(w, r, "flash.err.api_token_invalid_expires")
-		return
-	}
-
-	// A double-submitted form would mint two tokens and show only one; the
-	// other would live on unseen. Names are what the list tells tokens apart by.
-	s.createMu.Lock()
-	defer s.createMu.Unlock()
-	existing, err := s.q.ListAPITokensByUserAndOrg(r.Context(), db.ListAPITokensByUserAndOrgParams{UserID: uid, OrgID: o.ID})
+	w.Header().Set("Cache-Control", "no-store")
+	orgID := auth.OrgID(r.Context())
+	back := "/orgs/" + strconv.FormatInt(orgID, 10) + "/api-tokens"
+	actor, err := api.CheckPanelMember(r.Context(), s.draftTx, memberSession(r, orgID), true)
 	if err != nil {
-		logFrom(r).Error("createAPIToken: list tokens failed", "err", err, "user_id", uid, "org_id", o.ID)
-		s.flashErrT(w, r, "flash.err.internal")
+		s.memberPanelError(w, r, 0, err)
 		return
 	}
-	for _, t := range existing {
-		if t.Name == name {
-			s.flashErrT(w, r, "flash.err.api_token_name_taken")
+	v, err := memberForm(w, r, []string{"name", "level", "expires"}, "member_access")
+	if err != nil {
+		s.flashErrT(w, r, "flash.err.api_token_invalid_level")
+		http.Redirect(w, r, back, http.StatusSeeOther)
+		return
+	}
+	level, access := api.Level(v.Get("level")), v.Get("member_access")
+	if access == "none" {
+		access = ""
+	}
+	if !level.Valid() || level == api.LevelOperator && !auth.IsInstanceAdmin(r.Context()) {
+		if level == api.LevelOperator {
+			http.Error(w, i18n.T(r.Context(), "flash.err.api_token_invalid_level"), http.StatusBadRequest)
 			return
 		}
+		s.flashErrT(w, r, "flash.err.api_token_invalid_level")
+		http.Redirect(w, r, back, http.StatusSeeOther)
+		return
 	}
-
+	if access != "" && (actor.Role != "owner" || level != api.LevelRead || access != "read" && access != "manage" || v.Get("expires") != "30d" && v.Get("expires") != "90d" || r.TLS == nil && !s.secureViaGateway(r)) {
+		http.Error(w, i18n.T(r.Context(), "members.token_refused"), http.StatusForbidden)
+		return
+	}
+	name := strings.TrimSpace(v.Get("name"))
+	if name == "" || len(name) > 128 {
+		s.flashErrT(w, r, "flash.err.api_token_name_required")
+		http.Redirect(w, r, back, http.StatusSeeOther)
+		return
+	}
+	expiresAt, ok := apiTokenExpiry(v.Get("expires"))
+	if !ok {
+		s.flashErrT(w, r, "flash.err.api_token_invalid_expires")
+		http.Redirect(w, r, back, http.StatusSeeOther)
+		return
+	}
 	plain, prefix, hash, err := api.GenerateToken()
 	if err != nil {
-		logFrom(r).Error("createAPIToken: failed to generate token", "err", err, "user_id", uid, "org_id", o.ID)
-		s.flashErr(w, r, err.Error())
+		s.memberPanelError(w, r, 0, err)
 		return
 	}
-
-	tok, err := s.q.CreateAPIToken(r.Context(), db.CreateAPITokenParams{
-		UserID:    uid,
-		OrgID:     o.ID,
-		Name:      name,
-		TokenHash: hash,
-		Prefix:    prefix,
-		Level:     string(level),
-		ExpiresAt: expiresAt,
+	var tok db.ApiToken
+	err = api.WithPanelMemberWrite(r.Context(), s.draftTx, s.lockStockWrite, actor, func(ctx context.Context, tx pgx.Tx, live api.MemberSession) error {
+		var err error
+		tok, err = api.MintPanelMemberToken(ctx, tx, live, db.CreateAPITokenParams{UserID: live.UserID, OrgID: live.OrgID, Name: name, TokenHash: hash, Prefix: prefix, Level: string(level), ExpiresAt: expiresAt}, access)
+		return err
 	})
 	if err != nil {
-		logFrom(r).Error("createAPIToken: failed to create token", "err", err, "user_id", uid, "org_id", o.ID)
-		s.flashErrErr(w, r, "flash.err.create_api_token", err)
+		if e, ok := errors.AsType[*api.Error](err); ok && e.Code == api.CodeConflict {
+			s.flashErrT(w, r, "flash.err.api_token_name_taken")
+			http.Redirect(w, r, back, http.StatusSeeOther)
+			return
+		}
+		s.memberPanelError(w, r, 0, err)
 		return
 	}
-
+	logFrom(r).Info("api token created", "org_id", orgID, "token_id", tok.ID, "level", tok.Level, "member_access", access)
+	if access != "" {
+		render(w, r, http.StatusOK, templates.MemberTokenIssued(plain, back))
+		return
+	}
 	s.setFlashToken(w, r, plain)
-	logFrom(r).Info("api token created", "org_id", o.ID, "user_id", uid, "token_id", tok.ID, "prefix", tok.Prefix, "level", tok.Level)
 	s.flashOK(w, r, "flash.api_token_created")
-	http.Redirect(w, r, "/orgs/"+strconv.FormatInt(o.ID, 10)+"/api-tokens", http.StatusSeeOther)
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 // deleteAPIToken revokes one of the signed-in user's own tokens. Ownership is

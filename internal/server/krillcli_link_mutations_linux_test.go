@@ -209,6 +209,9 @@ func TestKrillCLILinkMutations(t *testing.T) {
 	if err := e.q.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: owner.ID, Role: "owner"}); err != nil {
 		t.Fatal(err)
 	}
+	assertRoleRevokedPAT(t, e, appToken, nil)
+	appToken = issueAPIToken(t, e.q, u.ID, appOrg, api.LevelWrite)
+	home = linkControlsHome(t, map[string]cliconfig.Context{"op": {Server: ts.URL, Token: operator}, "app": {Server: ts.URL, Token: appToken}})
 	closed.Store(true)
 	run("op", approve, 0, "set-org-grants", "--clear")
 	run("app", approve, 2, appArgs...)
