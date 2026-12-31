@@ -35,6 +35,8 @@ touches:
   - cmd/krill/domain_settings_test.go
   - docs/internals/ui.md
   - test/acceptance/statebackup_domain_test.go
+  - scripts/environment-clone-live.browser.js
+  - scripts/environment-clone.browser.js
   - internal/server/api_domain_settings.go
   - internal/api/domain_settings.go
   - internal/hostshare/settings.go
