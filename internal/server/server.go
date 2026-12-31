@@ -14,8 +14,6 @@ import (
 
 	"github.com/proshik/krill/internal/api"
 	"github.com/proshik/krill/internal/auth"
-	"github.com/proshik/krill/internal/backup"
-	"github.com/proshik/krill/internal/bucketbackup"
 	"github.com/proshik/krill/internal/config"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/dbservice"
@@ -32,7 +30,6 @@ import (
 	"github.com/proshik/krill/internal/oplock"
 	"github.com/proshik/krill/internal/org"
 	"github.com/proshik/krill/internal/panel"
-	"github.com/proshik/krill/internal/volume"
 	"github.com/proshik/krill/internal/web/i18n"
 )
 
@@ -48,16 +45,10 @@ type Server struct {
 	logHub   *deploy.DeployLogHub
 	dbsvc    *dbservice.Service
 
-	cloner        *envclone.Service
-	hosts         *hostshare.Store
-	link          *link.Service
-	backupSvc     *backup.Service
-	reloadBackups func()
-
-	volumeSvc           *volume.VolumeService
-	reloadVolumeBackups func()
-	bucketBackups       *bucketbackup.Service
-	reloadBucketBackups func()
+	cloner *envclone.Service
+	hosts  *hostshare.Store
+	link   *link.Service
+	backupServices
 
 	notify         *notify.Service
 	notifications  *api.Notifications
@@ -232,39 +223,6 @@ func (s *Server) acquireLogSlotFor(userID int64) (release func(), ok bool) {
 
 // SetHostShare wires transactional domain claims; missing wiring refuses writes.
 func (s *Server) SetHostShare(st *hostshare.Store) { s.hosts = st }
-
-// SetBackups wires the backup service and a reload hook (re-reads the cron
-// schedule) into the server without changing New's signature.
-func (s *Server) SetBackups(svc *backup.Service, reload func()) {
-	s.backupSvc = svc
-	s.reloadBackups = reload
-}
-
-// SetVolumeBackups wires the volume-backup service + a scheduler reload closure.
-func (s *Server) SetVolumeBackups(svc *volume.VolumeService, reload func()) {
-	s.volumeSvc = svc
-	s.reloadVolumeBackups = reload
-}
-
-// reloadBackupSchedules re-reads the DB-backup cron schedule. Call it after any
-// delete that can cascade `backups` rows away (a logical database, its
-// instance, or an environment/project above them) — the scheduler holds cron
-// entries by backup ID, and a deleted row's entry keeps firing until something
-// reloads it.
-func (s *Server) reloadBackupSchedules() {
-	if s.reloadBackups != nil {
-		s.reloadBackups()
-	}
-}
-
-// reloadVolumeBackupSchedules is reloadBackupSchedules for `volume_backups`,
-// which cascade from app volumes (and so from applications, environments and
-// projects above them).
-func (s *Server) reloadVolumeBackupSchedules() {
-	if s.reloadVolumeBackups != nil {
-		s.reloadVolumeBackups()
-	}
-}
 
 // SetAPI wires the agent-facing API (REST + MCP). A nil authenticator disables
 // both surfaces (RequireAPIToken 404s). A nil service leaves the MCP handler
@@ -447,8 +405,7 @@ func (s *Server) Router() http.Handler {
 	r.Group(func(r chi.Router) {
 		s.panelSession(r)
 
-		r.Get("/account/password", s.accountPasswordPage)
-		r.Post("/account/password", s.accountPasswordSubmit)
+		s.mountAccountRoutes(r)
 
 		r.Get("/", s.home)
 		r.Get("/orgs", s.listOrgs)
@@ -542,9 +499,7 @@ func (s *Server) Router() http.Handler {
 				r.Use(auth.RequireRole(auth.RoleAdmin))
 				r.Get("/topology", s.topology)
 				r.Get("/topology/data", s.topologyData)
-				r.Post("/members", s.createMember)
-				r.Post("/members/{mID}/role", s.updateMemberRole)
-				r.Post("/members/{mID}/remove", s.removeMember)
+				s.mountMemberWrites(r)
 				r.Post("/destinations", s.createDestination)
 				r.Post("/destinations/{destID}/delete", s.deleteDestination)
 				r.Post("/registries", s.createRegistry)

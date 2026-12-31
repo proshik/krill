@@ -22,6 +22,47 @@ touches:
   - internal/server/bucket_backup_handlers.go
   - internal/backup/schedule.go
   - internal/backup/scheduler.go
+  - cmd/krill/main.go
+  - internal/backup/schedule*_test.go
+  - internal/backup/schedule_control*.go
+  - internal/backup/service.go
+  - internal/backup/service_test.go
+  - internal/backup/store.go
+  - internal/backup/store_test.go
+  - internal/backup/s3.go
+  - internal/volume/schedule*.go
+  - internal/volume/service.go
+  - internal/volume/service_test.go
+  - internal/volume/store.go
+  - internal/volume/store_test.go
+  - internal/bucketbackup/schedule*.go
+  - internal/bucketbackup/service.go
+  - internal/bucketbackup/service_test.go
+  - internal/bucketbackup/store.go
+  - internal/bucketbackup/store_test.go
+  - internal/server/db_handlers.go
+  - internal/server/bucket_handlers.go
+  - internal/server/backup_handlers_test.go
+  - internal/server/backup_ux_test.go
+  - internal/server/backup_reload_test.go
+  - internal/server/volume_backup_handlers_test.go
+  - internal/server/bucket_handlers_test.go
+  - internal/server/bucket_storage_test.go
+  - internal/server/panel_navigation_test.go
+  - internal/server/api_diagnostics_test.go
+  - internal/database/migrations/000074_backup_schedules.*.sql
+  - internal/database/gen/models.go
+  - internal/database/queries/backup_schedules.sql
+  - internal/database/gen/backup_schedules.sql.go
+  - internal/web/templates/backup_block.templ
+  - internal/web/templates/backup_block_templ.go
+  - internal/web/templates/backup_list_test.go
+  - internal/krillcli/cli/diag_test.go
+  - internal/krillcli/client/api.go
+  - internal/mcpsrv/tools.go
+  - docs/guides/krill-cli.md
+  - docs/internals/deploy.md
+  - test/acceptance/statebackup_test.go
   - internal/database/queries/backups.sql
   - internal/database/gen/backups.sql.go
   - internal/database/queries/volume_backups.sql

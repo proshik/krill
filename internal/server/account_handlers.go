@@ -5,10 +5,17 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/proshik/krill/internal/auth"
 	"github.com/proshik/krill/internal/web/i18n"
 	"github.com/proshik/krill/internal/web/templates"
 )
+
+func (s *Server) mountAccountRoutes(r chi.Router) {
+	r.Get("/account/password", s.accountPasswordPage)
+	r.Post("/account/password", s.accountPasswordSubmit)
+}
 
 // accountPasswordPage serves the standalone change-password form. A user who
 // still owes a password change is held here, so such a user is never sent

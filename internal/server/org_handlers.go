@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/proshik/krill/internal/auth"
 	db "github.com/proshik/krill/internal/database/gen"
 	"github.com/proshik/krill/internal/deploy"
@@ -253,6 +255,12 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 	}
 	temp := s.takeFlashPw(w, r)
 	render(w, r, http.StatusOK, templates.Members(o, role, members, temp))
+}
+
+func (s *Server) mountMemberWrites(r chi.Router) {
+	r.Post("/members", s.createMember)
+	r.Post("/members/{mID}/role", s.updateMemberRole)
+	r.Post("/members/{mID}/remove", s.removeMember)
 }
 
 func (s *Server) createMember(w http.ResponseWriter, r *http.Request) {

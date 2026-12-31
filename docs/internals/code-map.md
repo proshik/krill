@@ -112,6 +112,13 @@ and timestamps. It never contains a live credential, destination or payload.
 A rollback binary can read and write the old notification columns. Unsubmitted
 plans are process-local and cannot survive a binary change or restart.
 
+Migration `000073_member_access` adds two empty tables without changing existing
+rows or granting any token access. An `api_token_member_grants` row binds a token
+to one exact membership and disappears when either is deleted. A
+`member_join_requests` ID identifies a request, not a credential. Its nullable
+`accepted_member_id` deliberately has no foreign key: a replay must still identify
+the original membership after removal, not a later membership of the same user.
+
 ### A failed or interrupted migration defeats the self-update rollback
 
 Golang-migrate marks the schema dirty *before* running each migration and clean after it; a migration that fails, or a process killed mid-migration, leaves it dirty, and `RunMigrations` rejects a dirty schema before its newer-schema tolerance ever applies — so the reverted binary refuses to start too (`database schema is dirty at version N`). Recovery is manual (back up, fix the data/schema, `UPDATE schema_migrations SET dirty = false` once it matches N, or set `version = N-1` to re-run it — see `docs/install.md` Rollback). To keep a *signal* from causing it, `cmd/krill/main.go` runs migrations through `database.RunMigrationsContext` under its own `signal.NotifyContext(SIGINT, SIGTERM)` (the main signal handler is only registered at the end of `run()`): cancelling the context sends `true` on `m.GracefulStop`, which lets the in-flight migration finish and stops before the next one, and the call then returns `migrations stopped by shutdown: context canceled` even if nothing was left to apply. Only SIGKILL (including systemd's after `TimeoutStopSec`) or a crash can still leave the schema dirty.

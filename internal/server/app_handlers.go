@@ -22,7 +22,6 @@ import (
 	"github.com/proshik/krill/internal/oplock"
 	"github.com/proshik/krill/internal/secret"
 	"github.com/proshik/krill/internal/topology"
-	"github.com/proshik/krill/internal/web/i18n"
 	"github.com/proshik/krill/internal/web/templates"
 )
 
@@ -640,30 +639,7 @@ func (s *Server) fillAppSettings(w http.ResponseWriter, r *http.Request, c *temp
 	} else {
 		c.Destinations = dests
 	}
-	base := appURL(*c)
-	c.VolumeBlocks = map[int64]templates.BackupBlock{}
-	for _, v := range vols {
-		b := templates.BackupBlock{
-			ID: "vbk-" + strconv.FormatInt(v.ID, 10), Title: i18n.Tf(ctx, "volumes.backups_of", v.Name),
-			Hint: i18n.T(ctx, "volumes.backup.hot_caveat"), Destinations: c.Destinations,
-			AddURL: base + "/volumes/" + strconv.FormatInt(v.ID, 10) + "/backups", OrgID: c.Org.ID,
-			ReturnURL: base + "?tab=settings#s-vol", Admin: true,
-		}
-		bks, berr := s.q.ListVolumeBackupsByVolume(ctx, v.ID)
-		if berr != nil {
-			logFrom(r).Error("appDetail: failed to list volume backups", "err", berr, "volume_id", v.ID)
-		}
-		for _, bk := range bks {
-			id := strconv.FormatInt(bk.ID, 10)
-			b.Configs = append(b.Configs, templates.BackupConfig{
-				ID: bk.ID, Storage: destNameOf(c.Destinations, bk.DestinationID), Schedule: bk.Schedule, Retention: bk.Retention,
-				Enabled: bk.Enabled, LastRun: bk.LastRunAt.Time, Ran: bk.LastRunAt.Valid, LastStatus: bk.LastStatus, LastError: bk.LastError,
-				RunURL: base + "/volumes/backups/" + id + "/run", ToggleURL: base + "/volumes/backups/" + id + "/toggle",
-				DeleteURL: base + "/volumes/backups/" + id + "/delete", ObjectsURL: base + "/volumes/backups/" + id + "/objects",
-			})
-		}
-		c.VolumeBlocks[v.ID] = b
-	}
+	s.fillVolumeBackupBlocks(r, c)
 	return true
 }
 

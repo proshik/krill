@@ -559,7 +559,7 @@ func checkREST(t *testing.T, h http.Handler, rows []surfaceAction, mode string, 
 		}
 		uses[level]++
 		method, path, _ := strings.Cut(route, " ")
-		if method == "GET" && strings.HasSuffix(path, "/domain-settings") {
+		if method == "GET" && (strings.HasSuffix(path, "/domain-settings") || strings.HasSuffix(path, "/domain-paths")) {
 			path += "?host=example.test"
 		}
 		path = numericID.ReplaceAllString(path, "1")

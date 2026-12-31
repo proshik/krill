@@ -9,9 +9,53 @@ import (
 	"time"
 
 	"github.com/proshik/krill/internal/backup"
+	"github.com/proshik/krill/internal/bucketbackup"
 	db "github.com/proshik/krill/internal/database/gen"
+	"github.com/proshik/krill/internal/volume"
 	"github.com/proshik/krill/internal/web/templates"
 )
+
+type backupServices struct {
+	backupSvc           *backup.Service
+	reloadBackups       func()
+	volumeSvc           *volume.VolumeService
+	reloadVolumeBackups func()
+	bucketBackups       *bucketbackup.Service
+	reloadBucketBackups func()
+}
+
+// SetBackups wires the backup service and a reload hook (re-reads the cron
+// schedule) into the server without changing New's signature.
+func (s *Server) SetBackups(svc *backup.Service, reload func()) {
+	s.backupSvc = svc
+	s.reloadBackups = reload
+}
+
+// SetVolumeBackups wires the volume-backup service + a scheduler reload closure.
+func (s *Server) SetVolumeBackups(svc *volume.VolumeService, reload func()) {
+	s.volumeSvc = svc
+	s.reloadVolumeBackups = reload
+}
+
+// reloadBackupSchedules re-reads the DB-backup cron schedule. Call it after any
+// delete that can cascade `backups` rows away (a logical database, its
+// instance, or an environment/project above them) — the scheduler holds cron
+// entries by backup ID, and a deleted row's entry keeps firing until something
+// reloads it.
+func (s *Server) reloadBackupSchedules() {
+	if s.reloadBackups != nil {
+		s.reloadBackups()
+	}
+}
+
+// reloadVolumeBackupSchedules is reloadBackupSchedules for `volume_backups`,
+// which cascade from app volumes (and so from applications, environments and
+// projects above them).
+func (s *Server) reloadVolumeBackupSchedules() {
+	if s.reloadVolumeBackups != nil {
+		s.reloadVolumeBackups()
+	}
+}
 
 // loadBackupChain resolves the org→proj→env→logical-db chain, loads {backupID}
 // and verifies it belongs to that logical database. It also returns the DB

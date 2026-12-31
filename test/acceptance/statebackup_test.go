@@ -945,7 +945,7 @@ func (b *sbk) populate(t *testing.T, ev *Evidence) {
 	}
 	b.post(t, ev, b.appPath()+"/env", url.Values{"expected_revision": {draftRevision(t, b.ctx, b.client, b.appPath()+"?tab=variables")}, "env": {"ACCEPT_ONE=1\nACCEPT_TWO=two words"}})
 	b.domainID = b.id(t, fmt.Sprintf("select id from domains where application_id=%d and host='%s'", b.app, appDomain))
-	b.post(t, ev, fmt.Sprintf("%s/domains/%d/exposure", b.appPath(), b.domainID), url.Values{"exposed": {"on"}, "paths": {""}})
+	b.exposeApp(t, ev)
 	b.post(t, ev, b.appPath()+"/deploy", url.Values{"image": {appRepo}, "tag": {appTag}})
 	b.waitDeploy(t, ev)
 	b.curlApp(t, ev)

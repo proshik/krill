@@ -20,6 +20,21 @@ touches:
   - internal/server/api_handlers.go
   - internal/server/api_handlers_test.go
   - internal/server/domain_handlers.go
+  - internal/server/domain_handlers_test.go
+  - internal/server/domain_share_test.go
+  - internal/server/domain_redirect_test.go
+  - internal/server/domain_protection_test.go
+  - internal/server/app_handlers.go
+  - internal/web/templates/app_detail.templ
+  - internal/web/templates/app_detail_templ.go
+  - internal/web/templates/app_domains.templ
+  - internal/web/templates/app_domains_templ.go
+  - internal/hostshare/settings_test.go
+  - internal/hostshare/store_test.go
+  - internal/hostshare/domain_paths*.go
+  - cmd/krill/domain_settings_test.go
+  - docs/internals/ui.md
+  - test/acceptance/statebackup_domain_test.go
   - internal/server/api_domain_settings.go
   - internal/api/domain_settings.go
   - internal/hostshare/settings.go

@@ -13,6 +13,30 @@ touches:
   - internal/server/api_routes_workspace.go
   - internal/server/api_members*.go
   - internal/server/org_handlers.go
+  - internal/server/account_handlers.go
+  - internal/server/api_token_handlers.go
+  - internal/server/api_token_handlers_test.go
+  - internal/server/org_handlers_test.go
+  - internal/server/account_handlers_test.go
+  - internal/server/redesign_pages_test.go
+  - internal/server/api_coverage_test.go
+  - internal/server/member*.go
+  - internal/api/identity_test.go
+  - internal/database/queries/api_tokens.sql
+  - internal/database/gen/api_tokens.sql.go
+  - internal/web/templates/members.templ
+  - internal/web/templates/members_templ.go
+  - internal/web/templates/api_tokens.templ
+  - internal/web/templates/api_tokens_templ.go
+  - internal/web/templates/account_password.templ
+  - internal/web/templates/account_password_templ.go
+  - internal/web/templates/member_join*.templ
+  - internal/web/templates/member_join*_templ.go
+  - internal/web/i18n/en.go
+  - internal/web/i18n/ru.go
+  - docs/internals/agent-api.md
+  - docs/internals/code-map.md
+  - docs/guides/agent-api.md
   - internal/org/service.go
   - internal/api/identity.go
   - internal/database/queries/members.sql

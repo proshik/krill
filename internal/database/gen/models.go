@@ -23,6 +23,12 @@ type ApiToken struct {
 	CreatedAt  time.Time          `json:"created_at"`
 }
 
+type ApiTokenMemberGrant struct {
+	TokenID  int64  `json:"token_id"`
+	MemberID int64  `json:"member_id"`
+	Access   string `json:"access"`
+}
+
 type AppBucketLink struct {
 	ID            int64     `json:"id"`
 	ApplicationID int64     `json:"application_id"`
@@ -393,6 +399,15 @@ type Member struct {
 	UserID         int64     `json:"user_id"`
 	Role           string    `json:"role"`
 	CreatedAt      time.Time `json:"created_at"`
+}
+
+type MemberJoinRequest struct {
+	ID               string    `json:"id"`
+	OrgID            int64     `json:"org_id"`
+	UserID           int64     `json:"user_id"`
+	Role             string    `json:"role"`
+	ExpiresAt        time.Time `json:"expires_at"`
+	AcceptedMemberID *int64    `json:"accepted_member_id"`
 }
 
 type MetricSample struct {
