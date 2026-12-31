@@ -207,80 +207,15 @@ func (s *Server) toggleDomainTLS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) setDomainExposure(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadAppCtx(w, r)
-	if !ok {
-		return
-	}
-	d, ok := s.loadDomain(w, r, c.App.ID)
-	if !ok {
-		return
-	}
-	expose := r.FormValue("exposed") == "on"
-	paths, perr := validPaths(r.FormValue("paths"))
-	if perr != nil {
-		s.flashErr(w, r, perr.Error())
-		return
-	}
-	if s.hosts == nil {
-		logFrom(r).Error("setDomainExposure: host-sharing store unavailable")
-		s.flashErrT(w, r, "flash.err.update_exposure")
-		return
-	}
-	if err := s.hosts.UpdatePaths(r.Context(), d.ID, expose, paths); err != nil {
-		if s.flashHostConflict(w, r, err) {
-			return
-		}
-		logFrom(r).Error("setDomainExposure: update failed", "err", err, "domain_id", d.ID)
-		s.flashErrT(w, r, "flash.err.update_exposure")
-		return
-	}
-	logFrom(r).Info("domain exposure updated", "domain_id", d.ID, "app_id", c.App.ID, "exposed", expose, "paths", len(paths))
-	if !s.syncAppLabels(r, c.App.ID, c.App.Port) {
-		s.flashErrT(w, r, "flash.err.update_domain")
-		return
-	}
-	s.flashOK(w, r, "flash.ok.exposure_updated")
-	http.Redirect(w, r, appURL(c)+"?tab=domains", http.StatusSeeOther)
+	s.panelDomainAssignment(w, r, "exposure")
+}
+
+func (s *Server) setDomainPaths(w http.ResponseWriter, r *http.Request) {
+	s.panelDomainAssignment(w, r, "paths")
 }
 
 func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.loadAppCtx(w, r)
-	if !ok {
-		return
-	}
-	d, ok := s.loadDomain(w, r, c.App.ID)
-	if !ok {
-		return
-	}
-	if d.IsPrimary {
-		logFrom(r).Info("deleteDomain: refused to delete primary domain", "app_id", c.App.ID, "domain_id", d.ID)
-		s.flashErrT(w, r, "flash.err.delete_primary_domain")
-		return
-	}
-	if n, _ := s.q.CountDomainsByApplication(r.Context(), c.App.ID); n <= 1 {
-		logFrom(r).Info("deleteDomain: refused to delete last domain", "app_id", c.App.ID, "domain_id", d.ID)
-		s.flashErrT(w, r, "flash.err.delete_last_domain")
-		return
-	}
-	n, err := s.q.DeleteNonPrimaryDomain(r.Context(), d.ID)
-	if err != nil {
-		logFrom(r).Error("deleteDomain: delete failed", "err", err, "domain_id", d.ID)
-		s.flashErrT(w, r, "flash.err.delete_domain")
-		return
-	}
-	if n == 0 {
-		// Became primary (or was deleted) after loadDomain read it.
-		logFrom(r).Info("deleteDomain: domain is primary now or gone", "app_id", c.App.ID, "domain_id", d.ID)
-		s.flashErrT(w, r, "flash.err.delete_primary_domain")
-		return
-	}
-	logFrom(r).Info("domain deleted", "domain_id", d.ID, "app_id", c.App.ID, "host", d.Host)
-	if !s.syncAppLabels(r, c.App.ID, c.App.Port) {
-		s.flashErrT(w, r, "flash.err.update_domain")
-		return
-	}
-	s.flashOK(w, r, "flash.ok.domain_deleted")
-	http.Redirect(w, r, appURL(c)+"?tab=domains", http.StatusSeeOther)
+	s.panelDomainAssignment(w, r, "delete")
 }
 
 // setDomainRedirect turns a domain's redirect to the app's primary domain on or
@@ -420,7 +355,7 @@ func (s *Server) appNetwork(r *http.Request, appID int64) (string, bool) {
 func (s *Server) appNetworkCtx(ctx context.Context, log *slog.Logger, appID int64) (string, bool) {
 	net, err := s.q.GetOrganizationNetworkByApp(ctx, appID)
 	if err != nil {
-		log.Error("appNetwork: could not resolve the organization network", "err", err, "app_id", appID)
+		log.Error("appNetwork: could not resolve the organization network", "err_type", fmt.Sprintf("%T", err), "app_id", appID)
 		return "", false
 	}
 	if net == "" {

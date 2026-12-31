@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/proshik/krill/internal/api"
 	"github.com/proshik/krill/internal/auth"
 	db "github.com/proshik/krill/internal/database/gen"
@@ -495,6 +496,20 @@ func (s *Server) fillAppSheet(w http.ResponseWriter, r *http.Request, c *templat
 			}
 		}
 	case "domains":
+		if admin && s.panel.ingress == nil && s.hosts != nil {
+			if err := s.fillDomainAssignments(r, c, admin); err != nil {
+				if denied, ok := errors.AsType[*api.Error](err); ok && denied.Code == api.CodeForbidden {
+					http.Error(w, "forbidden", http.StatusForbidden)
+				} else if errors.Is(err, pgx.ErrNoRows) {
+					http.NotFound(w, r)
+				} else {
+					logFrom(r).Error("appDetail: cannot read domain assignments")
+					http.Error(w, "internal error", http.StatusInternalServerError)
+				}
+				return false
+			}
+			break
+		}
 		shares, err := s.q.ListHostSharesByApplication(ctx, c.App.ID)
 		if err != nil {
 			logFrom(r).Error("appDetail: failed to list host shares", "err", err, "app_id", c.App.ID)

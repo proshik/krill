@@ -27,12 +27,19 @@ like the local sslip.io one — stays on plain HTTP and never triggers ACME.
 
 ## Expose only some paths
 
-An exposed domain serves every path by default. To publish only part of an app — say, a bot's
-webhook endpoint — list path prefixes under **Public paths**, one per line (`/webhook`).
-Paths match whole segments: `/api` includes `/api` and `/api/…`, but excludes `/apix`
-and `/apiary`. A trailing slash is normalized; `/` means every path. Requests to any
-other path get a 404 from Traefik unless another app on the same host serves them.
-Existing domains adopt segment matching on their next deploy or domain edit.
+An exposed domain with no saved prefixes serves every path not claimed by a more specific
+route. To publish only part of an existing domain, choose **specific path prefixes**, put one
+prefix per line (`/webhook`) and save the complete list. `/api` includes `/api` and `/api/…`,
+not `/apix`. A trailing slash is normalized. Changing to **every path** is a separate action
+and requires the exact hostname; neither a blank list nor `/` in the prefixes form selects it.
+The exposure form changes only visibility. Editing paths does not change TLS, protection or
+exposure. Paths cannot be edited on a redirecting domain.
+
+To detach a secondary domain, type its exact hostname and confirm the removal. The primary
+and last domain stay attached. A stale form does not overwrite a newer edit: reload and
+review before submitting again. Saving or detaching does not verify live traffic. A label
+failure can leave the old rule active, and traffic on a released path can reach a neighboring
+fallback. Verify the destination before handing the route to another application.
 
 ## Several apps on one host
 

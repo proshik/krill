@@ -35,6 +35,16 @@ can submit. Both pages are uncompressed, `no-store` and excluded from HTMX
 history. Back fetches saved state, not unsaved secrets. This does not erase
 HTMX snapshots already stored by a previous release in an open tab.
 
+### Conditional domain forms (KRL-074)
+
+The Domains tab renders values and `expected_revision` from a single administrator
+snapshot. The exposure form saves only visibility; use the paths form for a full set, or
+explicitly confirm the exact host for all paths. Detach requires the exact host as well as
+the existing browser confirmation dialog. Cookie authorization, CSRF and the stock gateway
+writer lock apply with the Agent API off. Pre-revision and mixed exposure/path forms refuse
+without a partial save. The tab is no-store and excluded from HTMX history. Saved status,
+failed label sync and unknown save outcome have distinct notices.
+
 ### Unsaved changes in a sibling form ask first
 
 *(2026-11-21)*

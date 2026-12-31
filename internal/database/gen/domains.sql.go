@@ -110,6 +110,33 @@ func (q *Queries) DeleteNonPrimaryDomain(ctx context.Context, id int64) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const domainAssignmentReadGrant = `-- name: DomainAssignmentReadGrant :one
+SELECT EXISTS (
+    SELECT 1 FROM api_tokens t JOIN members m ON m.user_id=t.user_id AND m.organization_id=t.org_id
+    WHERE t.id=$1 AND t.user_id=$2 AND t.org_id=$3 AND t.level=$4
+      AND (t.expires_at IS NULL OR t.expires_at > clock_timestamp())
+)::boolean
+`
+
+type DomainAssignmentReadGrantParams struct {
+	ID     int64  `json:"id"`
+	UserID int64  `json:"user_id"`
+	OrgID  int64  `json:"org_id"`
+	Level  string `json:"level"`
+}
+
+func (q *Queries) DomainAssignmentReadGrant(ctx context.Context, arg DomainAssignmentReadGrantParams) (bool, error) {
+	row := q.db.QueryRow(ctx, domainAssignmentReadGrant,
+		arg.ID,
+		arg.UserID,
+		arg.OrgID,
+		arg.Level,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getDomain = `-- name: GetDomain :one
 SELECT id, application_id, host, tls, is_primary, created_at, exposed, paths, basic_auth_users, allowed_ips, redirect_to_primary, via_relay
 FROM domains WHERE id = $1
@@ -301,6 +328,100 @@ func (q *Queries) ListHostSharesByApplication(ctx context.Context, applicationID
 			&i.AppID,
 			&i.AppName,
 			&i.Paths,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const readDomainAssignment = `-- name: ReadDomainAssignment :many
+WITH targets AS MATERIALIZED (
+    SELECT a.id, a.domain FROM applications a JOIN environments e ON e.id=a.environment_id
+    JOIN projects p ON p.id=e.project_id JOIN organizations o ON o.id=p.organization_id
+    WHERE o.id = $2 AND (($3::boolean AND a.id = $4) OR
+      (NOT $3::boolean AND p.name = $5 AND e.name = $6 AND a.name = $7))
+    LIMIT 2
+)
+SELECT a.id AS app_id, a.domain AS primary_host, COALESCE(d.id,0)::bigint AS domain_id,
+    COALESCE(d.host,'')::text AS host, COALESCE(d.paths,'')::text AS paths,
+    COALESCE(d.tls,false)::boolean AS tls, COALESCE(d.exposed,false)::boolean AS exposed,
+    COALESCE(d.is_primary,false)::boolean AS is_primary, COALESCE(d.redirect_to_primary,false)::boolean AS redirect_to_primary,
+    COALESCE(btrim(d.basic_auth_users) <> '',false)::boolean AS basic_auth,
+    COALESCE(btrim(d.allowed_ips) <> '',false)::boolean AS ip_allowlist,
+    COALESCE(v.versions,'')::text AS versions, v.host_apps, v.matches
+FROM targets a LEFT JOIN domains d ON d.application_id=a.id AND d.host = $1
+CROSS JOIN LATERAL (
+    SELECT string_agg(x.id::text || ':' || x.xmin::text, ',' ORDER BY x.id) AS versions,
+           count(*) FILTER (WHERE x.host=d.host) AS host_apps,
+           count(*) FILTER (WHERE x.host=d.host AND x.application_id=a.id) AS matches
+    FROM domains x WHERE x.application_id=a.id OR x.host=d.host
+) v
+`
+
+type ReadDomainAssignmentParams struct {
+	Host        string `json:"host"`
+	OrgID       int64  `json:"org_id"`
+	ByID        bool   `json:"by_id"`
+	AppID       int64  `json:"app_id"`
+	ProjectName string `json:"project_name"`
+	EnvName     string `json:"env_name"`
+	AppName     string `json:"app_name"`
+}
+
+type ReadDomainAssignmentRow struct {
+	AppID             int64  `json:"app_id"`
+	PrimaryHost       string `json:"primary_host"`
+	DomainID          int64  `json:"domain_id"`
+	Host              string `json:"host"`
+	Paths             string `json:"paths"`
+	Tls               bool   `json:"tls"`
+	Exposed           bool   `json:"exposed"`
+	IsPrimary         bool   `json:"is_primary"`
+	RedirectToPrimary bool   `json:"redirect_to_primary"`
+	BasicAuth         bool   `json:"basic_auth"`
+	IpAllowlist       bool   `json:"ip_allowlist"`
+	Versions          string `json:"versions"`
+	HostApps          int64  `json:"host_apps"`
+	Matches           int64  `json:"matches"`
+}
+
+func (q *Queries) ReadDomainAssignment(ctx context.Context, arg ReadDomainAssignmentParams) ([]ReadDomainAssignmentRow, error) {
+	rows, err := q.db.Query(ctx, readDomainAssignment,
+		arg.Host,
+		arg.OrgID,
+		arg.ByID,
+		arg.AppID,
+		arg.ProjectName,
+		arg.EnvName,
+		arg.AppName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReadDomainAssignmentRow
+	for rows.Next() {
+		var i ReadDomainAssignmentRow
+		if err := rows.Scan(
+			&i.AppID,
+			&i.PrimaryHost,
+			&i.DomainID,
+			&i.Host,
+			&i.Paths,
+			&i.Tls,
+			&i.Exposed,
+			&i.IsPrimary,
+			&i.RedirectToPrimary,
+			&i.BasicAuth,
+			&i.IpAllowlist,
+			&i.Versions,
+			&i.HostApps,
+			&i.Matches,
 		); err != nil {
 			return nil, err
 		}

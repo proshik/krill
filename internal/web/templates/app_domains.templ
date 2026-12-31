@@ -19,7 +19,7 @@ templ domainsTab(c AppCtx) {
 		</div>
 	}
 	if len(c.Domains) > 0 {
-		<ul class="domains">
+		<ul class="domains" hx-history="false">
 			for _, d := range c.Domains {
 				<li class="domain is-open" data-unsaved-scope data-unsaved-msg={ i18n.Tf(ctx, "domains.unsaved", d.Host) } data-unsaved-label={ i18n.T(ctx, "domains.unsaved_continue") }>
 					<div class="domain-top">
@@ -58,13 +58,6 @@ templ domainsTab(c AppCtx) {
 									<button type="submit" class="pill">{ i18n.T(ctx, "domains.make_primary") }</button>
 								</form>
 							}
-							if !d.IsPrimary {
-								<form method="post" hx-boost="false" action={ templ.SafeURL(c.base() + "/domains/" + itoa(d.ID) + "/delete") } data-confirm={ i18n.Tf(ctx, "confirm.delete_domain", d.Host) } data-more={ i18n.T(ctx, "domains.delete_more") } data-ok={ i18n.T(ctx, "common.delete") } onsubmit="return krillConfirm(this)">
-									<button type="submit" class="pill pill--icon pill--danger" aria-label={ i18n.Tf(ctx, "common.delete_named", d.Host) } title={ i18n.T(ctx, "common.delete") }>
-										@ui.Icon("i-trash")
-									</button>
-								</form>
-							}
 						}
 					</div>
 					<div class="domain-edit">
@@ -97,24 +90,13 @@ templ domainsTab(c AppCtx) {
 						}
 						if d.RedirectToPrimary {
 							<p class="hint">{ i18n.T(ctx, "domains.redirect_note") }</p>
-						} else if c.admin() {
-							<form class="stack" method="post" action={ templ.SafeURL(c.base() + "/domains/" + itoa(d.ID) + "/exposure") }>
-								<div class="switches">
-									<label class="switch">
-										<input type="checkbox" name="exposed" checked?={ d.Exposed }/>
-										<span class="switch-track" aria-hidden="true"></span>
-										{ i18n.T(ctx, "domains.expose") }
-									</label>
-								</div>
-								<div class="field">
-									<label for={ "paths-" + itoa(d.ID) }>{ i18n.T(ctx, "domains.paths") }</label>
-									<textarea class="input input--mono textarea" id={ "paths-" + itoa(d.ID) } name="paths" rows="2" spellcheck="false" placeholder={ i18n.T(ctx, "domains.every_path") } aria-describedby={ "paths-hint-" + itoa(d.ID) }>{ d.Paths }</textarea>
-									<p class="field-hint" id={ "paths-hint-" + itoa(d.ID) }>{ i18n.T(ctx, "domains.paths_hint") }</p>
-								</div>
-								<div><button type="submit" class="btn btn--primary">{ i18n.T(ctx, "common.save") }</button></div>
-							</form>
+						} else if revision := c.DomainRevisions[d.ID]; revision != "" {
+							@domainAssignmentForms(c.base()+"/domains/"+itoa(d.ID), d.Host, revision, d.Paths, d.Exposed)
 						} else if d.Paths != "" {
 							<p class="hint">{ i18n.T(ctx, "domains.paths") + ": " }<code>{ d.Paths }</code></p>
+						}
+						if revision := c.DomainRevisions[d.ID]; revision != "" && !d.IsPrimary {
+							@domainDetachForm(c.base()+"/domains/"+itoa(d.ID), d.Host, revision)
 						}
 						if d.Exposed && !d.RedirectToPrimary {
 							@domainProtection(c, d.ID, d.BasicAuthUsers, d.AllowedIps)
@@ -207,4 +189,53 @@ templ domainProtection(c AppCtx, domainID int64, users, ips string) {
 			</form>
 		</div>
 	</section>
+}
+
+
+templ domainAssignmentFields(host string, revision string) {
+	<input type="hidden" name="host" value={ host }/>
+	<input type="hidden" name="expected_revision" value={ revision }/>
+}
+
+templ domainHostConfirmation(host string) {
+	<label>{ i18n.T(ctx, "domains.confirm_host") }
+		<input class="input input--mono" type="text" name="confirm_host" required autocomplete="off" placeholder={ host }/>
+	</label>
+}
+
+templ domainAssignmentForms(base string, host string, revision string, paths string, exposed bool) {
+	<form class="stack" method="post" action={ templ.SafeURL(base+"/exposure") }>
+		@domainAssignmentFields(host, revision)
+		<label>{ i18n.T(ctx, "domains.expose") }
+			<select class="input" name="exposed">
+				<option value="false" selected?={ !exposed }>{ i18n.T(ctx, "domains.internal") }</option>
+				<option value="true" selected?={ exposed }>{ i18n.T(ctx, "domains.exposed") }</option>
+			</select>
+		</label>
+		<div><button type="submit" class="pill">{ i18n.T(ctx, "common.save") }</button></div>
+	</form>
+	<form class="stack" method="post" action={ templ.SafeURL(base+"/paths") }>
+		@domainAssignmentFields(host, revision)
+		<input type="hidden" name="mode" value="prefixes"/>
+		<label>{ i18n.T(ctx, "domains.path_prefixes") }
+			<textarea required class="input input--mono textarea" name="paths" rows="2" spellcheck="false">{ paths }</textarea>
+		</label>
+		<p class="field-hint">{ i18n.T(ctx, "domains.paths_explicit") }</p>
+		<div><button type="submit" class="btn btn--primary">{ i18n.T(ctx, "domains.save_paths") }</button></div>
+	</form>
+	<form class="stack" method="post" action={ templ.SafeURL(base+"/paths") }>
+		@domainAssignmentFields(host, revision)
+		<input type="hidden" name="mode" value="all_paths"/>
+		<input type="hidden" name="paths" value=""/>
+		@domainHostConfirmation(host)
+		<div><button type="submit" class="pill">{ i18n.T(ctx, "domains.every_path") }</button></div>
+	</form>
+}
+
+templ domainDetachForm(base string, host string, revision string) {
+	<form class="stack" method="post" hx-boost="false" action={ templ.SafeURL(base+"/delete") } data-confirm={ i18n.Tf(ctx, "confirm.delete_domain", host) } data-more={ i18n.T(ctx, "domains.release_warning") } data-ok={ i18n.T(ctx, "common.delete") } onsubmit="return krillConfirm(this)">
+		@domainAssignmentFields(host, revision)
+		@domainHostConfirmation(host)
+		<div><button type="submit" class="pill pill--danger">{ i18n.T(ctx, "common.delete") }</button></div>
+	</form>
 }

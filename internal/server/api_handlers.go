@@ -71,6 +71,8 @@ var apiVerbs = map[string]bool{
 	"placement":       true,
 	"env-batch":       true,
 	"domain-settings": true,
+	"domain-paths":    true,
+	"domain-detach":   true,
 	"apply-settings":  true,
 	"rollback":        true,
 }
@@ -182,6 +184,10 @@ func (s *Server) dispatchAPIApp(w http.ResponseWriter, r *http.Request, installe
 		s.apiResources(w, r, ref)
 	case r.Method == http.MethodPut && (verb == "volumes" || verb == "ports" || verb == "healthcheck" || verb == "env-batch"):
 		s.apiRuntimeSettings(w, r, ref, verb)
+	case (r.Method == http.MethodGet || r.Method == http.MethodPut) && verb == "domain-paths":
+		s.apiDomainAssignment(w, r, ref, false)
+	case r.Method == http.MethodPost && verb == "domain-detach":
+		s.apiDomainAssignment(w, r, ref, true)
 	case (r.Method == http.MethodGet || r.Method == http.MethodPut) && verb == "domain-settings":
 		s.apiDomainSettings(w, r, ref)
 	case r.Method == http.MethodGet && verb == "domain-status":

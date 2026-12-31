@@ -88,7 +88,10 @@ func TestShareHostOverlapNamesPaths(t *testing.T) {
 	// web owns the catch-all; a third row is impossible without a third app, so
 	// reuse web's own row: turning its catch-all into /api/v2 overlaps api's /api.
 	doms, _ := s.q.ListDomainsByApplication(context.Background(), s.webID)
-	rec := postForm(t, s.h, s.webURL+"/domains/"+i64(doms[0].ID)+"/exposure", s.cookie, url.Values{"exposed": {"on"}, "paths": {"/api/v2"}})
+	fields := domainFormFields(t, s.h, s.webURL, s.cookie, doms[0].ID, "paths")
+	fields.Set("mode", "prefixes")
+	fields.Set("paths", "/api/v2")
+	rec := postForm(t, s.h, s.webURL+"/domains/"+i64(doms[0].ID)+"/paths", s.cookie, fields)
 	msg := flashText(rec)
 	if !hasErrFlash(rec) || !strings.Contains(msg, "/api/v2") || !strings.Contains(msg, "api") {
 		t.Fatalf("want an overlap error, got %q", msg)

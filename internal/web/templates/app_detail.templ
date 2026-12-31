@@ -23,6 +23,7 @@ type RuntimeView struct {
 }
 
 type AppCtx struct {
+	DomainRevisions map[int64]string
 	RuntimeRevision string
 	Runtime    RuntimeView
 	Org        db.Organization
