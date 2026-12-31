@@ -53,6 +53,7 @@ touches:
   - internal/server/krillcli_link_pair_linux_test.go
   - internal/server/krillcli_db_instances_swarm_test.go
   - internal/server/krillcli_domain_paths_test.go
+  - cmd/krill/ingress_operations_test.go
   - internal/database/queries/api_tokens.sql
   - internal/database/gen/api_tokens.sql.go
   - internal/database/migrations/000075_member_access_revocation.up.sql
